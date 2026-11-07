@@ -12,6 +12,8 @@ The Karpathy pattern rests on four files, each with one job. `CLAUDE.md` is the 
 
 The templates come with opinionated defaults (British English, paragraph-first prose, no em dashes, dated absolute references, structured ingest workflows), and you can keep, change or strip any of them. `CLAUDE.md` is the source of truth for your conventions; once it is installed in your vault, you own it.
 
+**New in v0.17.0.** **Safer, and a tutor.** Claude now asks before the usual ways of sending anything off your Mac, before installing software and before reading a saved password; Moblee's own background code lives outside your wiki and is checked before it runs; and the Hub changes only when you say yes. Say "show me what it can do" or "I've got an idea" and your assistant builds it with you, one explained step at a time. Also new in Add more: dictation with Handy, and a sidebar that sorts itself. Details in `CHANGELOG.md`.
+
 **New in v0.16.1.** Your dashboard shows every thread, open decision and watch-list item, however your wiki writes them, and the app no longer carries leftover folder names from the computer it was built on (nothing of yours). Details in `CHANGELOG.md`.
 
 **New in v0.16.0.** **A calmer app and a first week that shows you around.** The home screen has one big button and one "…" menu for everything else; Add more opens on Claude's picks for you, with the rest grouped down the left. For your first five days of use your assistant offers one thing your wiki can do each day, and "show me everything" lists it all. Orient now writes the day's to-do list into your daily note and, if your mail is in Apple Mail and you want it, sorts your unread mail by sender and subject. Recipe updates from the Hub no longer stop at the safety guard. Details in `CHANGELOG.md`.
@@ -124,7 +126,9 @@ moblee/
 │   ├── vault.sh               ← the `vault` session-start function (added to ~/.zshrc by the checklist)
 │   ├── lint-v2.py, vault-gate.py, log-append.py, vault-orient-preflight.sh, patch-claude-md.py, seed-memory.py
 │   ├── weekly-card.py         ← gathers the week's facts for the weekly card; reads only, writes nothing (v0.9.4)
-│   ├── hooks/                 ← the git hooks a vault runs (commit gate), wired by core.hooksPath
+│   ├── install-runtime.py     ← lays Moblee's own runtime folder outside the wiki and points git's hooks at it (v0.17.0)
+│   ├── runtime/               ← what goes in that folder: the launcher that checks each file before it runs, and the git hooks (commit gate) (v0.17.0)
+│   ├── hooks/                 ← the git hooks as they ran from the wiki until v0.16.1; left in the wiki, unused
 │   ├── cadence/               ← the weekly lint runner and its launchd template
 │   └── wiki-galaxy/           ← the galaxy builder and viewer
 ├── docs/                      ← longer-form documentation

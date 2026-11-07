@@ -19,15 +19,24 @@ What it does for Claude, in order, stopping at the first failure:
   2. Proves the guard works by feeding it a delete command (must be
      refused, exit code 2) and a harmless command (must pass, exit code 0).
   3. Registers the guard in ~/.claude/settings.json as a PreToolUse hook on
-     Bash, and the end-of-reply save (the wiki's own
-     scripts/turn-end-commit.py) as a Stop hook, and (0.16.0) the first-week
-     tour (scripts/first-days.py) as a SessionStart hook. The file is backed
-     up first; existing hooks are kept; the result is parsed again before it
-     is accepted.
+     Bash, and the end-of-reply save (turn-end-commit.py) as a Stop hook, and
+     (0.16.0) the first-week tour (first-days.py) as a SessionStart hook, and
+     (0.17.0) the tutor's weekly tip (tutor.py) as a second one, after it. The
+     file is backed up first; existing hooks are kept; the result is parsed
+     again before it is accepted. (0.17.0) The save, the tour and the tip run from
+     Moblee's runtime folder outside the wiki, through a launcher that checks
+     every file there before it runs one (scripts/install-runtime.py lays it
+     down, and this step makes sure it is there and that the wiki's git runs
+     its hooks from it). This wiki's entries that still run the wiki's own
+     copies are pointed at the launcher in place.
   4. Merges the starter permission rules into <vault>/.claude/settings.local.json:
      the allow list that stops the constant permission prompts, and the
      deny ring that refuses deletion, history rewriting and force pushes at
      the permission layer as well. Nothing already in the file is removed.
+  5. Tells Auto mode about Moblee's own two tools, in ~/.claude/settings.json.
+  6. Marks the wiki's folder as the owner's own in Claude's state file
+     (~/.claude.json, backed up first), so Claude reads the rules from step
+     4, and says so to the owner in one plain line.
 
 What it does for ChatGPT, in order, stopping at the first failure:
 
@@ -143,6 +152,13 @@ FIRST_DAYS_NAME = "first-days.py"
 FIRST_DAYS_IN_VAULT = ("scripts", FIRST_DAYS_NAME)
 FIRST_DAYS_EVENT = "SessionStart"
 
+# (0.17.0) The tutor's weekly tip (tutor.py). A second SessionStart hook,
+# entered and identified exactly as the tour is: through the launcher in
+# Moblee's runtime folder, naming <wiki>/scripts/tutor.py by its whole path.
+# Claude only, for the same reason as the tour.
+TUTOR_NAME = "tutor.py"
+TUTOR_IN_VAULT = ("scripts", TUTOR_NAME)
+
 # ChatGPT (its agent, Codex, keeps its settings under ~/.codex, or under
 # CODEX_HOME when that is set)
 CODEX_DEFAULT_DIR = Path.home() / ".codex"
@@ -238,6 +254,13 @@ def backup(path: Path, stamp: str, name: str | None = None) -> Path | None:
     dst_dir = BACKUP_ROOT / stamp
     dst_dir.mkdir(parents=True, exist_ok=True)
     dst = dst_dir / (name or path.name)
+    # (0.17.0) One run, one stamp: a file backed up twice in the same run (the
+    # settings file is, once before the hooks are written and once before Auto
+    # mode is told about Moblee's tools) keeps its first copy, the one from
+    # before this run changed anything. The updater shares its stamp, so a copy
+    # it made first is kept too.
+    if dst.exists() or dst.is_symlink():
+        return dst
     shutil.copy2(path, dst)
     return dst
 
@@ -378,11 +401,158 @@ def turn_end_script(vault: Path) -> Path:
     return vault.joinpath(*TURN_END_IN_VAULT)
 
 
+# (0.17.0) The hooks no longer run the wiki's own copies. A file in the wiki may
+# be changed by the assistant without asking, and a hook that ran it made that
+# edit code that ran every turn. They run Moblee's copies in its runtime folder
+# outside the wiki, through the launcher there, which checks every file against
+# its list (manifest.json, SHA-256) before it runs one. scripts/install-runtime.py
+# lays the folder down. The command still names the wiki's script by its full
+# path, after the launcher: that says which wiki and which script, in the words
+# every reader of these entries already understands (stop_state() here, the
+# check-up), while the copy that runs is always the launcher's own.
+RUNTIME_INSTALLER = HERE.parent / "scripts" / "install-runtime.py"
+LAUNCHER_NAME = "moblee-run.py"
+
+
+def runtime_dir() -> Path:
+    """This Moblee version's runtime folder, named as install-runtime.py names it."""
+    try:
+        version = (HERE.parent / "VERSION").read_text(encoding="utf-8").strip()
+    except OSError:
+        version = "unknown"
+    return Path.home() / "Library" / "Application Support" / "Moblee" / "runtime" / version
+
+
+def launcher_cmd(vault: Path, rel: tuple) -> str:
+    """The command a hook runs: the launcher outside the wiki, then the wiki's
+    script by its full path. Both quoted as a shell needs them, so a folder
+    holding a space or a quote mark is run correctly rather than in pieces."""
+    return (f"python3 {shlex.quote(str(runtime_dir() / LAUNCHER_NAME))} "
+            f"{shlex.quote(str(vault.joinpath(*rel)))}")
+
+
 def turn_end_cmd(vault: Path) -> str:
-    """The command an assistant runs at the end of a reply. The path is quoted
-    as a shell needs it, so a wiki whose folder holds a space — or a quote mark
-    — is run correctly rather than in pieces."""
-    return f"python3 {shlex.quote(str(turn_end_script(vault)))}"
+    """The command an assistant runs at the end of a reply (0.17.0: through the
+    launcher outside the wiki; see launcher_cmd)."""
+    return launcher_cmd(vault, TURN_END_IN_VAULT)
+
+
+_RUNTIME_CHECKED: dict = {}
+
+
+def runtime_ready(vault: Path, dry_run: bool) -> bool:
+    """Make sure this version's runtime folder is in place and checks out,
+    laying it down if it is not (a changed one is set aside, not deleted), and
+    that the wiki's git runs its hooks from there. False when it could not be,
+    in which case the hooks already entered are left exactly as they are.
+    Done once a run: a wiki used with both assistants asks twice, and the
+    second answer is the first one's, said once."""
+    key = (str(vault), dry_run)
+    if key not in _RUNTIME_CHECKED:
+        _RUNTIME_CHECKED[key] = _runtime_ready(vault, dry_run)
+    return _RUNTIME_CHECKED[key]
+
+
+def _runtime_ready(vault: Path, dry_run: bool) -> bool:
+    if dry_run:
+        return (runtime_dir() / LAUNCHER_NAME).is_file()
+    if not RUNTIME_INSTALLER.is_file():
+        say(f"  {RUNTIME_INSTALLER.name} is not in this Moblee folder, so the hooks were left as they are")
+        return False
+    r = subprocess.run([sys.executable, str(RUNTIME_INSTALLER), "--vault", str(vault)],
+                       capture_output=True, text=True)
+    lines = [l for l in r.stdout.splitlines() if l.strip() and not l.startswith("@@")]
+    for l in lines:
+        say(f"  {l}")
+    if r.returncode != 0 or not (runtime_dir() / LAUNCHER_NAME).is_file():
+        why = (r.stderr.strip().splitlines() or ["no reason given"])[-1]
+        say(f"  Moblee's own code outside the wiki could not be put in place ({why[:200]}), so the "
+            "hooks were left as they are; run this again, or run the check-up")
+        return False
+    return True
+
+
+def move_hooks_out(entries: list, vault: Path, rel: tuple) -> int:
+    """(0.17.0) Point this wiki's own entries for one hook script at the
+    launcher outside the wiki: the 0.16.1 shape (python3 <wiki>/scripts/x.py)
+    and a launcher of another Moblee version alike. Each is changed in place,
+    so nothing moves in its list and nothing is added or taken away. Entries
+    for another wiki are left exactly as they are. Returns how many changed."""
+    want = launcher_cmd(vault, rel)
+    target = os.path.realpath(vault.joinpath(*rel))
+    changed = 0
+    for g in entries:
+        if not isinstance(g, dict):
+            continue
+        for h in g.get("hooks") or []:
+            if not isinstance(h, dict):
+                continue
+            command = str(h.get("command", ""))
+            if command == want:
+                continue
+            for named in hook_script_paths([{"hooks": [h]}], rel[-1]):
+                try:
+                    mine = os.path.realpath(Path(named).expanduser()) == target
+                except (OSError, ValueError):
+                    mine = False
+                if mine:
+                    new = relaunched(command, vault, rel)
+                    if new is not None and new != command:
+                        h["command"] = new
+                        changed += 1
+                    break
+    return changed
+
+
+def _spelled_span(command: str, word: str):
+    """(start, end) of one word of a command as it is written there (quoted
+    the way shlex quotes it, in single or double quotes, or bare), or None."""
+    for spelled in (shlex.quote(word), f"'{word}'", f'"{word}"', word):
+        i = command.find(spelled)
+        if i >= 0:
+            return i, i + len(spelled)
+    return None
+
+
+def relaunched(command: str, vault: Path, rel: tuple):
+    """(0.17.0 review) The command with only what names the script changed:
+    the script word gains this version's launcher in front of it, or an older
+    launcher in front of it is swapped for this version's. Everything else the
+    owner wrote (an interpreter, a prefix, arguments after it) stays exactly as
+    it was. None when the command cannot be read that way; a plain
+    `python3 <script>` is then given the whole new command, and anything
+    longer is left as it is, for the check-up to point at."""
+    launcher = str(runtime_dir() / LAUNCHER_NAME)
+    target = os.path.realpath(vault.joinpath(*rel))
+    try:
+        words = shlex.split(command)
+    except ValueError:
+        return None
+    idx = None
+    for i, w in enumerate(words):
+        if not w.endswith(rel[-1]):
+            continue
+        try:
+            if os.path.realpath(Path(w).expanduser()) == target:
+                idx = i
+                break
+        except (OSError, ValueError):
+            continue
+    if idx is None:
+        return None
+    before = words[idx - 1] if idx > 0 else ""
+    if before.endswith("/" + LAUNCHER_NAME):
+        if before == launcher:
+            return command
+        span = _spelled_span(command, before)
+        new = None if span is None else command[:span[0]] + shlex.quote(launcher) + command[span[1]:]
+    else:
+        span = _spelled_span(command, words[idx])
+        new = None if span is None else (command[:span[0]] + shlex.quote(launcher) + " "
+                                         + command[span[0]:])
+    if new is None and len(words) == 2:
+        return launcher_cmd(vault, rel)
+    return new
 
 
 def codex_stop_entry(vault: Path) -> dict:
@@ -470,10 +640,16 @@ def codex_stop_present(stop: list, vault: Path) -> bool:
     return stop_state(stop, vault)[0]
 
 
-def plan_codex_hooks(vault: Path) -> tuple:
+def plan_codex_hooks(vault: Path, runtime: bool = True) -> tuple:
     """(settings object, text on disk or None, text wanted or None, settings
     wanted or None, what this run adds, whether the guard is already entered),
-    worked out before anything on the machine is changed.
+    worked out before anything in ChatGPT's settings is changed.
+
+    (0.17.0) runtime says whether Moblee's runtime folder outside the wiki is
+    in place: a new end-of-reply save runs through its launcher, so without it
+    the save is not entered. An entry already there is left exactly as it is,
+    whatever it runs: ChatGPT trusts an entry by its words, and a changed one
+    would stop running until the owner trusted it again.
 
     The third and fourth are None when there is nothing to add. Each entry is
     added to the text as it stands; if that cannot be done the script stops
@@ -486,7 +662,7 @@ def plan_codex_hooks(vault: Path) -> tuple:
     wanted = []
     if not guard_there:
         wanted.append(("PreToolUse", codex_entry(), "the delete guard"))
-    if not stop_mine and turn_end_script(vault).is_file():
+    if not stop_mine and runtime and turn_end_script(vault).is_file():
         # Nothing is said here about a script that is not in the wiki yet:
         # planning happens before a word of the ChatGPT step has been printed,
         # and chatgpt_branch says it in its place.
@@ -514,6 +690,66 @@ def plan_codex_hooks(vault: Path) -> tuple:
                  "your assistant to add Moblee's hooks at the end of the PreToolUse and "
                  "Stop lists by hand, then re-run.")
     return data, raw, candidate, expected, added, guard_there, stop_others
+
+
+def move_codex_save(vault: Path, stamp: str, dry_run: bool) -> int:
+    """(0.17.0 review) --move-chatgpt-save, run by the owner when the check-up
+    says ChatGPT's end-of-reply save for this wiki runs from inside the wiki or
+    from an older Moblee's folder. Only that entry's command is changed, and in
+    it only what names the script (see relaunched); every other character of
+    hooks.json stays where it was. ChatGPT trusts an entry by its words, so the
+    changed entry must be trusted again, and this says so, with the steps."""
+    say(f"ChatGPT's end-of-reply save in {short(CODEX_HOOKS_JSON)}")
+    data, raw = load_codex_hooks()
+    stop = (data.get("hooks") or {}).get(TURN_END_EVENT, []) if isinstance(data, dict) else []
+    if raw is None or not stop_state(stop, vault)[0]:
+        say("  no end-of-reply save is entered for this wiki, so there is nothing to move; "
+            "the Moblee update enters one")
+        return 0
+    if not dry_run and not runtime_ready(vault, dry_run):
+        return 1
+    expected = copy.deepcopy(data)
+    before = [str(h.get("command", "")) for g in expected["hooks"][TURN_END_EVENT] if isinstance(g, dict)
+              for h in (g.get("hooks") or []) if isinstance(h, dict)]
+    moved = move_hooks_out(expected["hooks"][TURN_END_EVENT], vault, TURN_END_IN_VAULT)
+    after = [str(h.get("command", "")) for g in expected["hooks"][TURN_END_EVENT] if isinstance(g, dict)
+             for h in (g.get("hooks") or []) if isinstance(h, dict)]
+    if not moved:
+        say("  it already runs from this Moblee's own folder outside the wiki; nothing to change")
+        return 0
+    candidate = raw
+    for old, new in zip(before, after):
+        if old == new:
+            continue
+        for ascii_only in (True, False):
+            enc_old = json.dumps(old, ensure_ascii=ascii_only)
+            if candidate.count(enc_old) == 1:
+                candidate = candidate.replace(enc_old, json.dumps(new, ensure_ascii=ascii_only))
+                break
+        else:
+            candidate = None
+            break
+    try:
+        good = candidate is not None and json.loads(candidate) == expected
+    except ValueError:
+        good = False
+    if not good:
+        say(f"  {short(CODEX_HOOKS_JSON)} is laid out in a way this cannot change one entry of without "
+            "writing the file out again, which could switch off hooks you have already trusted. Nothing "
+            "was changed; ask your assistant to look at that file with you.")
+        return 1
+    if dry_run:
+        say("  would point it at this Moblee's own folder outside the wiki; ChatGPT would then need "
+            "you to trust it again")
+        return 0
+    b = backup(CODEX_HOOKS_JSON, stamp)
+    if b:
+        say(f"  previous hooks file kept at {short(b)}")
+    write_text_checked(CODEX_HOOKS_JSON, candidate, raw, expected)
+    say("  it now runs from this Moblee's own folder outside the wiki, where it is checked before it runs")
+    say("")
+    say_trust(True, added=["the end-of-reply save"])
+    return 0
 
 
 def load_codex_hooks() -> tuple:
@@ -908,6 +1144,10 @@ def chatgpt_branch(vault: Path, hooks_plan: tuple, config_plan: tuple,
     if not turn_end_script(vault).is_file():
         say(f"  {TURN_END_NAME} is not in the wiki yet, so the end-of-reply save was not entered; "
             "the installer and the updater put it there, so run this again after one of them")
+    elif (not dry_run and not runtime_ready(vault, dry_run)
+          and not stop_state((data.get("hooks") or {}).get(TURN_END_EVENT, []) or [], vault)[0]):
+        say("  Moblee's own code outside the wiki is not in place, so the end-of-reply save was not "
+            "entered; run this again, or run the check-up")
     for named in stop_others:
         # (v0.10.0) An end-of-reply save entered for some other folder. It is
         # left exactly as it is: it may be a second wiki's and perfectly good,
@@ -958,7 +1198,15 @@ def main() -> int:
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--assistant", help="claude, chatgpt or both; without it, the choice "
                                         "kept in ~/.config/moblee/assistant, else claude")
+    ap.add_argument("--move-chatgpt-save", action="store_true",
+                    help="only point ChatGPT's end-of-reply save for this wiki at this Moblee's own "
+                         "folder outside the wiki (the check-up says when); it must then be trusted again")
     a = ap.parse_args()
+    if a.move_chatgpt_save:
+        vault = find_vault(a.vault)
+        if not (vault / "wiki").is_dir():
+            sys.exit(f"{vault} does not look like a vault (no wiki/).")
+        return move_codex_save(vault, time.strftime("%Y%m%d-%H%M%S"), a.dry_run)
     assistant = read_assistant(a.assistant)
     wants_claude = assistant in ("claude", "both")
     wants_chatgpt = assistant in ("chatgpt", "both")
@@ -1001,7 +1249,19 @@ def main() -> int:
         check_hook_shape(settings)
     hooks_plan = config_plan = None
     if wants_chatgpt:
-        hooks_plan = plan_codex_hooks(vault)
+        # (0.17.0) The end-of-reply save runs through the launcher in Moblee's
+        # runtime folder outside the wiki, so that folder is made sure of
+        # before the ChatGPT hooks are planned. It is outside both assistants'
+        # settings, so laying it down here changes nothing a later stop would
+        # leave half done. Claude's step reuses this answer.
+        say("Moblee's own code outside the wiki")
+        runtime = runtime_ready(vault, a.dry_run)
+        if a.dry_run and not runtime:
+            say(f"  would put it at {short(runtime_dir())}")
+            runtime = True
+        elif runtime:
+            say(f"  in place at {short(runtime_dir())}")
+        hooks_plan = plan_codex_hooks(vault, runtime)
         config_raw = read_utf8(CODEX_CONFIG)
         # Whether the GUARD is already entered, and not whether there is
         # nothing at all to add: an owner whose config.toml sets up hooks of
@@ -1052,10 +1312,14 @@ def main() -> int:
         say("    rewrite git history or force-push, in the forms it knows, including")
         say("    indirect ones. If something must go, Claude tells you what and you")
         say("    remove it yourself.")
-        say("  - Routine work (reading, searching, editing inside the vault, committing)")
-        say("    runs without permission prompts, and so does a build outside the wiki,")
-        say("    in ~/Apps. Installing software, switching on a job and sending anything")
-        say("    to a website still ask.")
+        say("  - Routine work (reading, searching, editing inside the vault, committing,")
+        say("    and Moblee's own scripts) runs without permission prompts, and so does")
+        say("    editing a build outside the wiki, in ~/Apps. Sending anything off the Mac,")
+        say("    installing software, reading a saved password and changing Moblee's own")
+        say("    scripts always ask. In Moblee's usual mode, running any other program")
+        say("    asks too.")
+        say("  - The guard is a seatbelt against accidents, not a wall against someone")
+        say("    determined to get round it. Read each question before you answer it.")
     if wants_chatgpt:
         say("")
         if code == 0:
@@ -1112,22 +1376,46 @@ def claude_branch(vault: Path, settings: dict, stamp: str, dry_run: bool) -> Non
     #    end-of-reply save once a reply has finished. Both are only ever added
     #    to the end of their own list, and the file is written once, so a run
     #    that has one of them already still puts the other in.
+    #    (0.17.0) The save and the tour run through the launcher in Moblee's
+    #    runtime folder outside the wiki (see launcher_cmd). This wiki's own
+    #    entries that still run the wiki's copies, as 0.16.1 entered them, or
+    #    another version's launcher, are pointed at this version's launcher in
+    #    place: the one change this step makes to an entry already there.
     say("Hook registration in ~/.claude/settings.json")
     hooks = settings.setdefault("hooks", {})
     before = hook_count(hooks)
     pre = hooks.setdefault("PreToolUse", [])
     present = any("bash-guard.py" in h.get("command", "")
                   for g in pre for h in g.get("hooks", []))
+    ready = runtime_ready(vault, dry_run)
+    if dry_run and not ready:
+        say(f"  would put Moblee's own code outside the wiki, at {short(runtime_dir())}")
+        ready = True
+    # A dry run moves nothing, so it works on a copy.
+    work = copy.deepcopy(hooks) if dry_run else hooks
+    moved = []
+    if ready:
+        if move_hooks_out(work.get(TURN_END_EVENT, []) or [], vault, TURN_END_IN_VAULT):
+            moved.append("the end-of-reply save")
+        if move_hooks_out(work.get(FIRST_DAYS_EVENT, []) or [], vault, FIRST_DAYS_IN_VAULT):
+            moved.append("the first-week tour")
+        if move_hooks_out(work.get(FIRST_DAYS_EVENT, []) or [], vault, TUTOR_IN_VAULT):
+            moved.append("the tutor's weekly tip")
     # Read without putting the key there: a settings file that gains an empty
     # Stop list says a hook arrangement exists where none does.
     # (v0.10.0) Matched on the whole path and not on the script's name; see
     # stop_state() for what matching on the name alone cost.
-    stop_present, stop_others = stop_state(hooks.get(TURN_END_EVENT, []) or [], vault)
-    script_there = turn_end_script(vault).is_file()
+    stop_present, stop_others = stop_state(work.get(TURN_END_EVENT, []) or [], vault)
+    # (0.17.0) What the hook runs is the runtime folder's copy, so that is the
+    # one that must be there; the wiki's own copy is no longer run.
+    script_there = ready
     # (0.16.0) the first-week tour, entered the same way as the save
-    tour_present, tour_others = stop_state(hooks.get(FIRST_DAYS_EVENT, []) or [], vault,
+    tour_present, tour_others = stop_state(work.get(FIRST_DAYS_EVENT, []) or [], vault,
                                            FIRST_DAYS_IN_VAULT)
-    tour_there = vault.joinpath(*FIRST_DAYS_IN_VAULT).is_file()
+    tour_there = ready
+    # (0.17.0) the tutor's weekly tip, entered the same way as the tour, after it
+    tip_present, tip_others = stop_state(work.get(FIRST_DAYS_EVENT, []) or [], vault, TUTOR_IN_VAULT)
+    tip_there = ready and (dry_run or (runtime_dir() / TUTOR_NAME).is_file())
     adding = []
     if not present:
         adding.append("the delete guard, before a command runs")
@@ -1135,6 +1423,8 @@ def claude_branch(vault: Path, settings: dict, stamp: str, dry_run: bool) -> Non
         adding.append("the end-of-reply save, once a reply has finished")
     if not tour_present and tour_there:
         adding.append("the first-week tour, when a conversation starts")
+    if not tip_present and tip_there:
+        adding.append("the tutor's weekly tip, when a conversation starts")
     if present:
         say("  the delete guard is already registered; nothing to change")
     for named in stop_others:
@@ -1142,23 +1432,32 @@ def claude_branch(vault: Path, settings: dict, stamp: str, dry_run: bool) -> Non
         # and this script only ever adds. This wiki's own goes in beside it.
         say(f"  an end-of-reply save for another folder is already registered ({named}); it is "
             "left as it is, and this wiki's own is registered beside it, so each wiki saves itself")
-    if stop_present:
+    if stop_present and "the end-of-reply save" not in moved:
         say("  the end-of-reply save is already registered; nothing to change")
     elif not script_there:
-        say(f"  {TURN_END_NAME} is not in the wiki yet, so the end-of-reply save was not "
-            "registered; the installer and the updater put it there, so run this again "
-            "after one of them")
+        say("  the end-of-reply save was not registered, because Moblee's own code outside the "
+            "wiki is not in place; run this again, or run the check-up")
     for named in tour_others:
         say(f"  a first-week tour for another folder is already registered ({named}); it is "
             "left as it is, and this wiki's own is registered beside it")
-    if tour_present:
+    if tour_present and "the first-week tour" not in moved:
         say("  the first-week tour is already registered; nothing to change")
     elif not tour_there:
-        say(f"  {FIRST_DAYS_NAME} is not in the wiki yet, so the first-week tour was not "
-            "registered; the installer and the updater put it there")
-    if not adding:
+        say("  the first-week tour was not registered, because Moblee's own code outside the "
+            "wiki is not in place")
+    for named in tip_others:
+        say(f"  a tutor's weekly tip for another folder is already registered ({named}); it is "
+            "left as it is, and this wiki's own is registered beside it")
+    if tip_present and "the tutor's weekly tip" not in moved:
+        say("  the tutor's weekly tip is already registered; nothing to change")
+    elif not tip_there:
+        say("  the tutor's weekly tip was not registered, because Moblee's own code outside the "
+            "wiki is not in place")
+    if not adding and not moved:
         pass
     elif dry_run:
+        for what in moved:
+            say(f"  would run {what} from Moblee's own folder outside the wiki")
         for what in adding:
             say(f"  would add {what}")
     else:
@@ -1169,8 +1468,8 @@ def claude_branch(vault: Path, settings: dict, stamp: str, dry_run: bool) -> Non
             pre.append({"matcher": "Bash", "hooks": [{"type": "command", "command": GUARD_CMD}]})
         if not stop_present and script_there:
             # Stop carries no tool name, so there is nothing to match on and no
-            # matcher is written. The command is the wiki's own copy of the
-            # script, by its full path.
+            # matcher is written. (0.17.0) The command is the launcher outside
+            # the wiki, naming the wiki's script by its full path.
             hooks.setdefault(TURN_END_EVENT, []).append(
                 {"hooks": [{"type": "command", "command": turn_end_cmd(vault)}]})
         if not tour_present and tour_there:
@@ -1179,13 +1478,23 @@ def claude_branch(vault: Path, settings: dict, stamp: str, dry_run: bool) -> Non
             # A short ceiling: it reads and writes one small file.
             hooks.setdefault(FIRST_DAYS_EVENT, []).append(
                 {"hooks": [{"type": "command", "timeout": 10,
-                            "command": f"python3 {shlex.quote(str(vault.joinpath(*FIRST_DAYS_IN_VAULT)))}"}]})
+                            "command": launcher_cmd(vault, FIRST_DAYS_IN_VAULT)}]})
+        if not tip_present and tip_there:
+            # The same shape as the tour's, after it: it speaks at most once a
+            # week, and only once the tour is over.
+            hooks.setdefault(FIRST_DAYS_EVENT, []).append(
+                {"hooks": [{"type": "command", "timeout": 10,
+                            "command": launcher_cmd(vault, TUTOR_IN_VAULT)}]})
         after = hook_count(hooks)
         for k, n in before.items():
             if after.get(k, 0) < n:
                 sys.exit(f"Refusing to write: hooks under {k} would be lost.")
         write_json(SETTINGS, settings)
-        say("  registered: " + "; ".join(adding))
+        if moved:
+            say("  now run from Moblee's own folder outside the wiki, where they are checked "
+                "before every run: " + " and ".join(moved))
+        if adding:
+            say("  registered: " + "; ".join(adding))
         say(f"  hook events now: {sorted(hooks.keys())}")
 
     # 3. permission rules in the vault
@@ -1195,7 +1504,12 @@ def claude_branch(vault: Path, settings: dict, stamp: str, dry_run: bool) -> Non
     home_str = str(Path.home())
     want_allow = [r.replace("__VAULT__", vault_str) for r in rules["allow"]]
     want_deny = [r.replace("__VAULT__", vault_str) for r in rules["deny"]]
+    want_ask = [r.replace("__VAULT__", vault_str) for r in rules.get("ask", [])]
     retired = [r.replace("__VAULT__", vault_str) for r in rules.get("retired", [])]
+    # (0.17.0) Moblee's own earlier allow rules that let a command send,
+    # install, read the Keychain or run any code without asking. They come out
+    # of the allow list only: an owner's deny rule in the same words stays.
+    retired_allow = [r.replace("__VAULT__", vault_str) for r in rules.get("retired_allow", [])]
     want_dirs = [d.replace("__HOME__", home_str).replace("__VAULT__", vault_str)
                  for d in rules.get("additionalDirectories", [])]
     want_mode = rules.get("defaultMode")
@@ -1206,12 +1520,21 @@ def claude_branch(vault: Path, settings: dict, stamp: str, dry_run: bool) -> Non
     deny = perms.setdefault("deny", [])
     add_allow = [r for r in want_allow if r not in allow]
     add_deny = [r for r in want_deny if r not in deny]
+    # (0.17.0) The ask list merges like the other two: Moblee's rules are
+    # added where missing, and an owner's own ask rules are kept as they are.
+    # Only touched when there is something to add, so a wiki that already has
+    # them is left byte for byte.
+    ask_shaped = isinstance(perms.get("ask", []), list)
+    ask = perms.get("ask", []) if ask_shaped else []
+    add_ask = [r for r in want_ask if r not in ask] if ask_shaped else []
     # (0.12.0) Moblee's own earlier rules that now stand in the guard's way:
     # a deny rule refuses a command everywhere before the guard can look, and
     # the guard is the one that knows a build folder from the wiki. Only
     # Moblee's own wording is taken out; an owner's rule is never touched.
     drop_deny = [r for r in retired if r in deny]
     drop_allow = [r for r in retired if r in allow]
+    # (0.17.0) Exact strings only, and from the allow list only.
+    drop_broad = [r for r in retired_allow if r in allow and r not in drop_allow]
     dirs = perms.setdefault("additionalDirectories", [])
     add_dirs = [d for d in want_dirs if d not in dirs]
     # The working mode is set only where the owner has not chosen one: a mode
@@ -1219,14 +1542,23 @@ def claude_branch(vault: Path, settings: dict, stamp: str, dry_run: bool) -> Non
     # wiki, or inside the builds' home, no longer asks; a command still does
     # unless a rule covers it, and the guard reads every command regardless.
     set_mode = want_mode if (want_mode and not perms.get("defaultMode")) else None
-    changes = bool(add_allow or add_deny or drop_deny or drop_allow or add_dirs or set_mode)
+    changes = bool(add_allow or add_deny or add_ask or drop_deny or drop_allow or drop_broad
+                   or add_dirs or set_mode)
+    if not ask_shaped:
+        say("  the ask list in the wiki's settings is not a list, so it was left as it is; "
+            "sending and installing still ask unless a rule allows them")
     if not changes:
         say("  already in place; nothing to change")
     elif dry_run:
         say(f"  would add {len(add_allow)} allow rules and {len(add_deny)} deny rules")
+        if add_ask:
+            say(f"  would add {len(add_ask)} ask rules, so sending, installing and reading the Keychain always ask")
         if drop_deny or drop_allow:
             say(f"  would take out {len(drop_deny) + len(drop_allow)} rules matching Moblee's earlier "
                 "wording, since the delete guard decides those now")
+        if drop_broad:
+            say(f"  would take out {len(drop_broad)} broad allow rules that let a command send, install "
+                "or read the Keychain without asking, whoever added them: " + ", ".join(drop_broad))
         if add_dirs:
             say("  would add the builds' home as a folder Claude may edit in: " + ", ".join(add_dirs))
         if set_mode:
@@ -1241,6 +1573,12 @@ def claude_branch(vault: Path, settings: dict, stamp: str, dry_run: bool) -> Non
             deny.remove(r)
         for r in drop_allow:
             allow.remove(r)
+        for r in drop_broad:
+            while r in allow:
+                allow.remove(r)
+        if add_ask:
+            ask.extend(add_ask)
+            perms["ask"] = ask
         dirs.extend(add_dirs)
         if set_mode:
             perms["defaultMode"] = set_mode
@@ -1249,6 +1587,15 @@ def claude_branch(vault: Path, settings: dict, stamp: str, dry_run: bool) -> Non
             f"deny rules: {len(deny)} (added {len(add_deny)}, "
             f"{len(drop_deny) + len(drop_allow)} matching Moblee's earlier wording taken out, "
             "since the delete guard decides those now)")
+        if add_ask:
+            say(f"  ask rules: {len(ask)} (added {len(add_ask)}), so sending, installing and reading "
+                "the Keychain ask first")
+        if drop_broad:
+            # (0.17.0 review) Taken out by their exact words, whoever wrote
+            # them, and said so plainly: an owner's own rule in the same words
+            # goes too.
+            say(f"  these broad rules were taken out, whoever added them: {', '.join(drop_broad)}. "
+                "Add one back only if you are sure.")
         if add_dirs:
             say("  Claude may now edit in the builds' home without asking: " + ", ".join(add_dirs))
         if set_mode:
@@ -1298,47 +1645,61 @@ def claude_branch(vault: Path, settings: dict, stamp: str, dry_run: bool) -> Non
             say("  told Auto mode about Moblee's two tools, the check-up and the end-of-reply save"
                 + (" (Claude's own list kept)" if fresh else ""))
 
-    # 5. (0.12.0) The wiki's folder marked as trusted. Claude reads a folder's
-    #    own rules (the file section 3 writes) only once the owner has answered
-    #    yes to its question on first opening the folder; until then every rule
-    #    above is ignored, silently in the app and with a warning only when run
-    #    with nobody watching, and Claude asks before everything. That is one
-    #    of the things the friends met. Moblee wrote those rules itself, so
-    #    marking the folder trusted is honest, and it spares the owner a
-    #    question whose wrong answer shows nothing.
-    say("Marking the wiki's folder as trusted, so Claude reads its rules")
+    # 5. (0.12.0) The wiki's folder marked as the owner's own. Claude reads a
+    #    folder's own allow rules (the file section 3 writes) only once the
+    #    owner has answered yes to its question on first opening the folder;
+    #    until then every one of them is ignored, silently in the app, with no
+    #    question shown there, and with a warning only when run with nobody
+    #    watching, and Claude asks before almost everything. That is one of
+    #    the things the friends met. Moblee wrote those rules itself and the
+    #    owner chose this folder for the wiki, so marking it is honest.
+    #    (0.17.0) It is done openly: the owner is told, in one plain line, what
+    #    was done, and what to choose if Claude ever asks all the same. The ask
+    #    and deny rules apply whether the folder is marked or not.
+    say("Telling Claude this wiki's folder is your own")
     mark_trusted(vault, stamp, dry_run)
     return 0
 
 
 CLAUDE_JSON = Path.home() / ".claude.json"
 
+# (0.17.0) The one line an owner reads about it, and the fallback if Claude
+# asks anyway.
+TRUST_DONE = "Moblee has told Claude that this wiki folder is your own, so Claude reads the wiki's rules."
+TRUST_IF_ASKED = "If Claude ever asks whether to trust the folder, choose \"Yes, I trust this folder\"."
+
 
 def mark_trusted(vault: Path, stamp: str, dry_run: bool) -> None:
+    """Record in Claude's own state file (~/.claude.json, backed up first)
+    that the wiki's folder is trusted, under its path as given and its real
+    path. Nothing else in that file is changed."""
     keys = [str(vault)]
     real = os.path.realpath(str(vault))
     if real != str(vault):
         keys.append(real)
+    left = "  Claude's own state file {}, so this was left. " + TRUST_IF_ASKED
     try:
-        data = json.loads(CLAUDE_JSON.read_text()) if CLAUDE_JSON.exists() else {}
+        data = json.loads(CLAUDE_JSON.read_text(encoding="utf-8")) if CLAUDE_JSON.exists() else {}
     except (OSError, ValueError):
-        say("  Claude's own state file could not be read, so this was left; open Claude in the wiki once and answer yes")
+        say(left.format("could not be read"))
         return
     if not isinstance(data, dict):
-        say("  Claude's own state file is not in the usual shape, so this was left; open Claude in the wiki once and answer yes")
+        say(left.format("is not in the usual shape"))
         return
     projects = data.get("projects")
     if projects is None:
         projects = {}
     if not isinstance(projects, dict):
-        say("  Claude's own state file is not in the usual shape, so this was left; open Claude in the wiki once and answer yes")
+        say(left.format("is not in the usual shape"))
         return
-    todo = [k for k in keys if not (isinstance(projects.get(k), dict) and projects[k].get("hasTrustDialogAccepted") is True)]
+    todo = [k for k in keys
+            if not (isinstance(projects.get(k), dict) and projects[k].get("hasTrustDialogAccepted") is True)]
     if not todo:
-        say("  already trusted; nothing to change")
+        say("  Claude already knows this wiki folder is your own, so it reads the wiki's rules; "
+            "nothing to change")
         return
     if dry_run:
-        say("  would mark it trusted")
+        say("  would tell Claude that this wiki folder is your own, so Claude reads the wiki's rules")
         return
     b = backup(CLAUDE_JSON, stamp)
     if b:
@@ -1351,7 +1712,8 @@ def mark_trusted(vault: Path, stamp: str, dry_run: bool) -> None:
         projects[k] = entry
     data["projects"] = projects
     write_json(CLAUDE_JSON, data)
-    say("  marked trusted: the rules in the wiki now apply from the first conversation")
+    say("  " + TRUST_DONE)
+    say("  " + TRUST_IF_ASKED)
 
 
 if __name__ == "__main__":

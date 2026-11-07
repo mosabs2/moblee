@@ -1,0 +1,27 @@
+#!/bin/sh
+# Vault post-commit hook for a Moblee wiki (0.17.0).
+#
+# Lives in Moblee's runtime folder outside the wiki, beside the pre-commit
+# gate, and is wired the same way (git core.hooksPath). It runs after every
+# successful commit and must never make a commit fail, so it always exits 0.
+#
+# When the owner has chosen memory search, the index is rebuilt in the
+# background after a commit that touched wiki/ or memory/, detached, so the
+# commit never waits on it and never fails because of it. Without memory
+# search there is nothing to do. Nothing runs unless the runtime folder's own
+# files match their list.
+HERE=$(cd "$(dirname "$0")/.." && pwd -P) || exit 0
+root="$(git rev-parse --show-toplevel 2>/dev/null)" || exit 0
+[ -x "$root/scripts/recall/rebuild-index.sh" ] || exit 0
+PY=""
+for cand in /usr/bin/python3 "$(command -v python3 2>/dev/null)"; do
+  if [ -n "$cand" ] && [ -x "$cand" ]; then PY="$cand"; break; fi
+done
+[ -n "$PY" ] || exit 0
+"$PY" "$HERE/moblee-run.py" --check >/dev/null 2>&1 || exit 0
+# quotepath off, so a page named in Arabic or with an accent is seen; -m and
+# --root, so a merge and the very first commit are read too
+if git -c core.quotepath=false diff-tree --no-commit-id --name-only -r -m --root HEAD 2>/dev/null | grep -qE '^(wiki|memory)/'; then
+  (nohup bash "$root/scripts/recall/rebuild-index.sh" post-commit >/dev/null 2>&1 &)
+fi
+exit 0

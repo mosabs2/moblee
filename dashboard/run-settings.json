@@ -1,0 +1,45 @@
+{
+  "permissions": {
+    "allow": [
+      "Read(./**)",
+      "Read(~/.claude/skills/**)",
+      "Edit(./**)",
+      "Skill",
+      "Bash(git add:*)",
+      "Bash(git commit:*)",
+      "Bash(git status:*)",
+      "Bash(git log:*)",
+      "Bash(git diff:*)",
+      "Bash(git show:*)",
+      "Bash(git mv:*)",
+      "Bash(mv raw/:*)",
+      "Bash(mv Clippings/:*)",
+      "Bash(mkdir -p raw/processed)",
+      "Bash(mkdir -p Clippings/processed)",
+      "Bash(python3 scripts/log-append.py:*)",
+      "Bash(ls:*)",
+      "Bash(date:*)",
+      "Bash(pwd)"
+    ],
+    "deny": [
+      "Edit(.claude/**)",
+      "Edit(.git/**)",
+      "Edit(.gitignore)",
+      "Edit(scripts/**)",
+      "Edit(hub/**)",
+      "Edit(apps/**/fence.json)",
+      "Edit(apps/**/prompt.md)",
+      "Edit(dashboard/run-settings.json)",
+      "Edit(dashboard/*.html)",
+      "Edit(dashboard/vendor/**)",
+      "Edit(outputs/dashboard-runs.log)",
+      "Edit(outputs/dashboard-audit/**)",
+      "Edit(**/*.py)",
+      "Edit(**/*.sh)",
+      "Bash(git commit --amend:*)",
+      "Bash(git push:*)",
+      "WebFetch",
+      "WebSearch"
+    ]
+  }
+}

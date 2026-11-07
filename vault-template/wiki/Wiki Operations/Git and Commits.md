@@ -37,7 +37,7 @@ A Cowork session that cannot commit leaves its work unsaved and notes what it ch
 
 ## The wiki saves itself at the end of every reply
 
-From v0.10.0 the wiki has a second way of being saved, and it needs nobody to ask for it. `scripts/turn-end-commit.py`, inside the wiki, is wired as the assistant's Stop hook — with Claude and with ChatGPT alike — so it runs once a reply has finished. It saves in up to two parts: the files that conversation changed itself, under the conversation's own title, and anything else it finds changed as "changes found in the wiki".
+From v0.10.0 the wiki has a second way of being saved, and it needs nobody to ask for it. The end-of-reply save is wired as the assistant's Stop hook — with Claude and with ChatGPT alike — so it runs once a reply has finished. From 0.17.0 the copy that runs lives in Moblee's own folder outside the wiki (`~/Library/Application Support/Moblee/runtime/<version>/`), reached through a launcher that checks every file there before it runs one; `scripts/turn-end-commit.py` in the wiki is for running by hand. A save entered for ChatGPT before 0.17.0 still runs the wiki's copy. It saves in up to two parts: the files that conversation changed itself, under the conversation's own title, and anything else it finds changed as "changes found in the wiki".
 
 **This is a backstop, not a replacement for the commits above.** The assistant still saves each piece of work itself, under its own description, because that is the message the owner reads months later. The end-of-reply save only catches what is left over. That matters most when the owner walks away mid-task: without it, their next message in that conversation has to be "save everything", which is the dearest message of the day, because the assistant re-reads the whole conversation before it can do anything.
 
@@ -71,7 +71,7 @@ python3 scripts/turn-end-commit.py --status <conversation id>
 
 ## When a commit is refused
 
-The commit gate (`scripts/vault-gate.py`, reached through `scripts/hooks/pre-commit` and `core.hooksPath`) refuses commits that break the structural conventions, and refuses every commit in the vault when an always-loaded file is over its token cap.
+The commit gate (`vault-gate.py`, which git reaches through `core.hooksPath`; from 0.17.0 the copy in Moblee's own folder outside the wiki, checked before it runs, and before that `scripts/hooks/pre-commit` in the wiki) refuses commits that break the structural conventions, and refuses every commit in the vault when an always-loaded file is over its token cap.
 
 If a commit is refused, say so plainly in one sentence, say which files are now uncommitted, and say what would clear it. Never let the owner believe work was saved when it was not. The work stays staged; it is not lost.
 

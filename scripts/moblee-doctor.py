@@ -420,7 +420,8 @@ def check_settings(f: Findings, vault: Path | None) -> dict | None:
         if not any(r.startswith("Edit(~/Apps/") for r in v_allow):
             f.add(LOOK, "The permission rules are the set from before 0.12.0, so building something outside the wiki will ask before every file and every tool it needs.", "F55")
         else:
-            f.add(OK, "Building outside the wiki is covered: Claude may edit in ~/Apps and run what a build needs without asking.")
+            f.add(OK, "Building outside the wiki is covered: Claude may edit in ~/Apps without asking. Installing, "
+                      "sending anything off the Mac and reading a saved password still ask.")
     # (0.12.0) The working mode for this wiki, read as Claude reads it.
     mode = vault_mode(vault)
     if mode:
@@ -559,10 +560,15 @@ def check_vault(f: Findings, vault: Path | None, pack: Path | None) -> None:
         f.add(PROBLEM, "The wiki has no history (it is not under git), so nothing can be brought back.", "F04")
     else:
         code, out = run(["git", "-C", str(vault), "config", "core.hooksPath"])
-        if out.strip() == "scripts/hooks":
+        # (0.17.0) Moblee's runtime folder outside the wiki is where an update
+        # now wires it; check_outside says whether it is still in the wiki.
+        hooks_at = home_path(out.strip())
+        outside = (hooks_at.startswith(str(runtime_root()) + os.sep)
+                   and (Path(hooks_at) / "pre-commit").is_file())
+        if hooks_at == "scripts/hooks" or outside:
             f.add(OK, "The commit gate is wired.")
         else:
-            f.add(LOOK, "The commit gate is not wired through scripts/hooks (an older install). The next update does it.", "F32")
+            f.add(LOOK, "The commit gate is not wired (an older install). The next update does it.", "F32")
         code, out = run(["git", "-C", str(vault), "status", "--porcelain"])
         changed = len([l for l in out.splitlines() if l.strip()]) if code == 0 else 0
         code, out = run(["git", "-C", str(vault), "log", "-1", "--format=%ct"])
@@ -784,9 +790,12 @@ CLAUDE_JSON = HOME / ".claude.json"
 
 
 def check_trust(f: Findings, vault: Path | None, assistant: str = "claude") -> None:
-    """(0.12.0) Claude reads a folder's own rules only once the folder is
-    trusted. Untrusted, every rule Moblee wrote is ignored without a word in
-    the app, and Claude asks before everything: the friends' warnings."""
+    """(0.12.0) Claude reads a folder's own allow rules only once the folder is
+    trusted. Untrusted, they are ignored without a word in the app and Claude
+    asks before almost everything: the friends' warnings. The installer, the
+    updater and Repair mark the wiki's folder as the owner's own, and say so.
+    (0.17.0) The finding also says which button to press if Claude asks, for
+    an owner who meets the question in Terminal."""
     if not vault or assistant == "chatgpt":
         return
     try:
@@ -801,10 +810,11 @@ def check_trust(f: Findings, vault: Path | None, assistant: str = "claude") -> N
     if trusted:
         f.add(OK, "Claude trusts the wiki's folder, so the rules in it apply.")
     else:
-        f.add(LOOK, "Claude does not yet trust the wiki's folder, so every rule Moblee wrote for it is ignored and "
-                    "Claude asks before everything, including inside a build. Repair marks it trusted; so does "
-                    "opening Claude in the wiki once and answering yes to its question about the folder.", "F60",
-              sendable="Claude does not yet trust the wiki's folder, so its rules are ignored.")
+        f.add(LOOK, "Claude has not been told that the wiki's folder is your own, so the rules that let routine work "
+                    "run without asking are not read, and Claude asks before almost everything. Repair tells it, "
+                    "as the installer and the updater do. If Claude ever asks whether to trust the folder, choose "
+                    "\"Yes, I trust this folder\".", "F60",
+              sendable="Claude has not been told that the wiki's folder is the owner's own, so its rules are not read.")
 
 
 RECALL_CACHE = None   # the tests point this at a folder; otherwise one folder per wiki
@@ -925,6 +935,90 @@ def check_recall(f: Findings, vault: Path | None) -> None:
           else f"Memory search is on, refreshed {age} day(s) ago.")
 
 
+# (0.17.0) Dictation (Handy). The reading is scripts/dictation.py beside this
+# file, the same one the checklist uses. The three names below are for the
+# tests: where to look for Handy's settings and the app, and how to ask whether
+# it runs. None means the owner's own Mac.
+DICTATION_HOME = None
+DICTATION_ROOTS = None
+DICTATION_PGREP = "/usr/bin/pgrep"
+_DICTATION = None
+
+
+def dictation_module():
+    global _DICTATION
+    if _DICTATION is None:
+        try:
+            import importlib.util
+            spec = importlib.util.spec_from_file_location(
+                "moblee_dictation_doctor", Path(__file__).resolve().parent / "dictation.py")
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            _DICTATION = mod
+        except Exception:
+            return None
+    return _DICTATION
+
+
+def dictation_team(app: Path) -> str | None:
+    """The signing team of this copy of Handy, from codesign; None when it
+    cannot be read."""
+    code, out = run(["/usr/bin/codesign", "-dv", str(app)], 60)
+    for line in out.splitlines():
+        if line.startswith("TeamIdentifier="):
+            return line.split("=", 1)[1].strip()
+    return "" if code == 0 else None
+
+
+def check_dictation(f: Findings) -> None:
+    """(0.17.0) Dictation, when Handy is on this Mac: signed by its maker,
+    running, a speech model chosen, and its keys not wanted by another app
+    that starts on the same ones. Not on the Mac is one OK line. Each fault
+    is one F76, the first found."""
+    d = dictation_module()
+    if d is None:
+        f.add(UNSURE, "Moblee could not load its own dictation check, so whether Handy works cannot be told.")
+        return
+    home = DICTATION_HOME or HOME
+    r = d.reading(home, DICTATION_ROOTS, DICTATION_PGREP)
+    app = r["app"]
+    if app is None:
+        f.add(OK, "Dictation is not added. It is optional: in the Moblee app, Add more, "
+                  "then \"Talk instead of typing (Handy)\".")
+        return
+    team = dictation_team(app)
+    if team is None:
+        f.add(UNSURE, "Handy is on this Mac; its signature could not be read, so who made this copy cannot be told.")
+    elif team != d.TEAM_ID:
+        f.add(LOOK, "Handy is on this Mac, but this copy is not signed by Handy's maker. Do not use it. "
+                    "Ask Claude or whoever looks after your Moblee to look at it.", "F76",
+              sendable="Dictation: the copy of Handy is not signed by its maker.")
+        return
+    if r["running"] is None:
+        f.add(UNSURE, "Handy is installed; whether it is running could not be asked.")
+        return
+    if not r["running"]:
+        f.add(LOOK, "Handy is installed but not running, so dictation does not work. Open Handy from "
+                    "Applications.", "F76",
+              sendable="Dictation: Handy is installed but not running.")
+        return
+    if r["settings_unreadable"]:
+        f.add(UNSURE, "Handy is running; its settings could not be read, so whether a speech model is chosen "
+                      "cannot be told.")
+        return
+    if not r["model"]:
+        f.add(LOOK, "Handy is running but no speech model is chosen, so it cannot hear anything yet. Open Handy "
+                    "and choose one.", "F76", sendable="Dictation: no speech model is chosen in Handy.")
+        return
+    if r["warnings"]:
+        f.add(LOOK, "Handy works, but its keys may not reach it: " + " ".join(r["warnings"]), "F76",
+              sendable="Dictation: another app starts on the same keys as Handy.")
+        return
+    f.add(OK, f"Dictation (Handy) is on: hold {r['said_keys']}, speak, and let go.")
+    for note in r["notes"]:
+        f.add(OK, note)
+
+
 HUB_ID_CHARS = set("abcdefghijklmnopqrstuvwxyz0123456789-")
 HUB_TOKEN_WARN_DAYS = 31
 
@@ -967,6 +1061,102 @@ def hub_version_tuple(v: str):
         return None
 
 
+_HUB_SAFETY = None
+
+
+def hub_safety_module():
+    """(0.17.0) scripts/hub-safety.py beside this file, for its read-only
+    questions: the Hub's rules against the ones accepted, the copy's own git
+    identity, and the private-words check before every send. None when it
+    cannot be loaded, and the three checks are then left out."""
+    global _HUB_SAFETY
+    if _HUB_SAFETY is None:
+        try:
+            import importlib.util
+            spec = importlib.util.spec_from_file_location(
+                "moblee_hub_safety_doctor", Path(__file__).resolve().parent / "hub-safety.py")
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            _HUB_SAFETY = mod
+        except Exception:
+            return None
+    return _HUB_SAFETY
+
+
+def check_hub_safety(f: Findings, folder: Path) -> None:
+    """(0.17.0) F68 the Hub's rules, F69 the copy's git identity, F70 the
+    private-words check. Read-only: nothing is fetched, recorded or set here."""
+    hs = hub_safety_module()
+    if hs is None:
+        return
+    try:
+        state, differ = hs.rules_state(folder)
+    except Exception:
+        state, differ = "match", []
+    if state == "mismatch":
+        f.add(LOOK, "The Hub's rules (" + ", ".join("hub/" + d for d in differ) + ") are not the ones you "
+                    "accepted: a member has changed them, or they were brought in without your yes. Say 'check "
+                    "the hub' to your assistant, which stops Hub work and shows you what changed; the new rules "
+                    "count only once you say yes.", "F68")
+    elif state == "none":
+        f.add(LOOK, "There is no record of the Hub's rules you accept, so a member's change to them could not be "
+                    "noticed. The next Moblee update records the rules as they are now, and so does choosing "
+                    "the Hub item in the Moblee app again.",
+              "F68")
+    else:
+        f.add(OK, "The Hub's rules are the ones you accepted.")
+    try:
+        name, email = hs.local_identity(folder)
+    except Exception:
+        name, email = "x", "x@users.noreply.github.com"
+    if not name or not email:
+        f.add(LOOK, "The hub folder has no git identity of its own, so what you send to the Hub goes out under "
+                    "this Mac's own name and address, which is often a work address. The next Moblee update gives "
+                    "it a private one, and so does choosing the Hub item in the Moblee app again. Saves already "
+                    "sent are not changed.", "F69")
+    elif not hs.is_private(email):
+        f.add(LOOK, "The hub folder sends under an email address that is not a private one, so the group and "
+                    "GitHub see it. The next Moblee update gives the folder a private address. Saves already sent "
+                    "are not changed.",
+              "F69")
+    else:
+        f.add(OK, "The hub folder sends under a private git identity of its own.")
+    try:
+        hook = hs.hook_state(folder)
+        words = hs.word_list(hs.WORDS)
+        old_words = hs.word_list(folder / "tools" / "private-words.txt")
+    except Exception:
+        return
+    if hook != "ok":
+        why = {"missing": "is not in place",
+               "old": "is from an earlier Moblee",
+               "foreign": "is blocked by a send check in the hub folder that is not Moblee's",
+               "elsewhere": "cannot run, because git is told to look for the hub folder's checks somewhere else"}
+        f.add(LOOK, "The check that stops your private words leaving in anything sent to the Hub "
+                    f"{why.get(hook, 'is not in place')}. "
+                    + ("The next Moblee update puts it in place." if hook in ("missing", "old")
+                       else "Ask your assistant to look; nothing is changed by itself."), "F70")
+    elif not words:
+        f.add(LOOK, "No private words are listed" + (" outside the Hub" if old_words else "")
+                    + ", so the check before every send to the Hub has nothing to look for. "
+                    + ("The next Moblee update copies the Hub's old list. " if old_words else "")
+                    + "Ask your assistant to add your surname, where you work and your clients' names to "
+                      "~/.config/moblee/private-words.txt.", "F70")
+    else:
+        f.add(OK, f"Every send to the Hub is checked for your {len(words)} private "
+                  f"word{'s' if len(words) != 1 else ''} first.")
+        # (0.17.0) The owner's own Hub id is allowed only as the name on their
+        # saves, so an id that is also a private word stops the notes they send.
+        try:
+            mid = hs.member(folder)[0]
+        except Exception:
+            mid = None
+        if mid and mid.lower() in {w.lower() for w in words}:
+            f.add(LOOK, f"Your Hub id, {mid}, is also one of your private words, so the check stops anything you "
+                        "send that carries it, your own notes included. If it is there only as your Hub id, ask "
+                        "your assistant to take it off the list.", "F70")
+
+
 def check_hub(f: Findings, vault: Path | None, today=None) -> None:
     """(0.13.0) The Moblee Hub, when this wiki has a hub/ folder. Read-only: the
     clone's own files and refs are read, nothing is fetched, nothing is written,
@@ -996,7 +1186,18 @@ def check_hub(f: Findings, vault: Path | None, today=None) -> None:
         f.add(LOOK, "The hub folder has no readable hub.json, so it is not a Hub this version of Moblee knows, "
                     "or it has not been brought up to date since the Hub gained one.", "F62")
         return
-    if hub_norm(remote) != hub_norm(str(manifest.get("address", ""))):
+    # (0.17.0) The copy is no longer brought up to date unasked, so its own
+    # hub.json can lag GitHub's: the newest one this Mac has fetched is the
+    # word on where the Hub lives, and the copy's own when there is none.
+    newest = None
+    code, shown = run(["git", "-C", str(folder), "show", "@{u}:hub.json"])
+    if code == 0:
+        try:
+            newest = json.loads(shown)
+        except ValueError:
+            newest = None
+    newest_address = str(newest.get("address", "")) if isinstance(newest, dict) else ""
+    if hub_norm(remote) != hub_norm(newest_address or str(manifest.get("address", ""))):
         f.add(LOOK, "The hub folder points somewhere other than the address its own hub.json gives, so the Hub "
                     "has moved or the folder is something else. If GitHub confirms the Hub has moved, choosing the Hub "
                     "item in the Moblee app points the folder at its new address; otherwise it is left as it is "
@@ -1016,9 +1217,15 @@ def check_hub(f: Findings, vault: Path | None, today=None) -> None:
           tag="hub-version",
           sendable="The wiki is in a Hub" + (f"; its page is version {version}." if version else "."))
 
-    # F63: something of the owner's committed but not on GitHub
+    # F68 to F70 (0.17.0): the Hub's rules, the copy's identity, the private words
+    check_hub_safety(f, folder)
+
+    # F63: something of the owner's committed but not on GitHub. (0.17.0) A
+    # save sent while the copy was behind went on top of the group's under a
+    # new id; it is the same change, so it is not counted as waiting.
     ahead = 0
-    code, out = run(["git", "-C", str(folder), "rev-list", "--count", "@{u}..HEAD"])
+    code, out = run(["git", "-C", str(folder), "rev-list", "--count", "--cherry-pick", "--right-only",
+                     "--no-merges", "@{u}...HEAD"])
     if code == 0 and out.strip().isdigit():
         ahead = int(out.strip())
     code, _ = run(["git", "-C", str(folder), "cat-file", "-e", f"@{{u}}:members/{me}.json"])
@@ -1026,10 +1233,29 @@ def check_hub(f: Findings, vault: Path | None, today=None) -> None:
     if ahead:
         f.add(LOOK, f"{things(ahead, 'save', 'saves')} of yours in the Hub {'is' if ahead == 1 else 'are'} not on "
                     "GitHub yet, so the group cannot see what is in "
-                    f"{'it' if ahead == 1 else 'them'}. Saying 'check the hub' to your assistant sends what is waiting.", "F63")
+                    f"{'it' if ahead == 1 else 'them'}. Saying 'check the hub' to your assistant shows exactly what is waiting, and it "
+                    "goes on your yes.", "F63")
     elif member_missing:
         f.add(LOOK, "Your member file in the Hub is not on GitHub yet, so the group cannot see that you have joined. "
                     "Choosing the Hub item in the Moblee app again sends it.", "F63")
+    # (0.17.0) Also F63: bringing the group's saves in left a change of the
+    # owner's unsettled, holding both versions in a file or set aside in git's
+    # stash. Counts only, never a file's name.
+    code, out = run(["git", "-C", str(folder), "diff", "-z", "--name-only", "--diff-filter=U"])
+    clashed = len({p for p in out.split("\0") if p}) if code == 0 else 0
+    code, out = run(["git", "-C", str(folder), "stash", "list", "--format=%gs"])
+    set_aside = len([s for s in out.splitlines() if s.strip().endswith("autostash")]) if code == 0 else 0
+    if clashed or set_aside:
+        bits = []
+        if clashed:
+            bits.append(f"{things(clashed, 'file', 'files')} in the hub folder "
+                        f"{'holds' if clashed == 1 else 'hold'} both your version and the group's")
+        if set_aside:
+            bits.append(f"{things(set_aside, 'change', 'changes')} of yours "
+                        f"{'is' if set_aside == 1 else 'are'} set aside in git's stash")
+        f.add(LOOK, "Bringing in the group's saves did not finish cleanly: " + " and ".join(bits) + ". Nothing is "
+                    "lost. Say 'check the hub' to your assistant, which settles it with you before any other Hub "
+                    "work.", "F63")
 
     # F64: notes for this member with no reply from them
     post = folder / "post"
@@ -1106,6 +1332,49 @@ def check_hub(f: Findings, vault: Path | None, today=None) -> None:
     elif me == keeper:
         f.add(OK, "You keep this Hub. Its hub.json gives no date for the door's token, so the check-up cannot "
                   "warn before it runs out; adding \"door_token_expires\" to hub.json lets it.")
+
+
+# (0.17.0) The sidebar setup, the Hub recipe sidebar-sorter, puts a page in the
+# wiki and a section in the rules file; its Front Desk chat is kept in Claude's
+# own app, where nothing outside Claude can see it.
+SIDEBAR_PAGE_NAME = "Sidebar Sorter.md"
+SIDEBAR_SECTION = "## The sidebar"
+
+
+def check_sidebar(f: Findings, vault: Path | None, assistant: str) -> None:
+    """(0.17.0) The sidebar setup, when the owner has chosen it: its page and
+    its rules-file section belong together. One without the other is F75.
+    Not chosen is one OK line. Nothing for an owner on ChatGPT alone: it is
+    for Claude's Code tab only. No page title is named, so the line can go
+    into a report the owner sends on."""
+    if assistant == "chatgpt" or vault is None:
+        return
+    page = (vault / "wiki" / SIDEBAR_PAGE_NAME).is_file()
+    if not page:
+        try:
+            page = any(p.is_file() for p in (vault / "wiki").rglob(SIDEBAR_PAGE_NAME))
+        except OSError:
+            page = False
+    try:
+        rules = (vault / "CLAUDE.md").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        rules = ""
+    section = any(line.strip() == SIDEBAR_SECTION for line in rules.splitlines())
+    if not page and not section:
+        f.add(OK, "The sidebar setup is not chosen. It is optional, for Claude's Code tab: in the Moblee app, "
+                  "Add more, then \"A sidebar that sorts itself\".")
+        return
+    if page and section:
+        f.add(OK, "The sidebar setup is in place: Claude Code chats file themselves in the owner's folders. "
+                  "The Front Desk chat's pin can only be seen in Claude's own app.")
+        return
+    if section:
+        f.add(LOOK, "The rules file tells every Claude Code chat to file itself in the folders on the sidebar "
+                    "setup's page, but that page is not in the wiki, so chats have nowhere to go. In Claude's "
+                    "Code tab, say \"set up my sidebar\" to put it back.", "F75")
+        return
+    f.add(LOOK, "The sidebar setup's page is in the wiki, but its section is not in the rules file, so chats no "
+                "longer file themselves. In Claude's Code tab, say \"set up my sidebar\" to put it back.", "F75")
 
 
 def check_jobs(f: Findings) -> None:
@@ -2411,6 +2680,11 @@ def check_mods(f: Findings, vault: Path | None, assistant: str) -> None:
         return   # no wiki at all: check_vault has said so, and F37 is the fix
     rel = "/".join(MODS_IN_VAULT)
     folder = vault.joinpath(*MODS_IN_VAULT)
+    # (0.17.0) Claude reads the band from Moblee's own folder outside the wiki
+    # once an update has put it there; the wiki's copy is then no longer used.
+    outside = mods_outside()
+    if outside is not None:
+        folder, rel = outside, tidy(outside)
     if not (folder / ".claude-plugin" / "marketplace.json").is_file():
         f.add(LOOK, f"The wiki does not hold Claude's own additions ({rel}/ is not in it), so the band "
                     "above the prompt is not there to be installed from. The next Moblee update puts "
@@ -2462,6 +2736,12 @@ def check_mods(f: Findings, vault: Path | None, assistant: str) -> None:
             elsewhere = "" if Path(read_from).resolve() == want.resolve() else tidy(read_from)
         except OSError:
             elsewhere = ""
+    if elsewhere and outside is not None:
+        f.add(LOOK, "Claude reads the band above the prompt from another folder and not from Moblee's "
+                    "own copy outside the wiki, so it is not checked before it runs and an update never "
+                    f"reaches it. It is installed and switched on, read from {elsewhere}; running the "
+                    "Moblee update again points Claude at Moblee's own copy.", "F47")
+        return
     if elsewhere:
         # The fault goes first, and the reassuring half second. Shortened for
         # the health card, the old wording came out as "Claude's band above the
@@ -2473,8 +2753,291 @@ def check_mods(f: Findings, vault: Path | None, assistant: str) -> None:
                     "Claude back at the wiki.", "F47")
         return
     told = f" (Claude {dotted(version)})" if version else ""
+    if outside is not None:
+        f.add(OK, "Claude's band above the prompt is installed and switched on, read from Moblee's own "
+                  f"folder outside the wiki{told}.")
+        return
     f.add(OK, f"Claude's band above the prompt is installed and switched on, read from the wiki's own "
               f"{rel}/{told}.")
+
+
+def mods_outside() -> Path | None:
+    """(0.17.0) The band's folder in this Moblee's runtime folder outside the
+    wiki, when this Moblee ships one and it holds the band; None otherwise,
+    and the wiki's own copy is then the one to read about."""
+    pack = find_pack()
+    if pack is None or not (pack / "scripts" / "install-runtime.py").is_file():
+        return None
+    try:
+        version = (pack / "VERSION").read_text(encoding="utf-8").strip()
+    except OSError:
+        return None
+    folder = runtime_root() / version / "claude-mods"
+    return folder if (folder / ".claude-plugin" / "marketplace.json").is_file() else None
+
+
+# ----- (0.17.0) Moblee's own code outside the wiki ----------------------------
+# The code that runs on its own (the end-of-reply save, the first-week tour, the
+# commit gate, Claude's own additions) used to run from inside the wiki, where
+# the assistant may change a file without asking. It now runs from a runtime
+# folder outside the wiki, through a launcher that checks every file there
+# against a list (manifest.json, SHA-256) before it runs one; and a scheduled
+# job switched on from the Moblee app runs only while the files that were
+# pinned when it was switched on are unchanged. scripts/install-runtime.py lays
+# the folder down; scripts/job-switch.py pins a job. This is the reading half.
+RUNTIME_LAUNCHER = "moblee-run.py"
+OUTSIDE_HOOKS = ((TURN_END_EVENT, TURN_END_NAME, "end-of-reply save"),
+                 ("SessionStart", "first-days.py", "first-week tour"),
+                 ("SessionStart", "tutor.py", "tutor's weekly tip"))
+
+
+def runtime_root() -> Path:
+    return HOME / "Library" / "Application Support" / "Moblee" / "runtime"
+
+
+def home_path(where: str) -> str:
+    """A git path setting as git reads it: a leading ~/ is the home folder.
+    (0.17.0) core.hooksPath is written that way, so that a second Mac with
+    another account name finds its own runtime folder."""
+    return str(HOME) + where[1:] if where.startswith("~/") else where
+
+
+def runtime_problems(folder: Path) -> list:
+    """Every way the folder differs from its own list, in plain words; empty
+    when every listed file is there and matches. The launcher's own test."""
+    try:
+        files = json.loads((folder / "manifest.json").read_text(encoding="utf-8"))["files"]
+        if not isinstance(files, dict) or not files:
+            raise ValueError
+    except (OSError, ValueError, KeyError, TypeError):
+        return ["its list of files (manifest.json) is missing or does not read"]
+    problems = []
+    for rel, want in sorted(files.items()):
+        try:
+            if sha(folder / rel) != want:
+                problems.append(f"{rel} has changed")
+        except OSError:
+            problems.append(f"{rel} is missing")
+    return problems
+
+
+MODS_IN_RUNTIME = "claude-mods/"
+# (0.17.0 review) Each hook checks only the launcher, its own script and
+# hooks/, so a changed file stops only what depends on it.
+RUNTIME_PARTS = (("turn-end-commit.py", "the end-of-reply save does not run"),
+                 ("first-days.py", "the first-week tour does not run"),
+                 ("tutor.py", "the tutor's weekly tip does not run"),
+                 ("vault-gate.py", "commits go in without the commit gate"))
+
+
+def runtime_stopped(core: list) -> str:
+    """What has stopped, in plain words, for the changed files named."""
+    named = [p.split(" ", 1)[0] for p in core]
+    if any(n == RUNTIME_LAUNCHER or n.startswith("hooks/") or n.startswith("its list") or n == "its"
+           for n in named):
+        return ("none of the automatic parts runs: commits go in without the commit gate, and "
+                "switched-on jobs do not run")
+    said = [words for name, words in RUNTIME_PARTS if name in named]
+    return "; ".join(said) if said else "the part that uses it does not run"
+
+
+def launcher_of(command: str) -> Path | None:
+    """The launcher a hook command runs, or None for a command that runs a
+    script directly (as hooks did before 0.17.0)."""
+    try:
+        words = shlex.split(command)
+    except ValueError:
+        return None
+    for w in words[:3]:
+        if w.endswith("/" + RUNTIME_LAUNCHER):
+            return Path(w)
+    return None
+
+
+def check_outside(f: Findings, vault: Path | None, pack: Path | None, assistant: str) -> None:
+    """Whether the code that runs on its own runs from Moblee's folder outside
+    the wiki, and whether that folder still matches its list; and whether each
+    scheduled job of this wiki's is pinned and unchanged."""
+    if vault is None or pack is None or not (pack / "scripts" / "install-runtime.py").is_file():
+        return   # no wiki, or a Moblee from before 0.17.0: the version line says an update is due
+    try:
+        version = (pack / "VERSION").read_text(encoding="utf-8").strip()
+    except OSError:
+        return
+    folder = runtime_root() / version
+    repair = f'run the Moblee update again (bash "{tidy(pack)}/scripts/update.sh")'
+    if not folder.is_dir():
+        # (0.17.0 review) Said from what was found: what points at the missing
+        # folder is what has stopped. Claude's hooks then fail at every reply;
+        # git, pointed at a folder that is not there, runs no hook at all.
+        git_there = claude_there = False
+        if (vault / ".git").exists():
+            _code, out = run(["git", "-C", str(vault), "config", "core.hooksPath"])
+            where = home_path(out.strip())
+            git_there = bool(where) and os.path.normpath(where) == os.path.normpath(str(folder / "hooks"))
+        try:
+            claude_there = str(folder / RUNTIME_LAUNCHER) in SETTINGS.read_text(encoding="utf-8")
+        except OSError:
+            claude_there = False
+        stopped = []
+        if claude_there:
+            stopped.append("Claude's end-of-reply save and first-week tour fail at every reply, so work "
+                           "is not saved by itself")
+        if git_there:
+            stopped.append("commits go in with no commit gate")
+        if stopped:
+            f.add(PROBLEM, f"Moblee's own code outside the wiki is missing ({tidy(folder)}): "
+                           + "; and ".join(stopped) + f". To put it back, {repair}.", "F72")
+        else:
+            f.add(LOOK, f"Moblee's own code outside the wiki is not laid down for this Moblee yet "
+                        f"({tidy(folder)}), and nothing runs from it yet. To lay it down, {repair}.", "F72")
+    else:
+        problems = runtime_problems(folder)
+        core = [p for p in problems if not p.startswith(MODS_IN_RUNTIME)]
+        mods = [p for p in problems if p.startswith(MODS_IN_RUNTIME)]
+        if core:
+            f.add(PROBLEM, "Moblee's own code outside the wiki has changed since Moblee put it there "
+                           f"({core[0]}), so {runtime_stopped(core)}. To put Moblee's own copy back, "
+                           f"{repair}; the changed copy is set aside, not deleted, so it can still be "
+                           "looked at.", "F73")
+        else:
+            f.add(OK, "Moblee's own code outside the wiki is in place and matches its list, so the "
+                      f"automatic parts run from there and not from inside the wiki ({tidy(folder)}).")
+        if mods:
+            # (0.17.0 review) Claude's own additions are read by Claude, never
+            # run by the launcher, so a change there stops nothing else.
+            f.add(LOOK, "Claude's own additions in Moblee's folder outside the wiki have changed "
+                        f"({mods[0]}). The save, the tour and the commit gate are not affected. To put "
+                        f"Moblee's own copy back, {repair}.", "F73")
+
+    # Claude's hooks for this wiki: still running the wiki's own copies, or a
+    # launcher that is not this version's.
+    if assistant in ("claude", "both") and SETTINGS.exists():
+        try:
+            data = json.loads(SETTINGS.read_text())
+        except (OSError, ValueError):
+            data = None   # check_settings has said so
+        hooks = data.get("hooks") if isinstance(data, dict) else None
+        for event, name, what in OUTSIDE_HOOKS if isinstance(hooks, dict) else ():
+            wanted = vault / "scripts" / name
+            entries = hooks.get(event)
+            for entry in entries if isinstance(entries, list) else []:
+                for h in (entry.get("hooks") or []) if isinstance(entry, dict) else []:
+                    command = str(h.get("command", "")) if isinstance(h, dict) else ""
+                    if name not in command:
+                        continue
+                    named = hook_script_paths({"hooks": {event: [{"hooks": [h]}]}}, event, name)
+                    if not any(same_file(n, wanted) for n in named):
+                        continue   # another wiki's: check_saving and check_tour speak of those
+                    runs = launcher_of(command)
+                    if runs is None:
+                        f.add(LOOK, f"Claude still runs the {what} from inside the wiki, where a change "
+                                    "made without asking would run at every reply. To move it out, "
+                                    f"{repair}.", "F71")
+                    elif not same_file(str(runs), folder / RUNTIME_LAUNCHER):
+                        f.add(LOOK, f"Claude runs the {what} from an older Moblee's folder outside the "
+                                    f"wiki ({tidy(runs.parent)}). To bring it up to date, {repair}.", "F71")
+
+    # (0.17.0 review) ChatGPT's end-of-reply save for this wiki. An update
+    # leaves an entry already there exactly as it is, since ChatGPT trusts an
+    # entry by its words; so it is compared here with this version, and the
+    # owner is given the line that moves it and told to trust it again.
+    if assistant in ("chatgpt", "both") and CODEX_HOOKS.exists():
+        try:
+            cdata = json.loads(CODEX_HOOKS.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            cdata = None   # check_codex_guard has said so
+        chooks = cdata.get("hooks") if isinstance(cdata, dict) else None
+        centries = chooks.get(TURN_END_EVENT) if isinstance(chooks, dict) else None
+        wanted = vault / "scripts" / TURN_END_NAME
+        move = (f'python3 "{tidy(pack)}/safety/install-safety.py" --vault "{tidy(vault)}" '
+                "--move-chatgpt-save")
+        trust = ("then trust it again in ChatGPT (Settings, Hooks, User config, Trust beside the hook "
+                 "ending turn-end-commit.py, and its switch on): ChatGPT does not run a changed hook "
+                 "until you do")
+        for entry in centries if isinstance(centries, list) else []:
+            for h in (entry.get("hooks") or []) if isinstance(entry, dict) else []:
+                command = str(h.get("command", "")) if isinstance(h, dict) else ""
+                if TURN_END_NAME not in command:
+                    continue
+                named = hook_script_paths({"hooks": {TURN_END_EVENT: [{"hooks": [h]}]}})
+                if not any(same_file(n, wanted) for n in named):
+                    continue
+                runs = launcher_of(command)
+                if runs is None:
+                    f.add(LOOK, "ChatGPT still runs the end-of-reply save from inside the wiki, where a "
+                                "change made without asking would run at every reply. To move it out, run "
+                                f"{move} in Terminal, {trust}.", "F71")
+                elif not same_file(str(runs), folder / RUNTIME_LAUNCHER):
+                    f.add(LOOK, "ChatGPT runs the end-of-reply save from an older Moblee's folder outside "
+                                f"the wiki ({tidy(runs.parent)}), so it does not have this Moblee's fixes. "
+                                f"To bring it up to date, run {move} in Terminal, {trust}.", "F71")
+
+    # git's hooks: the commit gate and the post-commit hook
+    if (vault / ".git").exists():
+        _code, out = run(["git", "-C", str(vault), "config", "core.hooksPath"])
+        where = home_path(out.strip())
+        if where == "scripts/hooks" or (where and same_file(where, vault / "scripts" / "hooks")):
+            f.add(LOOK, "git still runs the commit gate from inside the wiki (scripts/hooks), where a "
+                        f"change made without asking would run at every commit. To move it out, {repair}.",
+                  "F71")
+        elif where and str(Path(where)).startswith(str(runtime_root())) \
+                and not same_file(where, folder / "hooks"):
+            f.add(LOOK, "git runs the commit gate from an older Moblee's folder outside the wiki "
+                        f"({tidy(where)}). To bring it up to date, {repair}.", "F71")
+
+    # Scheduled jobs of this wiki's things: pinned when switched on, and unchanged since.
+    apps = vault / "apps"
+    plists = sorted(AGENTS.glob("com.moblee.*.plist")) if AGENTS.is_dir() else []
+    for p in plists:
+        try:
+            spec = plistlib.loads(p.read_bytes())
+            args = [str(a) for a in spec.get("ProgramArguments") or []]
+            label = str(spec.get("Label") or p.stem)
+        except Exception:  # noqa: BLE001 - check_jobs reports an unreadable job
+            continue
+        name = label[len("com.moblee."):] if label.startswith("com.moblee.") else label
+        if len(args) >= 4 and args[1].endswith("/" + RUNTIME_LAUNCHER) and args[2] == "--job":
+            try:
+                pin = json.loads(Path(args[3]).read_text(encoding="utf-8"))
+                app = Path(pin["app"])
+                files = pin["files"]
+                if not isinstance(files, dict):
+                    raise ValueError
+            except (OSError, ValueError, KeyError, TypeError):
+                f.add(PROBLEM, f"The scheduled job {name} will not run: Moblee's record of what was switched "
+                               "on is missing or does not read. Press Switch on again on its tile in the "
+                               "Moblee app.", "F74")
+                continue
+            if not same_file(str(app.parent), apps):
+                continue   # another wiki's thing
+            changed = []
+            for rel, want in sorted(files.items()):
+                target = app / rel
+                if want is None:
+                    if os.path.lexists(target):
+                        changed.append(f"{rel} has been added")
+                    continue
+                try:
+                    if target.is_symlink() or sha(target) != want:
+                        changed.append(f"{rel} has changed")
+                except OSError:
+                    changed.append(f"{rel} is missing")
+            if changed:
+                f.add(PROBLEM, f"The scheduled job {name} will not run: {changed[0]} since it was switched on. "
+                               "Look at what changed. If you want the change, press Switch on again on the "
+                               "job's tile in the Moblee app.", "F74")
+            else:
+                f.add(OK, f"The scheduled job {name} runs only while its files are as they were when it was "
+                          "switched on, and they are.")
+            continue
+        real_apps = os.path.realpath(apps) + os.sep
+        runs_here = any(os.path.realpath(a).startswith(real_apps) for a in args[1:] if a.startswith("/"))
+        if runs_here:
+            f.add(LOOK, f"The scheduled job {name} runs without a check on its files, so a change made in "
+                        "the wiki without asking would run on its next turn. Run the Moblee update again, "
+                        "which pins it as it stands, or press Switch on again on its tile in the Moblee "
+                        "app.", "F74")
 
 
 # (v0.9.1) The commit gate refuses a commit when one of the always-loaded files
@@ -3604,6 +4167,7 @@ def main() -> int:
     if args.prove_saving:
         prove_saving(f, pack, vault, assistant, announce=not (args.json or args.card))
     check_mods(f, vault, assistant)
+    check_outside(f, vault, pack, assistant)   # (0.17.0) automatic code outside the wiki
     check_weights(f, vault)
     check_rules_sections(f, vault, pack)
     check_trust(f, vault, assistant)
@@ -3612,7 +4176,9 @@ def main() -> int:
     check_apps(f, vault)
     check_backup(f, vault)
     check_recall(f, vault)
+    check_dictation(f)   # (0.17.0) the dictation extra, when Handy is on this Mac
     check_hub(f, vault)
+    check_sidebar(f, vault, assistant)   # (0.17.0) the sidebar setup, F75
     check_diary(f)
     check_mac(f, assistant)
     check_leftovers(f, pack)

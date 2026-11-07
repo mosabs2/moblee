@@ -22,10 +22,13 @@
 #
 #   1. Checks the folder is a vault and reads its current version.
 #   2. Replaces the vault tooling in scripts/ and dashboard/ with the new copies,
-#      lays Claude's own additions into scripts/claude-mods/ and brings the band
-#      above the prompt up to date.
-#   3. Points git at scripts/hooks/ (the commit gate), moving any old
-#      .git/hooks/pre-commit aside so only one gate runs.
+#      lays down Moblee's own code that runs on its own (the end-of-reply save,
+#      the first-week tour, the git hooks and Claude's own additions) in
+#      ~/Library/Application Support/Moblee/runtime/<version>/, outside the
+#      wiki, and brings the band above the prompt up to date from there.
+#   3. Points git at that folder's hooks (the commit gate), moving any old
+#      .git/hooks/pre-commit aside so only one gate runs. (Until 0.16.1 it was
+#      scripts/hooks/ in the wiki; that copy is left where it is, unused.)
 #   4. Replaces the bundled skills in ~/.claude/skills/ (old copies kept).
 #   5. Installs the safety layer: delete guard, hook registration, permission rules.
 #   6. Adds the four reference pages the rules file links to, then brings
@@ -412,7 +415,14 @@ fi
 # as Claude's SessionStart hook; catalogue-page.py, which writes the page of
 # everything the wiki can do; and the two Mail scripts the morning pass uses
 # once the owner has said yes to it.
-for tool in lint-v2.py vault-gate.py vault-orient-preflight.sh log-append.py weekly-card.py turn-end-commit.py compact-rotate.py first-days.py catalogue-page.py mail-list-unread.applescript mail-tidy.applescript; do
+# (0.17.0) tutor.py, the tutor's weekly tip and Tutor page: the wiki's copy is
+# for the tutor's by-hand commands (--built, --said-no and the rest); the tip
+# itself runs from the runtime folder, like the tour.
+# (0.17.0) hub-safety.py, so the assistant runs the Hub's read-only checks
+# (incoming, diff) from the wiki as python3 scripts/hub-safety.py, the form the
+# allow rules name; bringing saves in and accepting rules still ask. The
+# updater's own repair step below still runs the Moblee folder's copy.
+for tool in lint-v2.py vault-gate.py vault-orient-preflight.sh log-append.py weekly-card.py turn-end-commit.py compact-rotate.py first-days.py tutor.py hub-safety.py catalogue-page.py mail-list-unread.applescript mail-tidy.applescript; do
   if [[ -f "$SCRIPT_DIR/$tool" ]]; then
     if [[ -f "$VAULT/scripts/$tool" ]] && ! cmp -s "$SCRIPT_DIR/$tool" "$VAULT/scripts/$tool"; then
       keep_copy "$VAULT/scripts/$tool"
@@ -429,7 +439,10 @@ for tool in lint-v2.py vault-gate.py vault-orient-preflight.sh log-append.py wee
     cp "$SCRIPT_DIR/$tool" "$VAULT/scripts/$tool"
   fi
 done
-for dir in hooks wiki-galaxy; do
+# (0.17.0) scripts/hooks is no longer refreshed in the wiki: git runs the hooks
+# from Moblee's runtime folder outside it (the commit gate step below). An old
+# copy in the wiki is left exactly where it is, unused.
+for dir in wiki-galaxy; do
   if [[ -d "$SCRIPT_DIR/$dir" ]]; then
     if [[ -d "$VAULT/scripts/$dir" ]]; then
       if diff -rq -x __pycache__ "$SCRIPT_DIR/$dir" "$VAULT/scripts/$dir" >/dev/null 2>&1; then
@@ -444,7 +457,32 @@ for dir in hooks wiki-galaxy; do
     cp -R "$SCRIPT_DIR/$dir/." "$VAULT/scripts/$dir/"
   fi
 done
-chmod +x "$VAULT"/scripts/hooks/* 2>/dev/null || true
+# (0.17.0) Moblee's own code that runs on its own (the end-of-reply save, the
+# first-week tour, the commit gate and Claude's own additions) goes outside the
+# wiki, where an edit made without asking cannot reach it, and is checked
+# before every run. A newer version gets a folder of its own, laid down whole;
+# the hooks, git and Claude are pointed at it below and in the safety step.
+RUNTIME_READY=0
+if [[ -f "$SCRIPT_DIR/install-runtime.py" ]]; then
+  if python3 "$SCRIPT_DIR/install-runtime.py" | grep -v '^@@' | sed 's/^/   /'; then
+    RUNTIME_READY=1
+    diary "runtime: Moblee's own code is in place outside the wiki"
+  else
+    echo "   (Moblee's own code outside the wiki was not put in place; the safety step tries again)"
+    diary "runtime: NOT laid down; the safety step tries again"
+  fi
+fi
+# (0.17.0 review) A job of this wiki's switched on before 0.17.0 ran its job.py
+# with no check. It is pinned as it stands, the same as pressing Switch on
+# again, so it goes on running after the update and is checked from now on.
+# Jobs pinned already keep their pin. Says nothing when there are none.
+if [[ $RUNTIME_READY -eq 1 && -f "$SCRIPT_DIR/job-switch.py" ]]; then
+  REPINNED="$(python3 "$SCRIPT_DIR/job-switch.py" --vault "$VAULT" --repin-old 2>&1 || true)"
+  if [[ -n "$REPINNED" ]]; then
+    printf '%s\n' "$REPINNED" | sed 's/^/   /'
+    diary "jobs: $(printf '%s' "$REPINNED" | tr '\n' ' ')"
+  fi
+fi
 if [[ -d "$PACKAGE_ROOT/dashboard" ]]; then
   if [[ -d "$VAULT/dashboard" ]] && diff -rq -x __pycache__ "$PACKAGE_ROOT/dashboard" "$VAULT/dashboard" >/dev/null 2>&1; then
     :
@@ -483,9 +521,11 @@ fi
 # ----- Claude's own additions (v0.10.0) ---------------------------------------
 # mods/ sits at the pack root, like dashboard/ above and unlike the folders in
 # the loop before it, so it is read from $PACKAGE_ROOT and not from $SCRIPT_DIR.
-# It goes into the wiki at scripts/claude-mods/, only when it differs from the
-# copy already there, and the old copy is kept. Claude is then pointed at that
-# folder and the band above the prompt brought up to date. The engine-finding
+# (0.17.0) It is laid down with the runtime folder above, outside the wiki, as
+# claude-mods/; a wiki's own scripts/claude-mods/ from before is left where it
+# is, unused. Claude is pointed at the runtime copy (adding the marketplace
+# again from there repoints the one it knows) and the band above the prompt
+# brought up to date. The engine-finding
 # and the plugin commands live in scripts/claude-mods.sh, which the installer
 # sources too, so an install and an update do exactly the same thing.
 #
@@ -507,15 +547,38 @@ echo "$VAULT" > "$HOME/.config/moblee/vault-path"
 ustep gate
 echo "2. Commit gate"
 if [[ -d "$VAULT/.git" ]]; then
-  if [[ -d "$VAULT/scripts/hooks" ]]; then
-    ( cd "$VAULT" && git config core.hooksPath scripts/hooks )
-    echo "   git now runs the gate from scripts/hooks/"
-    if [[ -f "$VAULT/.git/hooks/pre-commit" ]]; then
-      keep_copy "$VAULT/.git/hooks/pre-commit"
-      mv "$VAULT/.git/hooks/pre-commit" "$VAULT/.git/hooks/pre-commit.before-$STAMP"
-      echo "   the older gate in .git/hooks/ moved aside so only one runs"
+  # (0.17.0) git runs the hooks from Moblee's runtime folder outside the wiki,
+  # not from the wiki's scripts/hooks/ as until 0.16.1. The copy in the wiki is
+  # left where it is, unused. A later update points git at its own version's
+  # folder the same way.
+  GATE_WIRED=0
+  if [[ $RUNTIME_READY -eq 1 ]]; then
+    if GATE_SAID="$(python3 "$SCRIPT_DIR/install-runtime.py" --vault "$VAULT")"; then
+      GATE_WIRED=1
+      case "$GATE_SAID" in
+        *"git now runs"*) echo "   git now runs the gate from Moblee's own folder outside the wiki, where it is checked before it runs" ;;
+        *)                echo "   git already runs the gate from Moblee's own folder outside the wiki" ;;
+      esac
+      diary "commit gate: git runs it from Moblee's runtime folder outside the wiki"
     fi
   fi
+  if [[ $GATE_WIRED -eq 0 ]]; then
+    # The old arrangement is left as it was rather than switched off: a gate
+    # running from the wiki is better than none. The check-up says so.
+    echo "   the gate was left as it was, because Moblee's own folder outside the wiki is not in place; the check-up says how to put it right"
+    ustep_note "the commit gate still runs from inside the wiki"
+  elif [[ -f "$VAULT/.git/hooks/pre-commit" ]]; then
+    keep_copy "$VAULT/.git/hooks/pre-commit"
+    mv "$VAULT/.git/hooks/pre-commit" "$VAULT/.git/hooks/pre-commit.before-$STAMP"
+    echo "   the older gate in .git/hooks/ moved aside so only one runs"
+  fi
+  # ----- (0.17.0) the Hub's pre-push hook ----------------------------------------
+  # The Hub's own pre-push check (private words before every push), put into the
+  # hub clone's .git/hooks/ by hub-safety.py, with the copy's private git identity
+  # and the record of the Hub's rules. It does nothing for a wiki with no Hub,
+  # says each thing it did, and never stops the update.
+  python3 "$SCRIPT_DIR/hub-safety.py" repair --vault "$VAULT" 2>&1 | sed 's/^/   /' || true
+  # ----- end of the Hub's pre-push hook ------------------------------------------
 else
   echo "   this vault is not under git; skipped (ask $ASSISTANT_LABEL to set git up)"
 fi
@@ -1370,6 +1433,9 @@ if [[ -f "$SCRIPT_DIR/moblee-setup.py" ]]; then
       echo "Then say: get me started (if you have never done it)."
       echo "Moblee's optional extras (Calendar, Mail, Google, videos and the rest) are"
       echo "set up for Claude. Moblee does not set them up for ChatGPT yet."
+      echo "New in 0.17.0: dictation works with ChatGPT too. You talk, and your words"
+      echo "are typed in any app. In the Moblee app, press Add more, then"
+      echo "Talk instead of typing (Handy)."
       ;;
     both)
       echo "New in this version: your assistant can suggest which extras suit you. Open"
@@ -1379,7 +1445,7 @@ if [[ -f "$SCRIPT_DIR/moblee-setup.py" ]]; then
       echo "setup (or, if you have never done it, get me started). It asks how you use"
       echo "your Mac, suggests only what fits and gives you one command to install it."
       echo "The extras it installs are set up for Claude; Moblee does not set them"
-      echo "up for ChatGPT yet."
+      echo "up for ChatGPT yet, except dictation (new in 0.17.0), which works with both."
       ;;
     *)
       echo "New in this version: Claude can suggest which extras suit you. Open Claude"

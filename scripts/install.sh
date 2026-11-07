@@ -496,14 +496,33 @@ mkdir -p "$VAULT_LOCATION/scripts"
 # (0.16.0) first-days.py (the first-week tour, registered by the safety step as
 # Claude's SessionStart hook), catalogue-page.py and the morning pass's two Mail
 # scripts join them.
-for tool in lint-v2.py vault-gate.py vault-orient-preflight.sh log-append.py weekly-card.py turn-end-commit.py compact-rotate.py first-days.py catalogue-page.py mail-list-unread.applescript mail-tidy.applescript; do
+# (0.17.0) The copies of turn-end-commit.py, first-days.py and vault-gate.py in
+# the wiki are for running by hand (--status, say) and for a wiki used with
+# ChatGPT whose save was entered before 0.17.0. What runs on its own is the copy
+# in Moblee's runtime folder outside the wiki, laid down just below.
+# (0.17.0) tutor.py, the tutor's weekly tip and Tutor page: the wiki's copy is
+# for the tutor's by-hand commands (--built, --said-no and the rest); the tip
+# itself runs from the runtime folder, like the tour.
+# (0.17.0) hub-safety.py, so the assistant runs the Hub's read-only checks
+# (incoming, diff) from the wiki as python3 scripts/hub-safety.py, the form the
+# allow rules name; bringing saves in and accepting rules still ask.
+for tool in lint-v2.py vault-gate.py vault-orient-preflight.sh log-append.py weekly-card.py turn-end-commit.py compact-rotate.py first-days.py tutor.py hub-safety.py catalogue-page.py mail-list-unread.applescript mail-tidy.applescript; do
   if [[ -f "$SCRIPT_DIR/$tool" ]]; then
     cp "$SCRIPT_DIR/$tool" "$VAULT_LOCATION/scripts/$tool"
   fi
 done
-if [[ -d "$SCRIPT_DIR/hooks" ]]; then
-  cp -R "$SCRIPT_DIR/hooks" "$VAULT_LOCATION/scripts/hooks"
-  chmod +x "$VAULT_LOCATION"/scripts/hooks/* 2>/dev/null || true
+# (0.17.0) The git hooks are no longer copied into the wiki: git runs them from
+# Moblee's runtime folder outside it (wired after the first commit, below).
+# Moblee's own code that runs on its own, put outside the wiki where an edit
+# made without asking cannot reach it, and checked before every run. The safety
+# step makes sure of it again, so a failure here does not stop the install.
+if [[ -f "$SCRIPT_DIR/install-runtime.py" ]]; then
+  if python3 "$SCRIPT_DIR/install-runtime.py" | grep -v '^@@' | sed 's/^/  /'; then
+    diary "runtime: Moblee's own code laid down outside the wiki"
+  else
+    echo "  (Moblee's own code outside the wiki was not put in place; the safety step tries again)"
+    diary "runtime: NOT laid down; the safety step tries again"
+  fi
 fi
 if [[ -d "$SCRIPT_DIR/wiki-galaxy" ]]; then
   cp -R "$SCRIPT_DIR/wiki-galaxy" "$VAULT_LOCATION/scripts/wiki-galaxy"
@@ -513,9 +532,11 @@ if [[ -d "$PACKAGE_ROOT/dashboard" ]]; then
 fi
 
 # ----- Claude's own additions (v0.10.0) ---------------------------------------
-# mods/ sits at the pack root, beside dashboard/ and not inside scripts/, and
-# goes into the wiki at scripts/claude-mods/. Claude is then pointed at that
-# folder and the band above the prompt is installed at user scope. Finding a
+# mods/ sits at the pack root, beside dashboard/ and not inside scripts/.
+# (0.17.0) It is laid down in Moblee's runtime folder outside the wiki, as
+# claude-mods/, with the rest of the code that runs on its own (just above).
+# Claude is pointed at that folder and the band above the prompt is installed
+# at user scope. Finding a
 # Claude new enough to take a mod, and the plugin commands themselves, are in
 # scripts/claude-mods.sh, which the updater sources too: one copy of that work,
 # not two, because the two drifting apart is how an owner comes to have the band
@@ -558,19 +579,22 @@ echo "Initialising git repository..."
     || echo "  (git commit skipped, configure user.name and user.email first)"
 )
 
-# ----- wire the commit gate (v0.5: through scripts/hooks, never .git/hooks) ---
-# The hooks live in the vault at scripts/hooks/, where updates reach them, and
-# git is pointed at that folder. Nothing is written into .git/hooks/.
-if [[ -d "$VAULT_LOCATION/scripts/hooks" && -d "$VAULT_LOCATION/.git" ]]; then
-  ( cd "$VAULT_LOCATION" && git config core.hooksPath scripts/hooks )
-  echo "Commit gate wired (git core.hooksPath = scripts/hooks)."
-elif [[ -f "$VAULT_LOCATION/scripts/vault-gate.py" && -d "$VAULT_LOCATION/.git" ]]; then
-  {
-    echo '#!/bin/sh'
-    echo 'exec python3 "$(git rev-parse --show-toplevel)/scripts/vault-gate.py"'
-  } > "$VAULT_LOCATION/.git/hooks/pre-commit"
-  chmod +x "$VAULT_LOCATION/.git/hooks/pre-commit"
-  echo "Commit gate installed (.git/hooks/pre-commit)."
+# ----- wire the commit gate (0.17.0: from Moblee's folder outside the wiki) ---
+# The hooks live in Moblee's runtime folder outside the wiki, where an edit
+# made without asking cannot reach them, and git is pointed at that folder
+# (core.hooksPath). Each hook checks Moblee's files there before it runs.
+# Nothing is written into .git/hooks/. Until 0.16.1 they lived in the wiki at
+# scripts/hooks/.
+if [[ -f "$SCRIPT_DIR/install-runtime.py" && -d "$VAULT_LOCATION/.git" ]] \
+    && python3 "$SCRIPT_DIR/install-runtime.py" --vault "$VAULT_LOCATION" >/dev/null; then
+  echo "Commit gate wired (git runs it from Moblee's own folder outside the wiki)."
+  diary "commit gate wired from Moblee's runtime folder outside the wiki"
+elif [[ -d "$VAULT_LOCATION/.git" ]]; then
+  # No hook that runs the wiki's own copy is written in its place: that is the
+  # arrangement 0.17.0 takes away. The check-up says what is missing and how
+  # to put it right, and the next update wires it.
+  echo "  (the commit gate was not wired, because Moblee's own folder outside the wiki is not in place; the check-up says how to put it right)"
+  diary "commit gate NOT wired: the runtime folder is not in place"
 fi
 if git -C "$VAULT_LOCATION" rev-parse --verify --quiet HEAD >/dev/null 2>&1; then
   step_ok history
@@ -889,8 +913,12 @@ echo "       Galaxy:     say \"galaxy\" to $ASSISTANT_LABEL in your vault"
 echo ""
 if [[ "$ASSISTANT" == "claude" || "$ASSISTANT" == "both" ]]; then
   echo "  Safety: the delete guard is on. Claude cannot delete files in this vault"
-  echo "  at all; if something must go, Claude tells you what and you remove it"
-  echo "  yourself. Routine work no longer asks permission."
+  echo "  in the ways the guard knows; if something must go, Claude tells you what"
+  echo "  and you remove it yourself. Routine work runs without asking. Sending"
+  echo "  anything off the Mac, installing software and reading a saved password"
+  echo "  always ask. Moblee has told Claude that this wiki folder is your own, so"
+  echo "  Claude reads the wiki's rules. If Claude ever asks whether to trust the"
+  echo "  folder, choose \"Yes, I trust this folder\"."
 fi
 if [[ "$ASSISTANT" == "chatgpt" || "$ASSISTANT" == "both" ]]; then
   if [[ "$ASSISTANT" == "both" ]]; then echo ""; fi

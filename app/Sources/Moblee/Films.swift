@@ -23,10 +23,10 @@ enum Films {
     /// release steps attach them (`app/scripts/attach-films.sh`), and the logic
     /// check holds this list to the hashes the films were published with.
     static let all: [Film] = [
-        Film(id: "moblee-film-what-moblee-does.mp4", title: "What Moblee does",
-             what: "A minute on what your wiki and your assistant do together.",
-             seconds: 60, bytes: 26_654_352,
-             sha256: "3e0d5da64f80d7e8b6e2b4f1033d0dd18b65b672ae2aa1de797a826708147bfa"),
+        Film(id: "moblee-film-bring-an-idea.mp4", title: "Bring an Idea",
+             what: "About a minute and a half on making your own ideas real, with an assistant that asks first.",
+             seconds: 80, bytes: 55_409_795,
+             sha256: "fb558c74198a1861984c447ae21484421802aeedb92a67673cac257890afb2ff"),
         Film(id: "moblee-film-the-village-and-the-shelf.mp4", title: "The Village and the Shelf",
              what: "Two minutes on the Hub, where wikis share what they have made.",
              seconds: 128, bytes: 85_197_169,
@@ -35,7 +35,7 @@ enum Films {
 
     static let offerTitle = "Watch two short films"
     /// What its listen control says: the words, and what pressing them does.
-    static let offerSaid = "Watch two short films. A minute on what Moblee does, and two minutes on the Hub. Nothing is fetched until you press one."
+    static let offerSaid = "Watch two short films. About a minute and a half on making your own ideas real, and two minutes on the Hub. Nothing is fetched until you press one."
 
     /// The address of a film on the release of this app's own version.
     static func url(for film: Film, version: String) -> URL? {
@@ -57,8 +57,14 @@ enum Films {
 
     static func megabytes(_ film: Film) -> String { "\(Int((Double(film.bytes) / 1_000_000).rounded())) MB" }
 
+    /// (0.17.0) To the nearest half minute, so a film of 80 seconds is not
+    /// called a minute: "1 minute", "A minute and a half", "2 minutes",
+    /// "2 and a half minutes".
     static func length(_ film: Film) -> String {
-        film.seconds < 90 ? "\(Int((Double(film.seconds) / 60).rounded())) minute" : "\(Int((Double(film.seconds) / 60).rounded())) minutes"
+        let halves = max(2, Int((Double(film.seconds) / 30).rounded()))
+        if halves == 2 { return "1 minute" }
+        if halves == 3 { return "A minute and a half" }
+        return halves % 2 == 0 ? "\(halves / 2) minutes" : "\(halves / 2) and a half minutes"
     }
 
     /// The bytes are this film's, and no other's.

@@ -96,12 +96,20 @@ struct HandoffScreen: View {
     /// wide with room for three short lines, and this is a sentence.
     static let paidPlan = "The Code tab in Claude's app needs a paid Claude plan."
 
+    /// (0.17.0) Said openly: the installer has marked the wiki's folder as the
+    /// owner's own, so Claude reads the wiki's rules (the app shows no question
+    /// of its own, and until the folder is marked every rule is ignored). The
+    /// button to press if Claude asks all the same is left to the Terminal
+    /// printouts and the documents: its wording is Claude's, not ours, and a
+    /// screen that names it is wrong the day Claude changes it.
+    static let trustLine = "Moblee has told Claude this wiki folder is your own."
+
     /// Only where the owner is being sent to the Code tab. An owner of ChatGPT
     /// alone never opens Claude, and telling them about a plan they do not need
     /// would be one more thing to read for nothing.
     static func planNote(for assistant: Assistant) -> String? {
         switch assistant {
-        case .claude, .both: return paidPlan
+        case .claude, .both: return paidPlan + " " + trustLine
         case .chatgpt: return nil
         }
     }
@@ -110,7 +118,7 @@ struct HandoffScreen: View {
         switch assistant {
         case .claude:
             return "Last step. In Claude: one, click Code at the top. Two, pick your wiki, called \(wiki). "
-                + "Three, say: \(Flow.openingWords). " + paidPlan
+                + "Three, say: \(Flow.openingWords). " + paidPlan + " " + trustLine
         case .chatgpt:
             return "Last step. In ChatGPT: one, open the File menu, choose Open Folder and pick your wiki folder, called \(wiki). "
                 + "Two, choose Work at the top of the window, not Chat. "
@@ -118,7 +126,7 @@ struct HandoffScreen: View {
         case .both:
             return "Last step. With Claude: click Code at the top, then pick your wiki, called \(wiki). "
                 + "With ChatGPT: in the File menu choose Open Folder, pick your wiki folder, and choose Work at the top. "
-                + "In either, say: \(Flow.openingWords). " + paidPlan
+                + "In either, say: \(Flow.openingWords). " + paidPlan + " " + trustLine
         }
     }
 

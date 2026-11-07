@@ -1,12 +1,16 @@
 #!/bin/sh
-# Vault commit gate — the git pre-commit hook for a Moblee wiki vault.
+# Vault commit gate — the git pre-commit hook for a Moblee wiki vault, as it ran
+# until 0.16.1.
 #
-# This tracked file is the live hook when the repository sets
-#   git config core.hooksPath scripts/hooks
-# (the Moblee installer does this). .git/hooks/ then stays empty; do not also
-# install a copy there, or the gate runs twice. core.hooksPath is local git
-# configuration, so a vault cloned or synced to a second machine needs the
-# setting made again there; verify with `git config core.hooksPath`.
+# From 0.17.0 this copy is no longer the live hook. Git runs the gate from
+# Moblee's own runtime folder outside the wiki
+# (~/Library/Application Support/Moblee/runtime/<version>/hooks/, whose source
+# is scripts/runtime/hooks/ in the pack), where an edit made in the wiki cannot
+# reach it and every file is checked before it runs. The installer and the
+# updater point git there (scripts/install-runtime.py); never point
+# core.hooksPath back at this folder by hand. A wiki whose git still runs this
+# copy has not had the 0.17.0 update: the check-up says so (F71), and the
+# update puts it right. This copy is left in the wiki, unused.
 #
 # Interpreter resolution: a bare `python3` can be missing from PATH for git
 # clients launched outside a shell (GUI clients, scheduled jobs), which would

@@ -52,6 +52,17 @@ Design contract:
     exit 0, allow. Inside the scan every rule is wrapped individually, so a
     bug in one rule skips that rule rather than the whole guard, and a bug
     in the framework itself still exits 0 so Claude Code can never freeze.
+    (v5.4) Except: when such a bug is met on a command holding an obvious
+    danger word (rm, rmdir, unlink, osascript, git push --force, git reset
+    --hard, a pipe into a shell), the command is refused with a plain
+    message. Everything else still passes, so a guard bug cannot lock an
+    owner out of the wiki.
+  * ASK (v5.4) before moving a branch back (git reset to a commit without
+    --hard, git branch -f, git checkout -B, git switch -C, git update-ref):
+    exit 0 with a PreToolUse permissionDecision of "ask" on stdout. ChatGPT's
+    hooks cannot ask (an "ask" there lets the call through), so under ChatGPT
+    these are refused when they move main, master or the current branch, and
+    pass otherwise.
   * stdlib only; Python 3.9 (stock macOS); well under 100 ms per call.
 
 Hook payload: {"tool_name": "Bash", "tool_input": {"command": "…"}, "cwd": "…"}
@@ -134,7 +145,14 @@ import shlex
 import sys
 import unicodedata
 
-VERSION = "v5.3"
+VERSION = "v5.4"
+# v5.4 (November 2026, Moblee 0.17.0): git settings that make git run a
+# program are refused, and a `!` alias set by `git config` is read as the
+# shell command it is; moving a branch back asks first (refused on the main or
+# current branch under ChatGPT, which cannot ask); and an internal error on a
+# command holding rm, osascript, a pipe into a shell and the like now refuses.
+# Setting core.hooksPath by a command is refused whatever the value, since
+# git's hooks now run from Moblee's own folder and only its setup wires them.
 # v5.3 (October 2026, Moblee 0.16.0): the guard and hooks.json under
 # CODEX_HOME, where ChatGPT keeps them when that is set, are protected as those
 # under ~/.codex are; and Python's os.rename( is a clobber primitive like
@@ -149,36 +167,36 @@ MAX_FILES_PER_CALL = 6
 
 # --- KNOWN_SAFE begin ---
 KNOWN_SAFE_SHA256 = {
-    "4233937421fbb59d78bfe1fc28a186e3bc4c4401c3256cbe6245033ff6429452": "dashboard/server.py",
+    "fd4bfa1634a4fd261f4347a123d2e9ef9d691ffa51f93dc7654b0558ae2e1938": "dashboard/server.py",
     "eaeb66d6d49dd061399f203945b330dd7ba88d86b61385592fff92473a46c57d": "extras/recall/install-recall.py",
     "58d03e41cc158f36d736871c1e6b740c7706a748fbcb8f6b60f3856dcc73e1f2": "extras/recall/rebuild-index.sh",
     "0da0d35e4131214cac6564771278bf44f726ac30f672fdf6d5882e8cc720be9a": "extras/recall/recall-inject.py",
     "1f6251657d9ac39d61f342e2739ceab9268e88fe56a47f2327798454bad05f69": "extras/recall/recall.py",
     "a4294253dcd091c30997668bd55ce359076597de23e4bf341e690168373ea65c": "learning-path/moblee-tip.sh",
-    "c8b1fe1138bf1ef1f06271f8207d72a4be337fde990dcea0dfe16c9858a8c974": "safety/install-safety.py",
-    "aeb0093b0be66953ca0d0e7d67dcc1e44eccbf7b3278b37c326d255bcc226857": "safety/test-guard.py",
+    "a1ac3c60958ed24ac8173ba0b2d6b3f47e6aa358c2ec2098980454f3a66da102": "safety/install-safety.py",
+    "0231ef56fac8fd6ff739660397254c828ca93feefe04d8bb9d2772f30557c14e": "safety/test-guard.py",
     "8a5524c075c8643ba9606bcf6243bd94523078dd504d76b52f0b629296be5ad0": "scripts/add-habits-page.py",
     "4b2f688c92a7b56fb2fc98c25a922ecf958b77b13659173e0b86cfa336aff211": "scripts/add-identity.py",
     "e0a74cf640a0a76f0bfedade668fe7cf65042e3c790c0c2e4b4ccbc6525b65ab": "scripts/add-reference-pages.py",
     "12bee9b30a2d2f2498f2c110f5b57b9939941937c2a628ed775ebfd581550250": "scripts/cadence/run-weekly-lint.sh",
     "0887660d33b9b383645a584aaf3aa2e16cc1448b850561a215f849fe135e7b78": "scripts/compact-rotate.py",
-    "f478877cc79bc5c60778f00e57717a433a2b1a768b663e799ca840fab55ae77e": "scripts/hooks/post-commit",
-    "42bb3ae68fb171ff5670ac7e1fa8ec3e49bfc1e138c8727ee497158ab1c12c8e": "scripts/hooks/pre-commit",
+    "da81e2b4562fb596983119ea35a73a2e9738d9b2774b1aef0bac4326a9091b06": "scripts/hooks/post-commit",
+    "ae5d3e46b97404717a53d890b40e1b11e44fe1df547298387a9e48990af4136d": "scripts/hooks/pre-commit",
     "41f250df9ce19f0b0118ea0775877732102b5da4864531e72321c7587678ba79": "scripts/install-learning-path.py",
     "e6526d9d84ff88e7c3c581064c67fbcd71c94ffeaf69b439e48b7413f40148ba": "scripts/install-schedule.sh",
-    "e311dbe293d6d31dcbf4405e1083c18148cc11e68fc274a121272f37e1b01326": "scripts/install-skills.sh",
-    "d0a61439d5a4a903635720f456dd5478e3de2e57369146ace68594b97c0ab9d4": "scripts/install.sh",
-    "1b790b84e08e7f116346feed1201660d2cd6d15bbca7f12e7e0474e3bd8adcb4": "scripts/job-switch.py",
+    "02489acc9c4559728a9195ca41621eab26324b2b013818a75f35c6aa181b5660": "scripts/install-skills.sh",
+    "62024ece7ac189525ee033c922a624f1a57feddf10788443c3a7948282dad52c": "scripts/install.sh",
+    "1d3ea315d1875f755473a05dcb094965c9f5697b4a3b414bac7fe1bc45c21caa": "scripts/job-switch.py",
     "aea04e2f4b23d1fe669649f7b7847fec941de0dfa8ed54a799739c72b8dcdc73": "scripts/lint-v2.py",
     "3dc036a7fd72607eae7eb8adfdefd749858205ba6aac05d604373a1714a56f57": "scripts/log-append.py",
-    "c0c13b4020f68152e7321084fdb9348ec91b66828da58f4a92c8df2842e84cf9": "scripts/moblee-doctor.py",
-    "d6112e5047a9dc3097a3d3106a56dfb51b276f58fc6e02863f1951851822c5f6": "scripts/moblee-setup.py",
-    "2aa32e2a012bb26fce8c6fc49406c38e660d3170f8a97f3d0315b6517ca287f0": "scripts/patch-claude-md.py",
+    "56b3d3cff40b7a36a6e4003e520d75e5c76da579e2c38d634fbe6c3836e1cbe9": "scripts/moblee-doctor.py",
+    "8fc0ca499b54c7b7dfdf381b98bec14200c57e71eb955e3e1f1414efc8abef2f": "scripts/moblee-setup.py",
+    "82173181e80719f2ff0311d0cefa7f592f12b7ec2439688eb9a624040459cda9": "scripts/patch-claude-md.py",
     "8d1c998cdd9208de0909e6c4b4d68b5ac667466ce2acb3c1a9ba81fbef3febda": "scripts/seed-memory.py",
     "a9adc180414697c74b671809222155e048cac776dda5dd5f165fdf7d382f2a24": "scripts/test-patch-claude-md.py",
-    "631a9c1d17b75715643d07b0b9fdbaccd89ba6c5995f84065a5b0988cdec1d4f": "scripts/turn-end-commit.py",
-    "859ca89816444357ea8ee121cf391ff3e99c160eea7762c5ef96f558d8e3a97e": "scripts/update.sh",
-    "56f68e1a9c981abedca1d35bd06d1e20bdd0c60574ec79e04313a1806507d303": "scripts/vault-gate.py",
+    "3f611bcba48f9416790d74fe1202c56c4acbacf0b724d9bc4668fef8c880643b": "scripts/turn-end-commit.py",
+    "d824e1bf6ad9965b01ac2311492e572e96fb1c407b092219eed3d868150712d9": "scripts/update.sh",
+    "83c917abdf8982e35cdef6570f47a9afe1ae23a8bbcc0a432f2de6dec3b40107": "scripts/vault-gate.py",
     "ebecd70937e2dc3b7f31e15877d0e718df2d4bf532146878c9f832e5a6998414": "scripts/vault-orient-preflight.sh",
     "5506f733bb7c75c57fb3f5cc534696bb5a0180719b7f1d060815bf035acf1eba": "scripts/vault.sh",
     "5b05a52f0e41d9b4e80ab2d5199d1a927d2fa9702ae16e538b9dd198d162be9e": "scripts/weekly-card.py",
@@ -188,9 +206,9 @@ KNOWN_SAFE_SHA256 = {
     "a6131913e86fdb8c67dbc9251fed721ec670905e944e8c5e5a1aff72b77ec741": "skills/build/parts/scaffold.py",
     "cdb0f9618e0f1afefaf6c4f3dde676f1c42997662fb02100181e8df4629c8b71": "skills/build/parts/share.py",
     "90584cbb4c1f48899470712aa96f459dd2d927bd90f4143210d59077b6e341e0": "skills/build/parts/sweep.py",
-    "bd68a8eedbda1a8227e692661459cb3c963a6f8224ecd42f0998a98ccd7154c8": "skills/build/parts/think-job.py",
-    "c6f8b5cb80264cf421df250ceb8f0c6fea1ec183ac7207ae7af7e485664d91f3": "skills/wiki-to-pdf/render.py",
-    "a04fb96bde7bbb482fe29f4c8f7f01aceaac7b5e7f8e5e2c37c3f19e5a2dc7ac": "tools/test-build.py",
+    "2833b0752089815888754be3445e74a7c7c743bb3fdbbb0e34cc9d944797804e": "skills/build/parts/think-job.py",
+    "addfd66b47891d237fb392309b19d1aa33d5b4c90eb2beece4475acb4d5ffbf4": "skills/wiki-to-pdf/render.py",
+    "842c03e3021a1d4288820b4123581f1efa19f14e9527ecddb585ac666f60e4f5": "tools/test-build.py",
     "f646bbc2029f01cce0edbca5a93dc0404519aac869c916b3d78b02ea135695fe": "voice/install-voice.py",
 }
 # --- KNOWN_SAFE end ---
@@ -486,14 +504,20 @@ PY_DEL_CALL_RE = re.compile(
 
 # ---------------------------------------------------------------- state
 STATE = {"cwd": None, "vault": None, "files": 0, "chdir": False,
-         "remote": False, "no_files": False}
+         "remote": False, "no_files": False,
+         # (v5.4) internal errors met while scanning, the questions to put to
+         # the owner (moving a branch back), and whether ChatGPT is asking
+         "errors": 0, "ask": [], "codex": False}
 
 
 def _safe(fn, *args, **kw):
-    """Run one rule; an exception inside it skips that rule only."""
+    """Run one rule; an exception inside it skips that rule only. (v5.4) The
+    error is counted, so main() can refuse a command holding an obvious
+    danger word (DANGER_RE) that the guard could not read in full."""
     try:
         return fn(*args, **kw)
     except Exception:
+        STATE["errors"] = STATE.get("errors", 0) + 1
         return None
 
 
@@ -2830,30 +2854,188 @@ def _git_base(d, base):
 
 
 # (v5.1) `git -c key=value` with a key whose value git runs as a command.
+# (v5.4) The same keys set by `git config`, which keeps them: git then runs
+# the program on later commands the guard never sees. Taken from git-config(1)
+# and the pages it points to: every key whose value is a program, a shell
+# snippet, or a file of further settings. Matched on the key in lower case
+# (git compares section and key names without case).
 GIT_CMD_CONFIG_RE = re.compile(
-    r"^(?:core\.(?:sshcommand|pager|editor|fsmonitor|askpass|hookspath)"
-    r"|sequence\.editor|diff\.external|gpg\.program|gpg\.\w+\.program"
+    r"^(?:core\.(?:sshcommand|pager|editor|fsmonitor|askpass|hookspath|gitproxy"
+    r"|alternaterefscommand)"
+    r"|sequence\.editor|diff\.external|interactive\.difffilter"
+    r"|gpg\.program|gpg\.[^.]+\.program|gpg\.ssh\.defaultkeycommand"
     r"|credential\.helper|credential\..+\.helper|pager\..+|alias\..+"
-    r"|(?:diff|filter|merge)\..+\.(?:textconv|command|clean|smudge|process|driver)"
-    r"|uploadpack\.packobjectshook|core\.alternaterefscommand)$")
+    r"|diff\..+\.(?:textconv|command)|merge\..+\.driver"
+    r"|filter\..+\.(?:clean|smudge|process)"
+    r"|(?:difftool|mergetool|man|browser)\..+\.(?:cmd|path)"
+    r"|uploadpack\.packobjectshook|remote\..+\.(?:uploadpack|receivepack)"
+    r"|trailer\..+\.(?:command|cmd)|hook\..+\.command|submodule\..+\.update"
+    r"|sendemail\.(?:.+\.)?(?:sendmailcmd|tocmd|cccmd|headercmd|smtpserver)"
+    r"|include\.path|includeif\..+\.path|protocol\.allow|protocol\.ext\.allow)$")
 GIT_CMD_ENV = ("GIT_SSH_COMMAND", "GIT_SSH", "GIT_EDITOR", "GIT_PAGER",
                "GIT_EXTERNAL_DIFF", "GIT_ASKPASS", "GIT_SEQUENCE_EDITOR")
+# (v5.4) The sections those keys live in: renaming another section into one of
+# them would bring its keys in unread.
+GIT_CMD_SECTIONS = {
+    "core", "sequence", "diff", "interactive", "gpg", "credential", "pager",
+    "alias", "merge", "filter", "difftool", "mergetool", "man", "browser",
+    "uploadpack", "remote", "trailer", "hook", "submodule", "sendemail",
+    "include", "includeif", "protocol"}
+# (v5.4) Values that run nothing worth stopping: a plain viewer or editor for
+# the pager and editor keys, given with bare options only.
+GIT_PLAIN_VIEWERS = {"cat", "less", "more", "most", "true", "false", "vi", "vim",
+                     "nvim", "nano", "pico", "emacs", "code", "subl", "mate"}
+GIT_BOOL_VALUES = {"true", "false", "yes", "no", "on", "off", "1", "0"}
+_SHELL_META = set(";|&$`<>()\n\\'\"{}!")
+_BARE_OPTION_RE = re.compile(r"^--?[A-Za-z0-9][A-Za-z0-9-]*$")
 
 
-def _git_config_value(key, val, depth):
+def _plain_words(val):
+    """The words of a value with no shell syntax in it, or None."""
+    if any(c in _SHELL_META for c in val):
+        return None
+    words = val.split()
+    return words or None
+
+
+def _git_value_harmless(key, val):
+    """(v5.4) True for the few values of a program-running key that run
+    nothing of anyone's choosing."""
+    v = val.strip()
+    lv = v.lower()
+    if key == "core.fsmonitor" or key.startswith("pager."):
+        if lv in GIT_BOOL_VALUES:
+            return True  # the built-in daemon, or pager on and off
+    if key.startswith("credential.") and key.endswith(".helper") or key == "credential.helper":
+        return not v.startswith("!")  # a named helper, as osxkeychain
+    if key.startswith("submodule.") and key.endswith(".update"):
+        return not v.startswith("!")  # checkout, rebase, merge, none
+    if key == "protocol.ext.allow":
+        return lv == "never"
+    if key == "protocol.allow":
+        return lv != "always"
+    if re.match(r"^sendemail\.(?:.+\.)?smtpserver$", key):
+        return not v.startswith(("/", "~", "."))  # a host name, not a program
+    if key in ("core.pager", "core.editor", "sequence.editor") or key.startswith("pager."):
+        words = _plain_words(v)
+        return bool(words and os.path.basename(words[0]) in GIT_PLAIN_VIEWERS
+                    and all(_BARE_OPTION_RE.match(w) for w in words[1:]))
+    if key == "core.sshcommand":
+        # ssh with options (a key file, a port), but no option that runs a
+        # command (ProxyCommand, LocalCommand, KnownHostsCommand, Match exec)
+        # and no other config file (-F) that could hold one
+        words = _plain_words(v)
+        return bool(words and os.path.basename(words[0]) == "ssh"
+                    and not any("command" in w.lower() or "match" in w.lower()
+                                or w.startswith("-F") for w in words[1:]))
+    return False
+
+
+def _git_config_set(key, val, depth, via="git -c"):
+    """(v5.4) Reason to refuse setting `key` to `val`, by `git -c` (via "git
+    -c"), `git config` (via "git config") or the environment, or None."""
     key = key.lower()
     if key == "core.hookspath":
-        if val and val != "scripts/hooks":
-            return "git -c core.hooksPath re-points the hooks away from scripts/hooks"
-        return None
+        # (0.17.0) Refused whatever the value, scripts/hooks included: git's
+        # hooks run from Moblee's own folder outside the wiki, and only
+        # Moblee's own setup writes this setting, directly and never through
+        # a command the assistant runs. An empty one-off value (git -c
+        # core.hooksPath=) sets nothing and stays allowed.
+        if via == "git -c" and not val:
+            return None
+        return ("%s core.hooksPath re-points git's hooks away from Moblee's commit gate; "
+                "only Moblee's own setup sets it, never a command" % via)
     if key.startswith("alias."):
+        # `!` makes the alias a shell command; anything else is a git command
         if val.startswith("!"):
             r = scan_command(val[1:], depth + 1)
         else:
             r = scan_command("git " + val, depth + 1)
         return ("git alias to a destructive command: %s" % r) if r else None
+    if not GIT_CMD_CONFIG_RE.match(key):
+        return None
+    if not val.strip() or _git_value_harmless(key, val):
+        return None
+    shown = val if len(val) <= 60 else val[:57] + "..."
+    return ("%s sets %s, a setting that makes git run a program (%s); git would "
+            "run it on later commands without the guard seeing it" % (via, key, shown))
+
+
+def _git_config_value(key, val, depth):
+    """`git -c key=value`: refused as `git config` is (v5.4), and a value
+    that is a command is still read as one."""
+    r = _git_config_set(key, val, depth, "git -c")
+    if r:
+        return r
+    if (not GIT_CMD_CONFIG_RE.match(key.lower()) or key.lower().startswith("alias.")
+            or key.lower() == "core.hookspath"):
+        return None
     r = scan_command(val, depth + 1)
-    return ("git -c %s runs a command that %s" % (key, r)) if r else None
+    return ("git -c %s runs a command that %s" % (key.lower(), r)) if r else None
+
+
+def _git_config_params(text):
+    """(v5.4) The key=value pairs in GIT_CONFIG_PARAMETERS ('k'='v' 'k2'='v2')."""
+    out = []
+    for m in re.finditer(r"'((?:[^'\\]|\\.)*)'(?:='((?:[^'\\]|\\.)*)')?", text or ""):
+        k, v = m.group(1), m.group(2)
+        if v is None and "=" in k:
+            k, _s, v = k.partition("=")
+        out.append((k, v or ""))
+    return out
+
+
+GIT_CONFIG_OPT_ARG = {"-f", "--file", "--blob", "--type", "--default", "--comment",
+                      "--value", "--url"}
+GIT_CONFIG_READS = {"--get", "--get-all", "--get-regexp", "--get-urlmatch", "-l",
+                    "--list", "--get-color", "--get-colorbool", "-e", "--edit"}
+GIT_CONFIG_VERBS = {"set", "unset", "get", "list", "edit", "rename-section",
+                    "remove-section"}
+
+
+def _git_config(args, depth):
+    """(v5.4) `git config ...`, the old option form and the newer verb form
+    (git config set / unset / get / list ...). Reads, unsets and empty
+    values pass; setting a key that runs a program is refused."""
+    pos, flags, i = [], set(), 0
+    while i < len(args):
+        a = args[i]
+        if a == "--":
+            pos.extend(args[i + 1:])
+            break
+        if a.startswith("-") and len(a) > 1:
+            la = a.lower()
+            flags.add(la.split("=", 1)[0] if la.startswith("--") else la)
+            i += 2 if la in GIT_CONFIG_OPT_ARG else 1
+            continue
+        pos.append(a)
+        i += 1
+    verb = pos[0].lower() if pos and pos[0].lower() in GIT_CONFIG_VERBS else None
+    if verb:
+        pos = pos[1:]
+    names = [p.lower() for p in pos]
+    if verb in ("get", "list", "edit") or flags & GIT_CONFIG_READS:
+        return None
+    if verb == "unset" or flags & {"--unset", "--unset-all"}:
+        if names and names[0] == "core.hookspath":
+            return "git config unsets core.hooksPath"
+        return None
+    if verb == "remove-section" or "--remove-section" in flags:
+        if names and names[0] == "core":
+            return "git config removes the core section, and core.hooksPath with it"
+        return None
+    if verb == "rename-section" or "--rename-section" in flags:
+        if len(names) >= 2:
+            old, new = names[0].split(".")[0], names[1].split(".")[0]
+            if old == "core":
+                return "git config renames the core section, and core.hooksPath with it"
+            if new in GIT_CMD_SECTIONS and new != old:
+                return ("git config renames %s into %s, where settings make git "
+                        "run programs" % (pos[0], pos[1]))
+        return None
+    if len(pos) < 2:
+        return None  # `git config key` reads the key
+    return _git_config_set(pos[0], pos[1], depth, "git config")
 
 
 def rule_git(b, rest, depth, assigns=None):
@@ -2902,6 +3084,16 @@ def rule_git(b, rest, depth, assigns=None):
                     return r
             i += 2
             continue
+        # (v5.4) --config-env=key=VAR takes the value from the environment,
+        # where the guard cannot read it: refused for a program-running key
+        if t == "--config-env" or t.startswith("--config-env="):
+            spec = t.split("=", 1)[1] if "=" in t else (rest[i + 1] if i + 1 < n else "")
+            key = spec.partition("=")[0].lower()
+            if GIT_CMD_CONFIG_RE.match(key) or key in ("core.worktree", "core.gitdir"):
+                return ("git --config-env sets %s from the environment, where the "
+                        "guard cannot read what git would run" % key)
+            i += 1 if "=" in t else 2
+            continue
         if t in GIT_GLOBAL_ARG or (t.startswith("-c") and len(t) == 2):
             i += 2
         else:
@@ -2912,6 +3104,18 @@ def rule_git(b, rest, depth, assigns=None):
             r = scan_command(val, depth + 1)
             if r:
                 return "%s runs a command that %s" % (name, r)
+    # (v5.4) settings handed to git through the environment, read as `git -c`
+    for name, key in sorted((assigns or {}).items()):
+        m = re.match(r"^GIT_CONFIG_KEY_(\d+)$", name)
+        if m and key:
+            val = (assigns or {}).get("GIT_CONFIG_VALUE_" + m.group(1)) or ""
+            r = _git_config_value(key, val, depth)
+            if r:
+                return "%s: %s" % (name, r)
+    for key, val in _git_config_params((assigns or {}).get("GIT_CONFIG_PARAMETERS")):
+        r = _git_config_value(key, val, depth)
+        if r:
+            return "GIT_CONFIG_PARAMETERS: %s" % r
     if worktree is None and assigns:
         worktree = assigns.get("GIT_WORK_TREE")
     if assigns and (assigns.get("GIT_DIR") or assigns.get("GIT_WORK_TREE")):
@@ -2925,6 +3129,127 @@ def rule_git(b, rest, depth, assigns=None):
         return _git_sub(rest, i, depth, base_bad, worktree)
     finally:
         STATE["cwd"] = saved
+
+
+def _git_head_branch():
+    """(v5.4) The branch checked out where the command runs, read from the
+    repository's HEAD file, or None (detached, no repository, a remote Mac)."""
+    p = STATE.get("cwd")
+    if not p or STATE.get("remote"):
+        return None
+    p = os.path.abspath(p)
+    while True:
+        g = os.path.join(p, ".git")
+        if os.path.isfile(g):
+            with open(g, encoding="utf-8", errors="replace") as fh:
+                line = fh.read(4096).strip()
+            if line.startswith("gitdir:"):
+                g = line.split(":", 1)[1].strip()
+                if not os.path.isabs(g):
+                    g = os.path.join(p, g)
+        if os.path.isdir(g):
+            try:
+                with open(os.path.join(g, "HEAD"), encoding="utf-8", errors="replace") as fh:
+                    head = fh.read(4096).strip()
+            except OSError:
+                return None
+            if head.startswith("ref: refs/heads/"):
+                return head[len("ref: refs/heads/"):]
+            return None
+        parent = os.path.dirname(p)
+        if parent == p:
+            return None
+        p = parent
+
+
+def _moves_branch(reason, branch=None, current=False):
+    """(v5.4) A step that puts a branch on another commit, which can drop
+    commits from its history without a word; git history is the owner's undo
+    path. Under Claude Code the owner is asked first (main() puts the
+    question). ChatGPT's hooks cannot ask, so there it is refused when it
+    moves main, master or the current branch, and passes otherwise.
+    branch: the branch moved; "" for a ref that is not a branch (a tag);
+    None when it cannot be told (refused under ChatGPT)."""
+    if not STATE.get("codex"):
+        if reason not in STATE["ask"]:
+            STATE["ask"].append(reason)
+        return None
+    if branch == "":
+        return None
+    hit = current or branch is None
+    if not hit:
+        name = branch[len("refs/heads/"):] if branch.startswith("refs/heads/") else branch
+        hit = name in ("main", "master") or name == _safe(_git_head_branch)
+    if hit:
+        return ("%s; ChatGPT cannot ask the owner first, so this is refused on "
+                "main, master or the current branch" % reason)
+    return None
+
+
+def _reset_target(args):
+    """(v5.4) The commit a `git reset` without --hard moves the current branch
+    to, or None when it moves nothing: no commit named (unstaging), paths
+    given, --patch, or HEAD itself."""
+    pos, after, dd = [], [], False
+    for a in args:
+        if dd:
+            after.append(a)
+            continue
+        if a == "--":
+            dd = True
+            continue
+        if a.startswith("-") and len(a) > 1:
+            la = a.lower()
+            if la in ("-p", "--patch") or la.startswith("--pathspec-from-file"):
+                return None
+            continue
+        pos.append(a)
+    if after or len(pos) != 1:
+        return None
+    c = pos[0]
+    if c in ("HEAD", "@"):
+        return None
+    if not dd and c.lower().endswith(".md"):
+        return None  # a page, gone from disk: `git reset wiki/Old.md` unstages it
+    if not dd:
+        p = resolve(c)
+        if p and os.path.lexists(p):
+            return None  # a file: `git reset wiki/A.md` unstages it
+    return c
+
+
+def _branch_force_target(args, sub):
+    """(v5.4) The branch that `git branch -f / -M / -C` or `git switch -C`
+    puts on another commit, or None when there is none."""
+    names, force, mover, i = [], False, None, 0
+    while i < len(args):
+        a = args[i]
+        if a == "--":
+            names.extend(args[i + 1:])
+            break
+        if sub == "branch":
+            if a in ("-f", "--force"):
+                force = True
+            elif a in ("-M", "-C"):
+                mover = a
+            elif a.startswith("-") and not a.startswith("--") and len(a) > 2 and "f" in a[1:]:
+                force = True
+            if not a.startswith("-"):
+                names.append(a)
+            i += 1
+            continue
+        if a in ("-C", "--force-create"):
+            return args[i + 1] if i + 1 < len(args) else None
+        if a.startswith("--force-create="):
+            return a.split("=", 1)[1]
+        i += 1
+    if sub != "branch":
+        return None
+    if force and names:
+        return names[0]
+    if mover and len(names) >= 2:
+        return names[1]  # -M old new: new is written over if it exists
+    return None
 
 
 def _git_sub(rest, i, depth, base_bad=False, worktree=None):
@@ -2962,6 +3287,14 @@ def _git_sub(rest, i, depth, base_bad=False, worktree=None):
                     or ("--merge".startswith(a) and len(a) >= 4)
                     or ("--keep".startswith(a) and len(a) >= 3)):
                 return "git reset %s discards work" % a
+        # (v5.4) --soft and --mixed keep the files but move the branch back
+        target = _reset_target(args)
+        if target:
+            r = _moves_branch("git reset %s moves the current branch to %s, and "
+                              "commits after it drop out of its history" % (
+                                  " ".join(args), target), current=True)
+            if r:
+                return r
     if sub == "push":
         for a in low:
             if a in ("-f", "-d", "--delete") or a.startswith("--force"):
@@ -2985,6 +3318,15 @@ def _git_sub(rest, i, depth, base_bad=False, worktree=None):
         for a in args:
             if a.startswith("-") and not a.startswith("--") and "D" in a[1:]:
                 return "git %s delete" % sub
+    # (git checkout -B was already refused with the other forced checkouts)
+    if sub in ("branch", "switch"):
+        target = _branch_force_target(args, sub)
+        if target:
+            r = _moves_branch("git %s %s puts the branch %s on another commit, and "
+                              "commits only it held drop out of its history" % (
+                                  sub, " ".join(args), target), branch=target)
+            if r:
+                return r
     if sub == "commit" and "--amend" in low:
         return "git commit --amend rewrites history"
     if sub == "reflog" and low and low[0] in ("expire", "delete"):
@@ -3003,21 +3345,31 @@ def _git_sub(rest, i, depth, base_bad=False, worktree=None):
         return "git checkout-index -f overwrites files"
     if sub == "update-ref" and any(a in ("-d", "--delete") for a in low):
         return "git update-ref -d deletes a ref"
+    if sub == "update-ref":
+        # (v5.4) any other update-ref points a ref at a commit it names
+        if "--stdin" in low:
+            r = _moves_branch("git update-ref --stdin moves refs the guard cannot see")
+            return r
+        refs, k = [], 0
+        while k < len(args):
+            if args[k] == "-m":
+                k += 2
+                continue
+            if not args[k].startswith("-"):
+                refs.append(args[k])
+            k += 1
+        if refs:
+            ref = refs[0]
+            branch = (None if ref == "HEAD" else ref if ref.startswith("refs/heads/")
+                      else "")
+            return _moves_branch("git update-ref %s points %s at another commit, which "
+                                 "can drop commits from its history" % (
+                                     " ".join(args), ref), branch=branch,
+                                 current=(ref == "HEAD"))
     if sub == "config":
-        reading = any(a in ("--get", "--get-all", "-l", "--list", "--get-regexp")
-                      for a in low)
-        for k, a in enumerate(low):
-            if a == "core.hookspath" and not reading:
-                val = args[k + 1] if k + 1 < len(args) else None
-                # `git config core.hooksPath` with no value is a read.
-                if val is not None and val != "scripts/hooks":
-                    return "git config core.hooksPath re-points the hooks away from scripts/hooks"
-            if a.startswith("alias.") and k + 1 < len(args):
-                r = scan_command("git " + args[k + 1], depth + 1)
-                if r:
-                    return "git alias to a destructive command: %s" % r
-        if "--unset" in low and "core.hookspath" in low:
-            return "git config unsets core.hooksPath"
+        # (v5.4) one reader for every form; a `!` alias was read as a git
+        # command here, so `git config alias.x "!rm -rf wiki"` passed
+        return _git_config(args, depth)
     if sub == "mv":
         return _clobber_checks("git mv", args, True, dest_flag_t=False)
     if sub == "checkout":
@@ -3730,6 +4082,35 @@ BLOCK_MSG = (
     "Terminal; git holds the undo path.\n"
 )
 
+# (v5.4) An internal error leaves a command half read. Most commands then pass,
+# so a guard bug cannot lock an owner out of the wiki; one holding any of these
+# words is refused instead.
+DANGER_RE = re.compile(
+    r"(?<![\w-])(?:rm|rmdir|unlink|rmtree|shred|osascript)(?![\w-])"
+    r"|\bgit\b[^|;&\n]*\bpush\b[^|;&\n]*(?:--force|\s-[A-Za-z]*f|\s\+)"
+    r"|\bgit\b[^|;&\n]*\breset\b[^|;&\n]*--hard"
+    r"|\|\s*(?:sudo\s+)?(?:/\S*/)?(?:ba|z|da|k)?sh\b", re.I)
+ERROR_MSG = (
+    "the guard hit an internal error while checking this command, and the "
+    "command holds '%s', so it is refused rather than let through unread")
+ASK_MSG = (
+    "The vault safety gate (bash-guard.py) asks first: %s. Git history is how "
+    "the wiki is put back, and this changes it. Allow it only if you meant to.")
+
+
+def _under_codex(data):
+    """(v5.4) True when ChatGPT (Codex) sent the call: its own field, its own
+    tool, or this guard running from ChatGPT's hooks folder."""
+    if "turn_id" in data or data.get("tool_name") == "apply_patch":
+        return True
+    try:
+        home = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+    except Exception:
+        return False
+    if os.path.basename(home) == ".codex":
+        return True
+    return bool(CODEX_HOME_DIR) and home == os.path.realpath(CODEX_HOME_DIR)
+
 
 def main():
     try:
@@ -3744,6 +4125,7 @@ def main():
         if isinstance(cwd, str) and cwd and os.path.isdir(cwd):
             STATE["cwd"] = os.path.abspath(cwd)
             STATE["vault"] = _safe(find_vault, STATE["cwd"])
+        STATE["codex"] = bool(_safe(_under_codex, data))
     except SystemExit:
         raise
     except Exception:
@@ -3759,10 +4141,22 @@ def main():
             if not reason and "*** Begin Patch" in command:
                 reason = scan_patch_guarded(command)
     except Exception:
-        reason = None  # framework bug: never freeze the assistant
+        # framework bug: never freeze the assistant, but (v5.4) do not wave
+        # through a command holding an obvious danger word either
+        STATE["errors"] = STATE.get("errors", 0) + 1
+        reason = None
+    if not reason and STATE.get("errors"):
+        m = DANGER_RE.search(command)
+        if m:
+            reason = ERROR_MSG % " ".join(m.group(0).split())
     if reason:
         sys.stderr.write(BLOCK_MSG % reason)
         sys.exit(2)
+    if STATE.get("ask"):
+        sys.stdout.write(json.dumps({"hookSpecificOutput": {
+            "hookEventName": "PreToolUse",
+            "permissionDecision": "ask",
+            "permissionDecisionReason": ASK_MSG % "; ".join(STATE["ask"])}}) + "\n")
     sys.exit(0)
 
 

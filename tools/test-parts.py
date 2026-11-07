@@ -304,6 +304,24 @@ def main() -> int:
     install_everything(home3, vault3, claude=True, chatgpt=True)
     check(states(report(home3)).get("tour") == "in", "for both assistants it is judged on Claude's settings alone")
 
+    print("\n10. Dictation (Handy), the extra for any assistant (0.17.0)")
+    home, vault = make_home(tmp / "dictation", "chatgpt")
+    rep = report(home)
+    check(rep.get("extras", {}).get("dictation") == "unknown", "it is one of the extras, never looked at on a new Mac")
+    (home / ".config" / "moblee" / "setup-state.json").write_text(json.dumps(
+        {"status": {"dictation": True, "videos": False}, "unseen": [], "last_check": "20261107-1200"}))
+    rep = report(home)
+    check(rep.get("extras", {}).get("dictation") == "on", "the checklist's record that it works makes it 'on', for an owner on ChatGPT too")
+    listed = json.loads(subprocess.run([sys.executable, str(SETUP), "--list", "--json"], capture_output=True, text=True,
+                                       env=dict(os.environ, HOME=str(home))).stdout)
+    entry = next((i for i in listed if i["key"] == "dictation"), {})
+    check(entry.get("any_assistant") is True and entry.get("how") == "terminal" and entry.get("paid") is False
+          and len(entry.get("owner_steps", [])) == 3 and entry.get("steps") == [],
+          "the list gives it as for any assistant, added in a Terminal window, free, with the owner's three steps")
+    check(all(i.get("any_assistant") is False and i.get("owner_steps") == [] for i in listed if i["key"] != "dictation"),
+          "every other item is for Claude, with no owner's steps")
+    check(all(isinstance(i.get("new"), bool) for i in listed), "every item says whether it is new in this Moblee")
+
     print(f"\n{PASSED} passed, {len(FAILED)} failed")
     for what in FAILED:
         print("  FAIL  " + what.splitlines()[0])

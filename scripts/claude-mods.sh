@@ -5,20 +5,32 @@
 #
 # This file declares functions and sentences and runs nothing of its own. It is
 # sourced by scripts/install.sh and scripts/update.sh, which both have to do the
-# same three things: lay the mods into the wiki, find a Claude new enough to
-# take them, and register them. Written here once rather than in both scripts,
-# because the two drifting apart is how an owner comes to have the band after an
-# install and not after an update.
+# same three things: make sure the mods are in place, find a Claude new enough
+# to take them, and register them. Written here once rather than in both
+# scripts, because the two drifting apart is how an owner comes to have the band
+# after an install and not after an update.
 #
-# The mods live in the wiki, at <vault>/scripts/claude-mods/, and Claude is
-# pointed at that folder. So they travel with the wiki, an update refreshes them
-# in place, and nothing of Moblee's is hidden away in a folder the owner cannot
-# see.
+# (0.17.0) Claude runs a mod's code from the folder it reads the mod from, so a
+# mod is code that runs on every reply. Until 0.16.1 that folder was in the
+# wiki, at <vault>/scripts/claude-mods/, where the assistant may change a file
+# without asking. The mods now live in Moblee's runtime folder outside the wiki,
+# ~/Library/Application Support/Moblee/runtime/<version>/claude-mods/, which
+# scripts/install-runtime.py lays down and checks against its list of SHA-256
+# sums, and Claude is pointed there. Adding the marketplace again from the new
+# folder repoints the one Claude already knows (Claude says so, and the band
+# installed from it follows), so nothing has to be taken out of Claude's own
+# settings. The old copy in the wiki is left where it is, unused.
 
 # ----- the facts, in one place ------------------------------------------------
 MODS_MARKETPLACE="moblee-mods"
 MODS_PLUGIN="cold-cache-warning@moblee-mods"
+# Where the mods were kept in the wiki until 0.16.1. Named so that the updater
+# can still tell it is Moblee's; nothing is read from it now.
 MODS_IN_VAULT="scripts/claude-mods"
+# Where they are kept now, inside this version's runtime folder.
+MODS_IN_RUNTIME="claude-mods"
+# The mods folder in use: set by mods_place.
+MODS_SRC=""
 # Mods are a Claude Code feature, and it arrived in 2.1.287. An older Claude
 # does not know the commands below and must not be asked to run them.
 MODS_MIN_ENGINE="2.1.287"
@@ -43,7 +55,8 @@ MODS_YES_SENTENCE="Claude's band above the prompt is in place: it says when a lo
 #   no-mods     this copy of Moblee ships no mods folder
 #   failed      a Claude new enough was found and the commands did not work
 MODS_STATE=""
-# What mods_copy did: added, refreshed, same or none.
+# What mods_place did: added (the runtime folder was laid down on this run),
+# same (it was already in place) or none (it could not be).
 MODS_COPIED=""
 # The engine mods_find_engine settled on, and what it found on the way.
 MODS_ENGINE=""          # the full path of a Claude new enough, or empty
@@ -139,43 +152,34 @@ mods_engine_run() {
   return 0
 }
 
-# ----- the mods in the wiki ---------------------------------------------------
+# ----- the mods in Moblee's runtime folder (0.17.0) ---------------------------
 
-# mods_same <pack mods folder> <the wiki's copy> : true when every file Moblee
-# ships is there and identical. Anything extra in the wiki's copy is not counted
-# a difference: Claude writes generated type files into the folder it reads a mod
-# from, and a copy that was "different" for that reason would be replaced, and
-# backed up, at every single update.
-mods_same() {
-  local src="$1" dst="$2" out
-  out="$(diff -rq -x __pycache__ -x .DS_Store "$src" "$dst" 2>&1 \
-           | awk -v p="Only in $dst" 'index($0, p) != 1' || true)"
-  [[ -z "$out" ]]
+# mods_runtime_folder <package root> : where this version keeps the mods, outside
+# the wiki. Printed, not checked.
+mods_runtime_folder() {
+  local pack="$1" version
+  version="$(tr -d '[:space:]' < "$pack/VERSION" 2>/dev/null || true)"
+  printf '%s' "$HOME/Library/Application Support/Moblee/runtime/${version:-unknown}/$MODS_IN_RUNTIME"
 }
 
-# mods_copy <package root> <vault> : lay the mods into the wiki, only when they
-# differ from the ones already there, the way the pack copies scripts/hooks and
-# scripts/wiki-galaxy. Sets MODS_COPIED.
-mods_copy() {
-  local pack="$1" vault="$2"
-  local src="$pack/mods" dst="$vault/$MODS_IN_VAULT"
+# mods_place <package root> : make sure this version's runtime folder holds the
+# mods, laying it down with scripts/install-runtime.py when it does not. The
+# installer and the updater lay it down before they get here, so this is
+# normally a look and nothing more. Sets MODS_SRC and MODS_COPIED.
+mods_place() {
+  local pack="$1"
+  MODS_SRC="$(mods_runtime_folder "$pack")"
+  MODS_COPIED=same
+  if [[ -f "$MODS_SRC/.claude-plugin/marketplace.json" ]]; then
+    return 0
+  fi
   MODS_COPIED=none
-  [[ -d "$src" ]] || return 0
-  if [[ -d "$dst" ]]; then
-    if mods_same "$src" "$dst"; then
-      MODS_COPIED=same
-      return 0
-    fi
-    MODS_COPIED=refreshed
-    # The updater's promise: nothing it replaces is lost. It keeps the old copy
-    # in ~/.config/moblee/backups/<stamp>/, and keep_copy is its own function for
-    # that; the installer has no such function and lays these down fresh.
-    if declare -f keep_copy >/dev/null 2>&1; then keep_copy "$dst"; fi
-  else
+  if [[ -f "$pack/scripts/install-runtime.py" ]]; then
+    python3 "$pack/scripts/install-runtime.py" >/dev/null 2>&1 || true
+  fi
+  if [[ -f "$MODS_SRC/.claude-plugin/marketplace.json" ]]; then
     MODS_COPIED=added
   fi
-  mkdir -p "$dst"
-  cp -R "$src/." "$dst/"
   return 0
 }
 
@@ -193,29 +197,30 @@ mods_plugin_installed() {
   printf '%s' "$out" | grep -qF -- "$MODS_PLUGIN"
 }
 
-# mods_marketplace_known <vault> : true when Claude already reads the mods from
-# this wiki's own folder. A wiki that has been moved or renamed since the first
-# install is known under its old folder, which is no longer there, so the source
-# is added again rather than updated.
+# mods_marketplace_known <folder> : true when Claude already reads the mods from
+# this folder. (0.17.0) The folder is this version's runtime folder; a Claude
+# that still reads them from the wiki (0.16.1 and before), from an earlier
+# version's folder, or from a wiki that has since moved, is pointed at it by
+# adding the source again, which repoints the marketplace Claude knows.
 #
 # The test is the folder's path as plain text, so a path written two ways that
 # mean the same folder — /private in front of it, a doubled slash in the middle
 # — reads as "not known". That costs one `plugin marketplace add`, which is
 # idempotent and says so ("already on disk"), and never costs anything else;
 # the opposite mistake, taking a stale folder for the right one, would leave an
-# owner's band reading from a wiki that is no longer there.
+# owner's band reading from a folder that is no longer the one Moblee checks.
 mods_marketplace_known() {
-  local vault="$1" out
+  local folder="$1" out
   out="$("$MODS_ENGINE" plugin marketplace list 2>/dev/null < /dev/null || true)"
-  printf '%s' "$out" | grep -qF -- "$vault/$MODS_IN_VAULT"
+  printf '%s' "$out" | grep -qF -- "$folder"
 }
 
-# mods_install_plugin : add the marketplace from the wiki's folder and install
-# the band at user scope. --yes is needed because nothing here runs on a
+# mods_install_plugin <folder> : add the marketplace from Moblee's own folder and
+# install the band at user scope. --yes is needed because nothing here runs on a
 # terminal; an engine that does not know the option is asked again without it.
 mods_install_plugin() {
-  local vault="$1"
-  mods_engine_run plugin marketplace add "$vault/$MODS_IN_VAULT"
+  local folder="$1"
+  mods_engine_run plugin marketplace add "$folder"
   if [[ $MODS_CODE -ne 0 ]]; then
     MODS_STATE=failed
     return 1
@@ -232,16 +237,17 @@ mods_install_plugin() {
   return 1
 }
 
-# mods_update_plugin : bring the marketplace and the band up to date.
+# mods_update_plugin <folder> : bring the marketplace and the band up to date.
 mods_update_plugin() {
-  local vault="$1"
-  if ! mods_marketplace_known "$vault"; then
-    # the wiki has moved since, or the source was never added on this Mac
-    mods_engine_run plugin marketplace add "$vault/$MODS_IN_VAULT"
+  local folder="$1"
+  if ! mods_marketplace_known "$folder"; then
+    # read from the wiki until now, or from an earlier version's folder, or the
+    # source was never added on this Mac
+    mods_engine_run plugin marketplace add "$folder"
   fi
   mods_engine_run plugin marketplace update "$MODS_MARKETPLACE"
   if [[ $MODS_CODE -ne 0 ]]; then
-    mods_engine_run plugin marketplace add "$vault/$MODS_IN_VAULT"
+    mods_engine_run plugin marketplace add "$folder"
     if [[ $MODS_CODE -ne 0 ]]; then
       MODS_STATE=failed
       return 1
@@ -263,9 +269,11 @@ mods_update_plugin() {
 #
 # mods_do <package root> <vault> <assistant> <install|update> [indent]
 #
-# Lays the mods into the wiki, finds an engine, registers them, and prints the
-# plain lines the owner reads. Sets MODS_STATE. Never returns non-zero: the
-# caller reads MODS_STATE and decides whether anything is outstanding.
+# Makes sure the mods are in Moblee's runtime folder, finds an engine, registers
+# them from there, and prints the plain lines the owner reads. Sets MODS_STATE.
+# Never returns non-zero: the caller reads MODS_STATE and decides whether
+# anything is outstanding. The vault argument is kept for the callers; nothing
+# is written into the wiki.
 mods_do() {
   local pack="$1" vault="$2" who="$3" mode="$4" pad="${5:-}"
   MODS_STATE=""; MODS_COPIED=none
@@ -280,12 +288,13 @@ mods_do() {
     mods_diary "mods: this copy of Moblee ships no mods folder; nothing to install"
     return 0
   fi
-  mods_copy "$pack" "$vault"
-  case "$MODS_COPIED" in
-    added)     echo "${pad}added $MODS_IN_VAULT (Claude's own additions, kept in your wiki)" ;;
-    refreshed) echo "${pad}refreshed $MODS_IN_VAULT (Claude's own additions, kept in your wiki)" ;;
-  esac
-  mods_diary "mods: $MODS_IN_VAULT $MODS_COPIED"
+  mods_place "$pack"
+  mods_diary "mods: $MODS_SRC $MODS_COPIED"
+  if [[ "$MODS_COPIED" == "none" ]]; then
+    MODS_STATE=failed
+    echo "${pad}Claude's band above the prompt could not be registered, because Moblee's own folder outside the wiki is not in place; nothing else is affected, and the check-up says how to put it right."
+    return 0
+  fi
 
   if ! mods_find_engine; then
     MODS_STATE=old-claude
@@ -301,17 +310,18 @@ mods_do() {
   local have=0
   if mods_plugin_installed; then have=1; fi
   if [[ $have -eq 1 && "$mode" == "update" ]]; then
-    mods_update_plugin "$vault" || true
+    mods_update_plugin "$MODS_SRC" || true
   elif [[ $have -eq 1 ]]; then
     MODS_STATE=already
-    if ! mods_marketplace_known "$vault"; then
+    if ! mods_marketplace_known "$MODS_SRC"; then
       # The band is installed, and Claude reads it from some other folder: an
-      # earlier wiki on this Mac, or this wiki before it was moved. Point Claude
-      # at this wiki's own copy, so that an update to the wiki reaches the band.
-      mods_engine_run plugin marketplace add "$vault/$MODS_IN_VAULT"
+      # earlier wiki on this Mac, a wiki's own copy from before 0.17.0, or an
+      # earlier version's folder. Point Claude at this version's own copy,
+      # which is the one Moblee checks.
+      mods_engine_run plugin marketplace add "$MODS_SRC"
     fi
   else
-    mods_install_plugin "$vault" || true
+    mods_install_plugin "$MODS_SRC" || true
   fi
 
   case "$MODS_STATE" in

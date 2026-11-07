@@ -52,12 +52,19 @@ export MOBLEE_PRACTICE=1
 defaults write moblee.practice moblee.textSize -int 0 2>/dev/null
 
 "$BIN" --home "$WORK/home-draw" --snapshot "$WORK/screens" > "$WORK/draw.txt" 2>&1
-# (0.16.0) A hundred and two: the home screen that cannot read a settings file,
+# (0.16.0) A hundred and nineteen: the home screen that cannot read a settings file,
 # Add more with a part nobody can read, the corner menu open, and Add more's group with a row
 # opened, In your wiki with its one warning, and For you with nothing in it.
-[[ "$(ls "$WORK/screens" 2>/dev/null | grep -c '\.png$')" == "102" ]] && ok "a hundred and two screens drawn to picture files ($WORK/screens)" || bad "a hundred and two screens drawn (see $WORK/draw.txt)"
+# (0.17.0) A hundred and nineteen: dictation's six cards, at the usual size and
+# at the biggest, the sidebar setup's three cards, its row with no Hub, an owner
+# on ChatGPT alone in the group that holds dictation, and the Hub's waiting line
+# in the corner menu, with Bring them in and with saves that change its programs.
+# (0.17.0 review) A hundred and twenty-one: a switched-on job whose files changed,
+# its tile saying Switch on again with its last refusal, at the usual size and at
+# the biggest.
+[[ "$(ls "$WORK/screens" 2>/dev/null | grep -c '\.png$')" == "121" ]] && ok "a hundred and twenty-one screens drawn to picture files ($WORK/screens)" || bad "a hundred and twenty-one screens drawn (see $WORK/draw.txt)"
 "$BIN" --dark --home "$WORK/home-draw" --snapshot "$WORK/screens-dark" > "$WORK/draw-dark.txt" 2>&1
-[[ "$(ls "$WORK/screens-dark" 2>/dev/null | grep -c '\.png$')" == "102" ]] && ok "and the same hundred and two in dark mode ($WORK/screens-dark)" || bad "a hundred and two dark screens drawn (see $WORK/draw-dark.txt)"
+[[ "$(ls "$WORK/screens-dark" 2>/dev/null | grep -c '\.png$')" == "121" ]] && ok "and the same hundred and twenty-one in dark mode ($WORK/screens-dark)" || bad "a hundred and twenty-one dark screens drawn (see $WORK/draw-dark.txt)"
 # (v0.9.4) The eleven added: how the move ends, in each of its ways (none of
 # which had ever been drawn), how an UPDATE ends, in each of its four ways (only
 # the running state had been drawn), and a skill wearing a Moblee name that no
@@ -88,7 +95,13 @@ for s in 01b-checkup-older-chatgpt 03c-assistant-unanswered 06a-trust-open-folde
          10e-home-cannot-tell 26g-add-more-cannot-read \
          23a-example-welcome 23b-example-page 23c-example-pages 23d-example-link-missing \
          19h-biggest-example-page 19i-biggest-example-pages \
-         24a-clinic-running 24b-clinic-healthy 24c-clinic-problems 24d-clinic-no-wiki 24e-clinic-no-checkup 24f-home-check-my-wiki-while-busy; do
+         24a-clinic-running 24b-clinic-healthy 24c-clinic-problems 24d-clinic-no-wiki 24e-clinic-no-checkup 24f-home-check-my-wiki-while-busy \
+         27a-dictation-card-1 27b-dictation-card-2 27c-dictation-card-3 27d-dictation-card-4 27e-dictation-card-5 27f-dictation-card-6 \
+         19k-biggest-dictation-card-1 19l-biggest-dictation-card-2 19m-biggest-dictation-card-3 \
+         19n-biggest-dictation-card-4 19o-biggest-dictation-card-5 19p-biggest-dictation-card-6 \
+         27g-explain-say-sidebar 27h-add-more-sidebar-needs-hub 27i-add-more-chatgpt-dictation \
+         27j-home-menu-hub-waiting 27k-home-menu-hub-waiting-code \
+         27l-home-job-switch-on-again 19q-biggest-home-job-switch-on-again; do
   [[ -s "$WORK/screens/$s.png" ]] || bad "  drawn: $s"
 done
 # (v0.9.6) The last six: the check-up an owner runs themselves. While it runs, a
@@ -123,7 +136,8 @@ big_enough() { [[ "$(sips -g pixelWidth "$1" 2>/dev/null | awk '/pixelWidth/{pri
 if big_enough "$WORK/screens/19a-biggest-home-waiting.png" && big_enough "$WORK/screens-dark/19c-biggest-update-refused.png" \
    && big_enough "$WORK/screens/19d-biggest-trust-steps.png" && big_enough "$WORK/screens/19e-biggest-handoff.png" \
    && big_enough "$WORK/screens/19f-biggest-checkup.png" && big_enough "$WORK/screens-dark/19g-biggest-drop-receipt.png" \
-   && big_enough "$WORK/screens/19h-biggest-example-page.png" && big_enough "$WORK/screens-dark/19i-biggest-example-pages.png"; then
+   && big_enough "$WORK/screens/19h-biggest-example-page.png" && big_enough "$WORK/screens-dark/19i-biggest-example-pages.png" \
+   && big_enough "$WORK/screens/19n-biggest-dictation-card-4.png" && big_enough "$WORK/screens-dark/19p-biggest-dictation-card-6.png"; then
   ok "  and the screens drawn at the biggest size are drawn on a window that grew with the words"
 else
   bad "  the screens drawn at the biggest size are drawn on a bigger window"
@@ -140,9 +154,9 @@ fi
 # than a list of its own; a later version puts both appearances and both
 # directions on one page from the same switch.
 "$BIN" --rtl --home "$WORK/home-draw" --snapshot "$WORK/screens-rtl" > "$WORK/draw-rtl.txt" 2>&1
-[[ "$(ls "$WORK/screens-rtl" 2>/dev/null | grep -c '\.png$')" == "102" ]] && ok "and all hundred and two again laid out right to left ($WORK/screens-rtl)" || bad "a hundred and two mirrored screens drawn (see $WORK/draw-rtl.txt)"
+[[ "$(ls "$WORK/screens-rtl" 2>/dev/null | grep -c '\.png$')" == "119" ]] && ok "and all hundred and nineteen again laid out right to left ($WORK/screens-rtl)" || bad "a hundred and nineteen mirrored screens drawn (see $WORK/draw-rtl.txt)"
 "$BIN" --rtl --dark --home "$WORK/home-draw" --snapshot "$WORK/screens-rtl-dark" > "$WORK/draw-rtl-dark.txt" 2>&1
-[[ "$(ls "$WORK/screens-rtl-dark" 2>/dev/null | grep -c '\.png$')" == "102" ]] && ok "  and in dark mode too ($WORK/screens-rtl-dark)" || bad "a hundred and two mirrored dark screens drawn (see $WORK/draw-rtl-dark.txt)"
+[[ "$(ls "$WORK/screens-rtl-dark" 2>/dev/null | grep -c '\.png$')" == "119" ]] && ok "  and in dark mode too ($WORK/screens-rtl-dark)" || bad "a hundred and nineteen mirrored dark screens drawn (see $WORK/draw-rtl-dark.txt)"
 # A switch that drew the same picture twice would pass every count above, so
 # the key screens are required to have really come out different. These are the
 # ones the eye was put on: the welcome picture, the check-up, the name with an

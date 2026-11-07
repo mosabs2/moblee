@@ -9,6 +9,8 @@ struct HomeScreen: View {
     /// greys "Check my wiki" while one is. Not for the receipt: that is drawn
     /// over every screen by `RootView`, not by this one.
     @ObservedObject private var dropped = Dropped.shared
+    /// (0.17.0) What the group has sent to the Hub, for the quiet line.
+    @ObservedObject private var hubWatch = HubWatch.shared
     @EnvironmentObject var flow: Flow
     @EnvironmentObject var home: HomeModel
     @Environment(\.stillPicture) private var still
@@ -128,6 +130,10 @@ struct HomeScreen: View {
         .onAppear {
             guard !still else { return }
             home.startWatching()
+            // (0.17.0) Ask GitHub what the group has sent as soon as the home
+            // screen appears, at launch too, not only when the menu opens (at
+            // most every five minutes; never in a practice run). Nothing comes in.
+            HubWatch.shared.look(home.hub, home: flow.home, practice: flow.isTestMode)
         }
         .onDisappear {
             home.stopWatching()
@@ -152,7 +158,7 @@ struct HomeScreen: View {
             return home.tiles.isEmpty ? "Nothing is waiting. Talk to Claude." : "All added. Tell Claude it is done."
         }
         guard home.nextTile == nil else { return "Claude has these ready for you." }
-        return waiting.contains { $0.state == .handedOver && $0.how == .clicks }
+        return waiting.contains { $0.state == .handedOver && $0.how.ownerFinishes }
             ? "Finish these where they opened. Then press Done here."
             : "Finish these where they opened, then tell Claude."
     }
@@ -168,8 +174,29 @@ struct HomeScreen: View {
     }
     static let unknownCheckId = "unknown-check-wiki"
 
+    /// (0.17.0) The Hub's waiting line, quiet under the sentence, for an owner
+    /// who never opens the menu. Words only, so the keyboard's round is the
+    /// same; the button stays in the menu. The settings line comes first when
+    /// there is one, being about the guard.
+    static func hubSentence(_ home: HomeModel, waiting: Hub.Incoming?) -> String? {
+        guard home.hub != nil, let waiting else { return nil }
+        return Hub.homeSentence(waiting, to: home.assistant.talksTo)
+    }
+
+    private var hubLine: AnyView? {
+        guard let line = Self.hubSentence(home, waiting: hubWatch.waiting) else { return nil }
+        return AnyView(
+            Text(line)
+                .font(Theme.font(13, .medium))
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: Theme.pt(620))
+        )
+    }
+
     private var unknownLine: AnyView? {
-        guard let line = Self.unknownSentence(home) else { return nil }
+        guard let line = Self.unknownSentence(home) else { return hubLine }
         let check = { if flow.canBeginClinic { flow.beginClinic() } }
         return AnyView(
             HStack(spacing: Theme.pt(10)) {
@@ -198,10 +225,16 @@ struct HomeScreen: View {
     /// (v0.9.5) A skill Claude wrote wears the name the owner asked for, in
     /// their own words, so a list with one in it is read in pieces rather
     /// than in one voice; `RequestTile.speech` does that.
-    static func speech(_ home: HomeModel) -> Speech {
+    ///
+    /// (0.17.0) `hubWaiting`: what the group has sent to the Hub, said as the
+    /// quiet line under the sentence says it (the corner passes it in).
+    static func speech(_ home: HomeModel, hubWaiting: Hub.Incoming? = nil) -> Speech {
         var said = Speech(sentence(home))
         if let line = unknownSentence(home) {
             said = said + Speech(line + " Press \(checkWiki) beside it.")
+        }
+        if let line = hubSentence(home, waiting: hubWaiting) {
+            said = said + Speech(line)
         }
         let onScreenTiles = home.assistant != .chatgpt && !home.listUnreadable
             && home.tiles.contains { $0.state != .done }
@@ -474,7 +507,7 @@ struct RequestTile: View {
         case .waiting, .failed:
             return [buttonId(tile)]
         case .handedOver:
-            return tile.how == .clicks ? [doneId(tile), buttonId(tile)] : [buttonId(tile)]
+            return tile.how.ownerFinishes ? [doneId(tile), buttonId(tile)] : [buttonId(tile)]
         case .running, .done, .blocked:
             return []                               // words, not buttons
         }
@@ -496,6 +529,15 @@ struct RequestTile: View {
     }
 
     static func stateWord(_ tile: HomeModel.Tile) -> String {
+        // (0.17.0 review) A job is switched on, not added.
+        if tile.kind == .job {
+            switch tile.state {
+            case .waiting: return tile.again ? "waiting to be switched on again" : "waiting to be switched on"
+            case .running: return "being switched on"
+            case .done: return "switched on"
+            default: break
+            }
+        }
         switch tile.state {
         case .waiting: return "waiting to be added"
         case .running: return "being added"
@@ -538,7 +580,9 @@ struct RequestTile: View {
             Group {
                 switch tile.state {
                 case .waiting:
-                    Button(tile.kind == .skill ? "Look" : (tile.kind == .job ? "Switch on" : "Add"), action: press)
+                    Button(tile.kind == .skill ? "Look"
+                           : (tile.kind == .job ? (tile.again ? "Switch on again" : "Switch on") : "Add"),
+                           action: press)
                         .buttonStyle(SmallButtonStyle())
                         .keyboardReachable(Self.buttonId(tile), corner: 7, press: press)
                 case .running:
@@ -549,7 +593,7 @@ struct RequestTile: View {
                         // Anything done by clicks inside Claude, whether it is on the
                         // pack's list (Google) or not, is finished by the owner's word:
                         // nothing outside Claude can see those connections.
-                        if tile.how == .clicks {
+                        if tile.how.ownerFinishes {
                             Button("Done", action: done)
                                 .buttonStyle(SmallButtonStyle(tint: Theme.good, filled: true))
                                 .keyboardReachable(Self.doneId(tile), corner: 7, press: done)
@@ -559,7 +603,7 @@ struct RequestTile: View {
                             .keyboardReachable(Self.buttonId(tile), corner: 7, press: press)
                     }
                 case .done:
-                    Text("Added").foregroundStyle(Theme.goodText)
+                    Text(tile.kind == .job ? "Switched on" : "Added").foregroundStyle(Theme.goodText)
                 case .failed:
                     Button("Try again", action: press)
                         .buttonStyle(SmallButtonStyle())
@@ -606,23 +650,56 @@ struct ExplainScreen: View {
 
     /// The big button moves on through the three, and opens the window at the
     /// last of them. Nothing is opened before the owner has seen all three.
-    static func terminalButtonTitle(step: Int) -> String {
-        step < terminalCards.count - 1 ? "Next" : "Open it"
+    /// (0.17.0) Or through all of a tile's cards, when it has more than three.
+    static func terminalButtonTitle(step: Int, count: Int = terminalCards.count) -> String {
+        step < count - 1 ? "Next" : "Open it"
     }
 
-    static func terminalWhere(step: Int) -> String { "\(step + 1) of \(terminalCards.count)" }
+    static func terminalWhere(step: Int, count: Int = terminalCards.count) -> String { "\(step + 1) of \(count)" }
+
+    // MARK: (0.17.0) the owner's own steps after the window (dictation)
+
+    /// The Terminal's three pictures, then, for an item that needs the owner
+    /// in its own app afterwards (dictation: choose a speech model, allow
+    /// Microphone, allow Accessibility), the pack's three cards for that, one
+    /// at a time in the same way, so the owner has seen what is theirs to do
+    /// before the window opens. The third Terminal card then says to leave the
+    /// window open, since the new app opens beside it, where it otherwise says
+    /// to close it.
+    static let waitOwnerSteps = (symbol: "clock.fill", title: "Wait", detail: "Leave it open. Handy opens beside it.")
+    static func cards(for tile: HomeModel.Tile) -> [(symbol: String, title: String, detail: String)] {
+        if tile.ownerSteps.isEmpty { return terminalCards }
+        return Array(terminalCards.prefix(2)) + [waitOwnerSteps]
+            + tile.ownerSteps.map { (symbol: $0.count > 2 ? $0[2] : "hand.tap.fill", title: $0[0], detail: $0[1]) }
+    }
+
+    static let ownerStepsSentence = "A black window opens and installs it. Then the new app needs three things from you."
+
+    static func terminalSentence(_ tile: HomeModel.Tile) -> String {
+        tile.ownerSteps.isEmpty ? "A black window opens and types for itself. Follow it, then come back." : ownerStepsSentence
+    }
+
+    /// The pictures on the pack's three cards. (0.17.0) Something said to
+    /// Claude in its Code tab (the sidebar setup) shows the app's window, the
+    /// words to say and the pin, not a connector's settings and its link.
+    static func cardSymbols(_ how: HomeModel.How) -> [String] {
+        how == .say ? ["macwindow", "text.bubble.fill", "pin.fill"]
+                    : ["gearshape.fill", "link", "text.bubble.fill"]
+    }
 
     @State private var terminalStep = 0
 
-    private var lastTerminalCard: Bool { terminalStep >= Self.terminalCards.count - 1 }
+    private var cardCount: Int { Self.cards(for: tile).count }
+
+    private var lastTerminalCard: Bool { terminalStep >= cardCount - 1 }
 
     var body: some View {
         ScreenFrame(
             sentence: isSkill ? "Claude wrote this skill for you. It will work in every Claude session on this Mac."
-                : (isTerminal ? "A black window opens and types for itself. Follow it, then come back."
+                : (isTerminal ? Self.terminalSentence(tile)
                               : "Do these three in Claude. Then come back and press Done."),
             buttonTitle: isSkill ? "Add it"
-                : (isTerminal ? Self.terminalButtonTitle(step: terminalStep) : "Show me"),
+                : (isTerminal ? Self.terminalButtonTitle(step: terminalStep, count: cardCount) : "Show me"),
             showsBack: false,
             quietTitle: "Not now", quietAction: { home.explaining = nil },
             spoken: isSkill ? "Claude wrote this skill for you. It says: \(tile.detail)" : nil,
@@ -645,10 +722,11 @@ struct ExplainScreen: View {
                 // The pack's own three cards for this item: where to go, what to
                 // switch on by name, and how to tell it worked. Without them an
                 // owner lands in Claude with nothing to look for.
+                let symbols = Self.cardSymbols(tile.how)
                 HStack(alignment: .top, spacing: Theme.pt(18)) {
-                    HandoffCard(number: 1, symbol: "gearshape.fill", title: tile.steps[0][0], detail: tile.steps[0][1])
-                    HandoffCard(number: 2, symbol: "link", title: tile.steps[1][0], detail: tile.steps[1][1])
-                    HandoffCard(number: 3, symbol: "text.bubble.fill", title: tile.steps[2][0], detail: tile.steps[2][1])
+                    HandoffCard(number: 1, symbol: symbols[0], title: tile.steps[0][0], detail: tile.steps[0][1])
+                    HandoffCard(number: 2, symbol: symbols[1], title: tile.steps[1][0], detail: tile.steps[1][1])
+                    HandoffCard(number: 3, symbol: symbols[2], title: tile.steps[2][0], detail: tile.steps[2][1])
                 }
                 .padding(.horizontal, Theme.pt(30))
             } else {
@@ -673,16 +751,17 @@ struct ExplainScreen: View {
     /// with Back beside it once there is somewhere to go back to. Forward is
     /// the big button below, which is the same button on every screen.
     private var terminalPicture: some View {
-        let card = Self.terminalCards[min(terminalStep, Self.terminalCards.count - 1)]
+        let all = Self.cards(for: tile)
+        let card = all[min(terminalStep, all.count - 1)]
         return VStack(spacing: Theme.pt(16)) {
             HandoffCard(number: terminalStep + 1, symbol: card.symbol,
                         title: card.title, detail: card.detail,
                         width: Theme.pt(300))
             ZStack {
-                Text(Self.terminalWhere(step: terminalStep))
+                Text(Self.terminalWhere(step: terminalStep, count: all.count))
                     .font(Theme.font(14, .semibold))
                     .foregroundStyle(.secondary)
-                    .accessibilityLabel("Picture \(Self.terminalWhere(step: terminalStep))")
+                    .accessibilityLabel("Picture \(Self.terminalWhere(step: terminalStep, count: all.count))")
                 HStack(spacing: Theme.pt(0)) {
                     if terminalStep > 0 {
                         QuietButton(title: "Back", id: "explain-back",

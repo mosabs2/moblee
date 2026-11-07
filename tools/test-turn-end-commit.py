@@ -65,6 +65,13 @@ The groups:
              bypassing of the commit gate, nothing sent anywhere.
   by hand    --status, --help, an unknown switch, and a folder that is not a
              wiki with a history.
+  outside    (0.17.0) The save run through Moblee's launcher outside the wiki:
+             it runs for the wiki the hook names, never the wiki's own copy; a
+             changed file in the runtime folder is refused in one plain line
+             and nothing runs; running the installer again mends it.
+  moved out  (0.17.0) The safety step over a 0.16.1 settings file: this wiki's
+             save and tour are pointed at the launcher in place, another
+             wiki's entry is left as it is, and a second run changes nothing.
 
 Nothing is deleted, by this test or by the script it tests. Each practice wiki
 is a few kilobytes and is left where it is, with its folder named at the end.
@@ -78,6 +85,7 @@ import importlib.util
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -89,6 +97,7 @@ PACK = HERE.parent
 SCRIPT = PACK / "scripts" / "turn-end-commit.py"
 GATE = PACK / "scripts" / "vault-gate.py"
 HOOK = PACK / "scripts" / "hooks" / "pre-commit"
+RUNTIME_INSTALLER = PACK / "scripts" / "install-runtime.py"
 
 ROWS = []
 FAILURES = 0
@@ -1106,6 +1115,304 @@ def test_by_hand(vault, home):
           record.get("reason", "")[:50])
 
 
+def runtime_home(name):
+    """(0.17.0) A sandboxed home folder with Moblee's runtime folder laid down
+    in it by the pack's own installer, and that folder."""
+    root = Path(tempfile.mkdtemp(prefix="turn-end-%s-" % name,
+                                 dir=os.environ.get("TMPDIR") or None))
+    WIKIS.append(root)
+    home = root / "home"
+    home.mkdir()
+    env = dict(os.environ, HOME=str(home))
+    done = subprocess.run([sys.executable, str(RUNTIME_INSTALLER)], capture_output=True,
+                          text=True, env=env, timeout=120)
+    last = done.stdout.strip().splitlines()[-1] if done.stdout.strip() else ""
+    folder = Path(last.split(" ", 1)[1]) if last.startswith("@@moblee-runtime ") else None
+    return home, folder, done
+
+
+def launch(launcher, target, home, payload, *args, vault_env=None):
+    """The launcher, run as a hook runs it: no MOBLEE_VAULT unless asked for,
+    so it is the launcher that says which wiki."""
+    env = dict(os.environ, HOME=str(home), GIT_CONFIG_NOSYSTEM="1")
+    for leftover in ("MOBLEE_VAULT", "MOBLEE_TURN_END_STATE", "MOBLEE_TURN_END_LOG"):
+        env.pop(leftover, None)
+    if vault_env:
+        env["MOBLEE_VAULT"] = str(vault_env)
+    flags = [a for a in args if a == "--soft"]
+    rest = [a for a in args if a != "--soft"]
+    return subprocess.run([sys.executable, str(launcher), *flags, str(target), *rest],
+                          input=json.dumps(payload), capture_output=True, text=True,
+                          env=env, timeout=180)
+
+
+def test_outside():
+    """(0.17.0) The end-of-reply save runs from Moblee's runtime folder outside
+    the wiki, through the launcher, which checks every file there first. A
+    changed file is refused in one plain line and nothing runs; the wiki's own
+    copy of the script is never what runs."""
+    home, folder, done = runtime_home("outside")
+    launcher = (folder / "moblee-run.py") if folder else None
+    check("outside", "the pack's installer lays the runtime folder down in the home folder given",
+          done.returncode == 0 and launcher is not None and launcher.is_file()
+          and str(folder).startswith(str(home / "Library" / "Application Support" / "Moblee" / "runtime")),
+          done.stdout.strip()[:60])
+    if launcher is None or not launcher.is_file():
+        return
+    listed = json.loads((folder / "manifest.json").read_text(encoding="utf-8"))["files"]
+    check("outside", "its list names the save, the tour, the gate, both git hooks and the launcher",
+          {"turn-end-commit.py", "first-days.py", "vault-gate.py", "hooks/pre-commit",
+           "hooks/post-commit", "moblee-run.py"} <= set(listed), sorted(listed)[:4])
+    check("outside", "and the files are written read-only",
+          not os.access(folder / "turn-end-commit.py", os.W_OK),
+          oct((folder / "turn-end-commit.py").stat().st_mode))
+
+    vault, vhome, _ = new_wiki("outside-wiki")
+    # The wiki's own copy is a stand-in that leaves a mark if it is ever run.
+    mark = vault.parent / "the-wiki-copy-ran.txt"
+    write(vault / "scripts" / "turn-end-commit.py",
+          "open(%r, 'a').write('ran')\n" % str(mark))
+    g(vault, vhome, "add", "-A")
+    g(vault, vhome, "commit", "-q", "-m", "the wiki's own stand-in")
+    write(vault / "wiki" / "Garden.md", "# Garden\n\nThe roses are out.\n")
+    target = vault / "scripts" / "turn-end-commit.py"
+    done = launch(launcher, target, home, {"session_id": "s-outside", "hook_event_name": "Stop"},
+                  "--now")
+    record = {}
+    try:
+        record = json.loads(done.stdout)
+    except ValueError:
+        pass
+    check("outside", "through the launcher, the save runs for the wiki the hook names",
+          done.returncode == 0 and record.get("state") == "committed"
+          and dirty(vault, vhome) == "", (done.stdout + done.stderr).strip()[:60])
+    check("outside", "and the wiki's own copy of the script is never what runs",
+          not mark.exists())
+
+    # A file in the runtime folder changed: refused, nothing runs, one line.
+    changed = folder / "turn-end-commit.py"
+    changed.chmod(0o644)
+    changed.write_text(changed.read_text(encoding="utf-8") + "\n# changed\n", encoding="utf-8")
+    write(vault / "wiki" / "Garden.md", "# Garden\n\nThe roses are over.\n")
+    before = history(vault, vhome)
+    done = launch(launcher, target, home, {"session_id": "s-changed", "hook_event_name": "Stop"},
+                  "--now")
+    lines = [l for l in done.stderr.splitlines() if l.strip()]
+    check("outside", "a changed file in the runtime folder is refused, with exit 1 and nothing run",
+          done.returncode == 1 and history(vault, vhome) == before and not mark.exists(),
+          done.returncode)
+    check("outside", "and the owner is told in one plain line to press Check my wiki",
+          len(lines) == 1 and "Check my wiki" in lines[0] and "turn-end-commit.py has changed" in lines[0],
+          lines[:1])
+    # (0.17.0 review) each hook checks only the launcher, its own script and
+    # hooks/: the save's change is no reason to stop the commit gate. The
+    # gate's own script changed is, and its refusal lets the commit through.
+    gate = folder / "vault-gate.py"
+    gate.chmod(0o644)
+    gate.write_text(gate.read_text(encoding="utf-8") + "\n# changed\n", encoding="utf-8")
+    done = launch(launcher, vault / "scripts" / "vault-gate.py", home, {}, "--soft")
+    check("outside", "the commit gate's refusal lets the commit through (exit 0), still with the line",
+          done.returncode == 0 and "Check my wiki" in done.stderr
+          and "vault-gate.py has changed" in done.stderr, done.stderr.strip()[:80])
+    done = subprocess.run([sys.executable, str(launcher), "--check"], capture_output=True,
+                          text=True, env=dict(os.environ, HOME=str(home)), timeout=60)
+    check("outside", "--check says which file changed and exits 1",
+          done.returncode == 1 and "turn-end-commit.py has changed" in done.stdout,
+          done.stdout.strip()[:60])
+
+    # A second run of the installer sets the changed folder aside and lays a
+    # matching one down; nothing is deleted.
+    again = subprocess.run([sys.executable, str(RUNTIME_INSTALLER)], capture_output=True,
+                           text=True, env=dict(os.environ, HOME=str(home)), timeout=120)
+    kept = folder.parent / ".set-aside"
+    aside = sorted(kept.glob("*")) if kept.is_dir() else []
+    check("outside", "running the installer again puts Moblee's own copy back and sets the changed one aside",
+          again.returncode == 0 and "brought up to date" in again.stdout and len(aside) == 1
+          and "# changed" in (aside[0] / "turn-end-commit.py").read_text(encoding="utf-8"),
+          again.stdout.strip()[:60])
+    done = launch(launcher, target, home, {"session_id": "s-mended", "hook_event_name": "Stop"},
+                  "--now")
+    check("outside", "and the save runs again", done.returncode == 0 and dirty(vault, vhome) == "",
+          (done.stdout + done.stderr).strip()[:60])
+
+    # (0.17.0 review) A change to another hook's script, or to Claude's own
+    # additions, does not stop the save; --check lists the additions apart and
+    # answers for Moblee's own files only.
+    listed = json.loads((folder / "manifest.json").read_text(encoding="utf-8"))["files"]
+    mod = next((folder / r for r in sorted(listed) if r.startswith("claude-mods/")
+                and r.endswith((".json", ".md", ".js", ".ts", ".mjs"))), None)
+    tour = folder / "first-days.py"
+    for f in [p for p in (mod, tour) if p is not None]:
+        f.chmod(0o644)
+        f.write_text(f.read_text(encoding="utf-8") + "\n# changed\n", encoding="utf-8")
+    write(vault / "wiki" / "Garden.md", "# Garden\n\nThe roses are pruned.\n")
+    done = launch(launcher, target, home, {"session_id": "s-mods", "hook_event_name": "Stop"},
+                  "--now")
+    check("outside", "a changed mod or tour script does not stop the end-of-reply save",
+          mod is not None and done.returncode == 0 and dirty(vault, vhome) == "",
+          (done.stdout + done.stderr).strip()[:60])
+    tour.chmod(0o644)
+    tour.write_text(tour.read_text(encoding="utf-8").replace("\n# changed\n", ""), encoding="utf-8")
+    done = subprocess.run([sys.executable, str(launcher), "--check"], capture_output=True,
+                          text=True, env=dict(os.environ, HOME=str(home)), timeout=60)
+    check("outside", "--check answers for Moblee's own files and lists a changed mod on a line of its own",
+          done.returncode == 0 and "Claude's own additions: claude-mods/" in done.stdout,
+          done.stdout.strip()[:80])
+    if mod is not None:
+        mod.write_text(mod.read_text(encoding="utf-8").replace("\n# changed\n", ""), encoding="utf-8")
+
+    # git, pointed at the hooks there by the pack's installer, runs the gate from
+    # there. The setting is written from ~, which git expands itself, so that a
+    # second Mac with another account name finds its own copy.
+    env = dict(os.environ, HOME=str(home), GIT_CONFIG_NOSYSTEM="1")
+    env.pop("MOBLEE_VAULT", None)
+    wired = subprocess.run([sys.executable, str(RUNTIME_INSTALLER), "--vault", str(vault)],
+                           capture_output=True, text=True, env=env, timeout=120)
+    raw = subprocess.run(["git", "-C", str(vault), "config", "--local", "core.hooksPath"],
+                         capture_output=True, text=True, env=env).stdout.strip()
+    expanded = subprocess.run(["git", "-C", str(vault), "config", "--path", "core.hooksPath"],
+                              capture_output=True, text=True, env=env).stdout.strip()
+    check("outside", "the installer points the wiki's git at the hooks outside it, written from ~",
+          wired.returncode == 0 and raw.startswith("~/Library/Application Support/Moblee/runtime/")
+          and os.path.realpath(expanded) == os.path.realpath(str(folder / "hooks")),
+          "%s | %s" % (raw[:50], wired.stdout.strip()[:40]))
+    write(vault / "wiki" / "Linked.md", "# Linked\n\nSee [[A page that is nowhere at all]].\n")
+    g(vault, vhome, "add", "-A")
+    refused = subprocess.run(["git", "-C", str(vault), "commit", "-q", "-m", "a dangling link"],
+                             capture_output=True, text=True, env=env, timeout=120)
+    check("outside", "and git, run as the owner runs it, has the gate from there refuse a broken link",
+          refused.returncode != 0 and "G6" in refused.stderr, refused.stderr.strip()[-60:])
+    write(vault / "wiki" / "Linked.md", "# Linked\n\nNo link after all.\n")
+    g(vault, vhome, "add", "-A")
+    let_in = subprocess.run(["git", "-C", str(vault), "commit", "-q", "-m", "a plain page"],
+                            capture_output=True, text=True, env=env, timeout=120)
+    check("outside", "and lets an ordinary commit through", let_in.returncode == 0, let_in.stderr.strip()[-60:])
+
+    # Only Moblee's own scripts, named under a wiki's scripts/ folder.
+    done = launch(launcher, vault / "scripts" / "lint-v2.py", home, {})
+    check("outside", "a script that is not one of Moblee's automatic ones is not run",
+          done.returncode == 1 and "not something Moblee runs" in done.stderr, done.stderr.strip()[:50])
+    # The check-up's proof points the save at a practice wiki with MOBLEE_VAULT,
+    # and the launcher must leave that as it is.
+    other, ohome, _ = new_wiki("outside-proof")
+    write(other / "wiki" / "Proof.md", "# Proof\n\nA one-line edit.\n")
+    done = launch(launcher, target, home, {"session_id": "s-proof", "hook_event_name": "Stop"},
+                  "--now", vault_env=other)
+    check("outside", "a MOBLEE_VAULT already set (the check-up's proof) is left as it is",
+          done.returncode == 0 and dirty(other, ohome) == "", (done.stdout + done.stderr).strip()[:60])
+
+
+def test_moved_out():
+    """(0.17.0) An update from 0.16.1: the safety step points this wiki's Stop
+    and SessionStart entries at the launcher, in place, and leaves another
+    wiki's entry exactly as it is. A second run changes nothing."""
+    root = Path(tempfile.mkdtemp(prefix="turn-end-moved-out-",
+                                 dir=os.environ.get("TMPDIR") or None))
+    WIKIS.append(root)
+    home, vault, elsewhere = root / "home", root / "A Wiki", root / "Another Wiki"
+    for v in (vault, elsewhere):
+        write(v / "wiki" / "Index.md", "# Index\n")
+        write(v / "CLAUDE.md", "# Rules\n")
+        write(v / "scripts" / "turn-end-commit.py", "# the 0.16.1 copy\n")
+        write(v / "scripts" / "first-days.py", "# the 0.16.1 copy\n")
+
+    def old_cmd(path):
+        return "python3 '%s'" % path   # the shape 0.16.1 wrote, quoted for the space
+
+    guard = "python3 \"$HOME/.claude/hooks/bash-guard.py\""
+    old = {"hooks": {
+        "Stop": [{"hooks": [{"type": "command", "command": old_cmd(vault / "scripts" / "turn-end-commit.py")}]},
+                 {"hooks": [{"type": "command", "command": old_cmd(elsewhere / "scripts" / "turn-end-commit.py")}]}],
+        "SessionStart": [{"hooks": [{"type": "command", "timeout": 10,
+                                     "command": old_cmd(vault / "scripts" / "first-days.py")}]}],
+        "PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": guard}]}],
+    }}
+    write(home / ".claude" / "settings.json", json.dumps(old, indent=2))
+    env = dict(os.environ, HOME=str(home))
+    env.pop("MOBLEE_VAULT", None)
+    safety_cmd = [sys.executable, str(PACK / "safety" / "install-safety.py"), "--vault", str(vault),
+                  "--assistant", "claude"]
+    done = subprocess.run(safety_cmd, capture_output=True, text=True, env=env, timeout=180)
+    new = json.loads((home / ".claude" / "settings.json").read_text(encoding="utf-8"))
+    stop = [h["command"] for e in new["hooks"]["Stop"] for h in e["hooks"]]
+    start = [h["command"] for e in new["hooks"]["SessionStart"] for h in e["hooks"]]
+    runtime = str(home / "Library" / "Application Support" / "Moblee" / "runtime")
+    check("moved out", "the safety step runs cleanly over a 0.16.1 settings file",
+          done.returncode == 0, (done.stdout + done.stderr).strip()[-70:])
+    check("moved out", "this wiki's save now runs through the launcher outside the wiki, in its old place",
+          len(stop) == 2 and runtime in stop[0] and "moblee-run.py" in stop[0]
+          and stop[0].endswith("turn-end-commit.py'"), stop[:1])
+    check("moved out", "the other wiki's save is left exactly as it was",
+          stop[1:] == [old["hooks"]["Stop"][1]["hooks"][0]["command"]], stop[1:])
+    check("moved out", "the tour moves the same way and keeps its time limit",
+          len(start) >= 1 and runtime in start[0] and "first-days.py" in start[0]
+          and new["hooks"]["SessionStart"][0]["hooks"][0].get("timeout") == 10, start)
+    # (0.17.0) the tutor's weekly tip is entered after the tour, the same way
+    check("moved out", "the tutor's weekly tip goes in after it, through the launcher, once",
+          len(start) == 2 and runtime in start[1] and "moblee-run.py" in start[1]
+          and start[1].replace("'", "").endswith("tutor.py"), start)
+    check("moved out", "and the run says so in plain words",
+          "outside the wiki" in done.stdout and "end-of-reply save" in done.stdout, done.stdout[-70:])
+    again = subprocess.run(safety_cmd, capture_output=True, text=True, env=env, timeout=180)
+    newer = json.loads((home / ".claude" / "settings.json").read_text(encoding="utf-8"))
+    check("moved out", "a second run changes nothing and says it is already registered",
+          again.returncode == 0 and newer["hooks"] == new["hooks"]
+          and "the end-of-reply save is already registered" in again.stdout, again.stdout[-60:])
+    # The registration test still reads the entry as this wiki's own.
+    spec = importlib.util.spec_from_file_location("install_safety_moved",
+                                                  PACK / "safety" / "install-safety.py")
+    safety = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(safety)
+    check("moved out", "and the entry that runs the launcher is read as this wiki's save, not another's",
+          safety.stop_state(newer["hooks"]["Stop"], vault)[0] is True
+          and safety.stop_state(newer["hooks"]["Stop"][:1], elsewhere)[0] is False)
+
+    # (0.17.0 review) Only the script word changes: an owner's prefix and
+    # arguments stay; an older launcher is swapped for this version's.
+    script = str(vault / "scripts" / "turn-end-commit.py")
+    here = shlex.quote(str(safety.runtime_dir() / "moblee-run.py"))
+    owned = "cd /tmp && /usr/bin/python3 %s --quiet" % shlex.quote(script)
+    got = safety.relaunched(owned, vault, ("scripts", "turn-end-commit.py"))
+    check("moved out", "an owner's prefix and arguments are kept; only the script word gains the launcher",
+          got == "cd /tmp && /usr/bin/python3 %s %s --quiet" % (here, shlex.quote(script)), got)
+    older = "python3 %s %s" % (shlex.quote("/x/Moblee/runtime/0.0.1/moblee-run.py"), shlex.quote(script))
+    got = safety.relaunched(older, vault, ("scripts", "turn-end-commit.py"))
+    check("moved out", "an older launcher is swapped for this version's, and nothing else",
+          got == "python3 %s %s" % (here, shlex.quote(script)), got)
+    current = "python3 %s %s" % (here, shlex.quote(script))
+    check("moved out", "a command already on this version's launcher is left as it is",
+          safety.relaunched(current, vault, ("scripts", "turn-end-commit.py")) == current)
+
+    # ChatGPT's save is moved only on the owner's word (--move-chatgpt-save):
+    # one entry's command changes, every other character stays, and the
+    # owner is told to trust it again.
+    codex = home / ".codex" / "hooks.json"
+    codex.parent.mkdir(parents=True, exist_ok=True)
+    text = ('{\n  "hooks": {\n    "PreToolUse": [\n      {"matcher": "*", "hooks": '
+            '[{"type": "command", "command": "python3 /somewhere/else.py"}]}\n    ],\n'
+            '    "Stop": [\n      {"matcher": "*", "hooks": [{"type": "command", "command": %s, '
+            '"timeout": 90}]}\n    ]\n  }\n}\n') % json.dumps(old_cmd(vault / "scripts" / "turn-end-commit.py"))
+    codex.write_text(text, encoding="utf-8")
+    env_c = dict(env)
+    env_c.pop("CODEX_HOME", None)
+    moved = subprocess.run([sys.executable, str(PACK / "safety" / "install-safety.py"), "--vault", str(vault),
+                            "--move-chatgpt-save"], capture_output=True, text=True, env=env_c, timeout=180)
+    after = codex.read_text(encoding="utf-8")
+    entry = json.loads(after)["hooks"]["Stop"][0]["hooks"][0]["command"]
+    check("moved out", "--move-chatgpt-save points ChatGPT's save at the launcher outside the wiki",
+          moved.returncode == 0 and runtime in entry and entry.endswith("turn-end-commit.py'"),
+          (moved.stdout + moved.stderr).strip()[-80:])
+    check("moved out", "and changes not one other character of the hooks file",
+          after.replace(json.dumps(entry), json.dumps(old_cmd(vault / "scripts" / "turn-end-commit.py"))) == text)
+    check("moved out", "and tells the owner to trust it again, with the steps",
+          "trust it" in moved.stdout and "Press Trust" in moved.stdout, moved.stdout[-80:])
+    again = subprocess.run([sys.executable, str(PACK / "safety" / "install-safety.py"), "--vault", str(vault),
+                            "--move-chatgpt-save"], capture_output=True, text=True, env=env_c, timeout=180)
+    check("moved out", "a second run changes nothing",
+          again.returncode == 0 and codex.read_text(encoding="utf-8") == after
+          and "nothing to change" in again.stdout, again.stdout[-60:])
+
+
 def main():
     print("Testing %s" % SCRIPT)
     mod = load_script()
@@ -1129,6 +1436,8 @@ def main():
     test_pruning()
     test_safety()
     test_by_hand(payload_vault, payload_home)
+    test_outside()
+    test_moved_out()
 
     width = max(len(r[2]) for r in ROWS)
     print("")

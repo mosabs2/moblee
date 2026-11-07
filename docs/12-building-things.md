@@ -35,7 +35,7 @@ Whichever it is, the thing's page is `wiki/Projects/<Title>.md`, and `wiki/Proje
 
 ## What you will be asked
 
-Very little, from 0.12.0. Moblee has said yes in advance to the tools a build uses and made the builds' home, `~/Apps`, a folder your assistant may edit in, so a build outside the wiki no longer asks before every file. The delete guard knows a build folder from your wiki, so clearing a build's own generated folders is allowed there, and nothing in your wiki is ever cleared. You will still be asked before software is installed, before a job is switched on to run when you are not there, and before anything of yours is sent to a website; those are yours to say yes to, and `13-when-claude-asks.md` says what each card means.
+Moblee made the builds' home, `~/Apps`, a folder your assistant may edit in, so a build outside the wiki does not ask before every file. The delete guard knows a build folder from your wiki, so clearing a build's own generated folders is allowed there, and nothing in your wiki is ever cleared. You will be asked before software or a package is installed, before anything of yours is sent to a website, and before a job is switched on to run when you are not there; from 0.17.0 those always ask, whatever the mode switch says. In the usual mode your assistant also asks before it runs the thing's own program. Those are yours to say yes to, and `13-when-claude-asks.md` says what each card means. If Claude asks before almost everything, the wiki's folder has not been marked as your own: press Check my wiki, and Repair marks it. If Claude itself asks whether to trust the folder, choose "Yes, I trust this folder".
 
 ## On the web, from your phone, and while you are away
 

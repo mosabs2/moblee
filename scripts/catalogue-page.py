@@ -143,6 +143,9 @@ def extra_line(item: dict, state: str, group: str) -> str:
         bits.append("opens a Terminal window")
     elif item.get("how") == "clicks":
         bits.append("a few clicks in Claude's own app")
+    elif item.get("how") == "say":
+        # (0.17.0) set up by the assistant in conversation, in Claude's Code tab
+        bits.append("say it to Claude in its Code tab")
     if group == "paid":
         bits.append(str(item.get("cost", "")).replace("PAID: ", ""))
     tail = "; ".join(b for b in bits if b)

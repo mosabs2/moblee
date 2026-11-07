@@ -29,9 +29,10 @@ enum HomeMenu {
 
     /// Every control inside the open menu, in the order it draws them.
     static func stops(hub: Bool, canChangeAssistant: Bool, wantsChatGPT: Bool,
-                      newerRelease: Bool, showsExample: Bool) -> [String] {
+                      newerRelease: Bool, showsExample: Bool, hubBringIn: Bool = false) -> [String] {
         var ring: [String] = []
         if hub { ring.append("open-hub") }
+        if hub && hubBringIn { ring.append("hub-bring-in") }
         ring.append("check-wiki")
         if canChangeAssistant { ring.append("change-assistant") }
         if wantsChatGPT { ring.append("prove-guard") }
@@ -92,12 +93,15 @@ struct HomeCorner: View {
     @ObservedObject var flow: Flow
     @ObservedObject var home: HomeModel
     @ObservedObject private var textSize = TextSize.shared
+    @ObservedObject private var hubWatch = HubWatch.shared
 
     private func toggle() { withAnimation(.easeOut(duration: 0.12)) { home.menuOpen.toggle() } }
 
     var body: some View {
         HStack(spacing: Theme.pt(10)) {
-            ListenButton(id: "read-aloud", speech: HomeScreen.speech(home),
+            // (0.17.0) The whole screen includes the Hub's waiting line.
+            ListenButton(id: "read-aloud",
+                         speech: HomeScreen.speech(home, hubWaiting: home.hub == nil ? nil : hubWatch.waiting),
                          what: "the whole screen", size: 20)
             Button(action: toggle) {
                 Image(systemName: "ellipsis.circle.fill")
@@ -156,6 +160,7 @@ struct HomeMenuPanel: View {
     @ObservedObject var home: HomeModel
     @ObservedObject private var textSize = TextSize.shared
     @ObservedObject private var dropped = Dropped.shared
+    @ObservedObject private var hubWatch = HubWatch.shared
 
     private func close() { home.menuOpen = false }
 
@@ -172,6 +177,20 @@ struct HomeMenuPanel: View {
                         Hub.open(hub, vault: hub.folder.deletingLastPathComponent(), home: flow.home, practice: flow.isTestMode)
                         HomeMenu.hubOpenedAt = Date()
                     }
+                }
+                // (0.17.0) What the group has sent, said, and brought in only
+                // on a press; code or rules go through the assistant instead.
+                if let waiting = hubWatch.waiting {
+                    quiet(Hub.waitingSentence(waiting, to: home.assistant.talksTo))
+                    if !waiting.changesCode {
+                        item(hubWatch.bringing ? "Bringing them in…" : Hub.bringInTitle, id: "hub-bring-in",
+                             enabled: !hubWatch.bringing, closes: false) { hubWatch.bringIn(hub, home: flow.home) }
+                    }
+                }
+                // (0.17.0) What came of the press: brought in, or why not and
+                // who to tell. A press never ends in silence.
+                if !hubWatch.bringing, let came = hubWatch.recentResult {
+                    quiet(Hub.broughtSentence(came, to: home.assistant.talksTo))
                 }
             }
             // (v0.9.6) One press, and the pack's own read-only check-up runs and
@@ -228,6 +247,10 @@ struct HomeMenuPanel: View {
         .background(CardBackground(corner: 12))
         .accessibilityElement(children: .contain)
         .accessibilityLabel("More")
+        // (0.17.0) Opening the menu asks GitHub what the group has sent (at
+        // most every five minutes; never in a practice run), as the home
+        // screen does when it appears. Nothing comes in.
+        .onAppear { HubWatch.shared.look(home.hub, home: flow.home, practice: flow.isTestMode) }
     }
 
     private var divider: some View {

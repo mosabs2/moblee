@@ -183,10 +183,10 @@ The render log line is part of the operation, not optional. It mirrors the disci
 
 ## Tooling
 
-The render script lives at `render.py` in the skill directory. It uses Python 3 with `weasyprint`, `markdown`, `jinja2`, `PyYAML`, and (optionally) `pypdf` for page counting. Install with:
+The render script lives at `render.py` in the skill directory. It uses Python 3 with `weasyprint`, `markdown`, `jinja2`, `PyYAML`, and (optionally) `pypdf` for page counting. Install with these exact versions, the ones Moblee checks:
 
 ```
-pip install --break-system-packages weasyprint markdown jinja2 PyYAML pypdf
+pip install --break-system-packages weasyprint==66.0 markdown==3.9 jinja2==3.1.6 PyYAML==6.0.3 pypdf==6.21.4
 ```
 
 WeasyPrint also needs the system libraries `cairo`, `pango`, and `gdk-pixbuf`. On macOS these come in via Homebrew:

@@ -7,8 +7,12 @@ import AppKit
 /// files the Hub's contract fixes (`hub.json`, `members/<id>.json` and the Mac's
 /// own `app/state/me.json`), runs the Hub's own page, and, on the owner's press,
 /// drops one note into the Hub's post office. Nothing here deletes, nothing is
-/// written anywhere but `hub/post/`, and a folder that is not a real clone is
-/// treated as no Hub at all, so it is never offered.
+/// written anywhere but `hub/post/` (and git's own scratch index in `hub/.git/`),
+/// and a folder that is not a real clone is treated as no Hub at all, so it is
+/// never offered. (0.17.0) What the group sends is never brought in unasked:
+/// the app asks GitHub what is waiting, says so, and brings in notes and
+/// recipes only on the owner's press; a change to the Hub's code or rules goes
+/// through the assistant, which shows it first.
 enum Hub {
     struct Linked: Equatable {
         let folder: URL
@@ -169,17 +173,11 @@ enum Hub {
         let remote = gitOut(["-C", folderPath, "config", "--get", "remote.origin.url"], home: home) ?? ""
         let standIn = remote.hasPrefix("/") || remote.hasPrefix("file://")
         let runGit = !practice || standIn
-        // Bring the Hub up to date first, so the note's commit sits on what
-        // everyone else has sent and the push is not refused for being behind.
-        // (0.15.1) A pull that stops half-way (a conflict, or the 60-second limit
-        // cutting it off) leaves the Hub in the middle of a rebase. Committing the
-        // note into that would be refused by the assistant's next pull, so the
-        // rebase is put back first, and if it cannot be, the note is only written
-        // and left for the assistant's next "check the hub" to send.
-        var canCommit = true
-        if runGit, !git(["-C", folderPath, "pull", "-q", "--rebase", "--autostash"], home: home, timeout: 60) {
-            canCommit = settleRebase(folderPath, home: home)
-        }
+        // (0.17.0) Nothing the group has sent is brought in by a send: that is
+        // the owner's to see and say yes to. A Hub left half-way through
+        // bringing saves in is not committed into; the note is only written
+        // and waits for the assistant's next "check the hub".
+        let canCommit = !midway(folderPath)
         let post = hub.folder.appendingPathComponent("post", isDirectory: true)
         let note = reportNote(report: report, me: me, to: keeper, on: date)
         var url = post.appendingPathComponent(note.id + ".md")
@@ -200,19 +198,225 @@ enum Hub {
         guard git(["-C", folder, "add", "--", rel], home: home),
               git(["-C", folder, "commit", "-q", "-m", "hub: \(me) sent a check-up to \(keeper) from the Moblee app", "--", rel], home: home)
         else { return .savedNotSent }
-        // Only this note is sent. If other saves of the owner's are waiting to
-        // go, they are the assistant's to send with the owner's yes, not this
-        // button's: the note waits with them.
-        guard gitOut(["-C", folder, "rev-list", "--count", "@{u}..HEAD"], home: home) == "1" else { return .savedNotSent }
-        if git(["-C", folder, "push", "-q"], home: home, timeout: 60) { return .sent }
-        // Someone sent something in the moment between: catch up once, and try once more.
-        guard git(["-C", folder, "pull", "-q", "--rebase", "--autostash"], home: home, timeout: 60) else {
-            // The note's commit is safe either way; a half-done rebase is put back
-            // so that the next pull starts clean.
-            _ = settleRebase(folder, home: home)
-            return .savedNotSent
+        return sendLastSave(folder, home: home) ? .sent : .savedNotSent
+    }
+
+    /// (0.17.0) Sends the save just made and nothing else, as Moblee's
+    /// `scripts/hub-safety.py` does. If other saves of the owner's are waiting
+    /// to go, they are the assistant's to show and send on the owner's yes, so
+    /// this one waits with them. When the group has sent things since this
+    /// copy was last brought in, the save is made again on top of theirs, in a
+    /// scratch index, and that is sent: the copy's own files stay as they are
+    /// until the owner says yes to the group's saves, and bringing them in
+    /// later drops this copy's own save as already there. The copy's private
+    /// words check (its pre-push hook) runs on the push either way.
+    nonisolated static func sendLastSave(_ folder: String, home: URL, tries: Int = 2) -> Bool {
+        guard git(["-C", folder, "fetch", "-q"], home: home, timeout: 60),
+              let up = gitOut(["-C", folder, "rev-parse", "--verify", "-q", "@{u}"], home: home), !up.isEmpty,
+              let head = gitOut(["-C", folder, "rev-parse", "HEAD"], home: home)
+        else { return false }
+        let waiting = (gitOut(["-C", folder, "rev-list", "--cherry-pick", "--right-only", "--no-merges", "@{u}...HEAD"],
+                              home: home) ?? "").split(separator: "\n").map(String.init)
+        guard waiting == [head] else { return waiting.isEmpty }
+        let branch = gitOut(["-C", folder, "symbolic-ref", "--short", "HEAD"], home: home) ?? "main"
+        let remote = gitOut(["-C", folder, "config", "--get", "branch.\(branch).remote"], home: home) ?? "origin"
+        let ref = gitOut(["-C", folder, "config", "--get", "branch.\(branch).merge"], home: home) ?? "refs/heads/\(branch)"
+        let behind = gitOut(["-C", folder, "rev-list", "--count", "HEAD..@{u}"], home: home) ?? ""
+        guard let target = behind == "0" ? "HEAD" : saveOnTop(folder, upstream: up, home: home) else { return false }
+        if git(["-C", folder, "push", "-q", remote, "\(target):\(ref)"], home: home, timeout: 60) { return true }
+        // Someone sent something in the moment between: look again, once.
+        return tries > 1 ? sendLastSave(folder, home: home, tries: tries - 1) : false
+    }
+
+    /// The last save, made again on top of `upstream` with a scratch index, or
+    /// nil when a file it changes was changed in the Hub meanwhile too.
+    nonisolated static func saveOnTop(_ folder: String, upstream up: String, home: URL) -> String? {
+        guard let indexPath = gitOut(["-C", folder, "rev-parse", "--git-path", "moblee-send.index"], home: home)
+        else { return nil }
+        let index = indexPath.hasPrefix("/") ? indexPath : folder + "/" + indexPath
+        let scratch = ["GIT_INDEX_FILE": index]
+        // (0.17.0) The raw form with -z: ":old-mode new-mode old-id new-id
+        // status", then the path exactly as it is, in whatever alphabet. The
+        // quoted form git prints otherwise turned an Arabic name into octal
+        // that matched no file, so the send was refused.
+        guard git(["-C", folder, "read-tree", up], home: home, extra: scratch),
+              let changed = gitOut(["-C", folder, "diff-tree", "-r", "-z", "--no-commit-id", "--no-renames", "HEAD"],
+                                   home: home)
+        else { return nil }
+        let fields = changed.split(separator: "\0", omittingEmptySubsequences: true).map(String.init)
+        guard fields.count % 2 == 0 else { return nil }
+        for i in stride(from: 0, to: fields.count, by: 2) {
+            let meta = fields[i].drop(while: { $0 == ":" }).split(separator: " ").map(String.init)
+            let path = fields[i + 1]
+            guard meta.count >= 5 else { return nil }
+            let (mode, sha, status) = (meta[1], meta[3], meta[4])
+            let before = gitOut(["-C", folder, "rev-parse", "-q", "--verify", "HEAD~1:\(path)"], home: home) ?? ""
+            let there = gitOut(["-C", folder, "rev-parse", "-q", "--verify", "\(up):\(path)"], home: home) ?? ""
+            guard before == there else { return nil }
+            if status.hasPrefix("D") {
+                guard git(["-C", folder, "update-index", "--force-remove", "--", path], home: home, extra: scratch)
+                else { return nil }
+            } else {
+                guard git(["-C", folder, "update-index", "--add", "--cacheinfo", "\(mode),\(sha),\(path)"],
+                          home: home, extra: scratch)
+                else { return nil }
+            }
         }
-        return git(["-C", folder, "push", "-q"], home: home, timeout: 60) ? .sent : .savedNotSent
+        guard let tree = gitOut(["-C", folder, "write-tree"], home: home, extra: scratch),
+              let message = gitOut(["-C", folder, "log", "-1", "--format=%B", "HEAD"], home: home),
+              let made = gitOut(["-C", folder, "commit-tree", tree, "-p", up, "-m", message], home: home), !made.isEmpty
+        else { return nil }
+        return made
+    }
+
+    /// True when the Hub is half-way through bringing saves in.
+    nonisolated static func midway(_ folder: String) -> Bool {
+        let gitDir = URL(fileURLWithPath: folder).appendingPathComponent(".git")
+        return ["rebase-merge", "rebase-apply"].contains {
+            FileManager.default.fileExists(atPath: gitDir.appendingPathComponent($0).path)
+        }
+    }
+
+    // MARK: - (0.17.0) what the group has sent, brought in only on a press
+
+    /// What is waiting on GitHub that this copy has not brought in.
+    struct Incoming: Equatable {
+        let saves: Int
+        let who: [String]
+        let changesCode: Bool   // the Hub's programs or rules, which the assistant shows first
+        let upstream: String    // exactly what was looked at, and what a press brings in
+    }
+
+    static let ruleFiles: Set<String> = ["claude.md", "agents.md", "rulebook.md", "hub.json", ".gitignore", ".gitattributes"]
+    static let codeFolders: Set<String> = ["app", "tools", "join", ".github"]
+    static let codeSuffixes: Set<String> = ["py", "sh", "bash", "zsh", "command", "js", "mjs", "cjs", "ts", "html", "htm",
+                                            "css", "applescript", "scpt", "swift", "rb", "pl", "php", "plist", "exe", "app"]
+
+    /// A path in the Hub that is its code or its rules, as `hub-safety.py` reads them.
+    static func isCodeOrRules(_ path: String) -> Bool {
+        let parts = path.split(separator: "/").map { $0.lowercased() }
+        guard let first = parts.first else { return false }
+        if parts.count == 1 && ruleFiles.contains(first) { return true }
+        if codeFolders.contains(first) { return true }
+        let name = parts.last ?? ""
+        guard let dot = name.lastIndex(of: ".") else { return false }
+        return codeSuffixes.contains(String(name[name.index(after: dot)...]))
+    }
+
+    /// Asks GitHub what is new (`git fetch`, which changes nothing in the
+    /// copy's files) and says it. Nil when nothing is new or GitHub cannot be
+    /// reached. A practice run asks nothing.
+    nonisolated static func incoming(_ hub: Linked, home: URL, fetch: Bool = true) -> Incoming? {
+        let folder = hub.folder.path
+        if fetch { _ = git(["-C", folder, "fetch", "-q"], home: home, timeout: 60) }
+        guard let up = gitOut(["-C", folder, "rev-parse", "--verify", "-q", "@{u}"], home: home), !up.isEmpty,
+              // A save of this copy's own, sent on top of the group's, is not news.
+              let names = gitOut(["-C", folder, "log", "--format=%an", "--cherry-pick", "--left-only", "@{u}...HEAD"],
+                                 home: home)
+        else { return nil }
+        let authors = names.split(separator: "\n").map(String.init).filter { !$0.isEmpty }
+        guard !authors.isEmpty else { return nil }
+        var who: [String] = []
+        for a in authors where !who.contains(a) { who.append(a) }
+        let files = incomingPaths(folder, home: home)
+        return Incoming(saves: authors.count, who: who, changesCode: files.contains(where: isCodeOrRules), upstream: up)
+    }
+
+    /// (0.17.0) The paths a git command lists with -z, exactly as they are. The
+    /// one-to-a-line form quotes any name outside plain English letters, so an
+    /// Arabic `tools/أداة.py` came back as `"tools/\330…"` and read as a note.
+    nonisolated static func paths(_ out: String?) -> [String] {
+        (out ?? "").split(separator: "\0", omittingEmptySubsequences: true).map(String.init)
+    }
+
+    /// Every path the waiting saves change.
+    nonisolated static func incomingPaths(_ folder: String, home: URL) -> [String] {
+        paths(gitOut(["-C", folder, "diff", "-z", "--name-only", "--no-renames", "HEAD...@{u}"], home: home))
+    }
+
+    /// (0.17.0) Paths the owner has changed in the copy and not saved: edited,
+    /// staged or new.
+    nonisolated static func changedHere(_ folder: String, home: URL) -> [String] {
+        let edited = paths(gitOut(["-C", folder, "diff", "-z", "--name-only", "--no-renames", "HEAD"], home: home))
+        let new = paths(gitOut(["-C", folder, "ls-files", "-z", "--others", "--exclude-standard"], home: home))
+        return Array(Set(edited).union(new)).sorted()
+    }
+
+    /// Paths left holding both versions, after bringing saves in.
+    nonisolated static func leftUnsettled(_ folder: String, home: URL) -> [String] {
+        Array(Set(paths(gitOut(["-C", folder, "diff", "-z", "--name-only", "--diff-filter=U"], home: home)))).sorted()
+    }
+
+    nonisolated static func stashCount(_ folder: String, home: URL) -> Int {
+        (gitOut(["-C", folder, "stash", "list"], home: home) ?? "").split(separator: "\n").count
+    }
+
+    static let bringInTitle = "Bring them in"
+
+    /// The line about what is waiting. A change to the Hub's code or rules has
+    /// no button: the owner is told who to say "check the hub" to.
+    static func waitingSentence(_ w: Incoming, to assistant: String = "Claude") -> String {
+        let saves = w.saves == 1 ? "1 new save" : "\(w.saves) new saves"
+        let from = w.who.joined(separator: ", ")
+        return w.changesCode
+            ? "\(saves) from \(from) in the Hub. Some change the Hub's programs or rules, so \(assistant) shows you those first: say 'check the hub' to \(assistant)."
+            : "\(saves) from \(from) in the Hub: notes and recipes."
+    }
+
+    /// (0.17.0) The same line on the home screen, for an owner who never opens
+    /// the menu: where the button is, when there is one.
+    static func homeSentence(_ w: Incoming, to assistant: String = "Claude") -> String {
+        w.changesCode ? waitingSentence(w, to: assistant)
+            : waitingSentence(w, to: assistant) + " To bring them in, open the menu at the top of the window."
+    }
+
+    /// (0.17.0) What came of a press of "Bring them in".
+    enum BringResult: Equatable {
+        case brought
+        case changedHere([String])   // the owner's unsaved changes to files the saves change: nothing was done
+        case leftUnsettled           // came in, but a change of the owner's could not be put back cleanly
+        case failed
+    }
+
+    /// What the menu says after the press, in plain words.
+    static func broughtSentence(_ r: BringResult, to assistant: String = "Claude") -> String {
+        switch r {
+        case .brought:
+            return "Brought in."
+        case .changedHere(let files):
+            let named = files.prefix(3).joined(separator: ", ") + (files.count > 3 ? " and \(files.count - 3) more" : "")
+            return "They could not come in, because you have changes of your own to \(named), which they change too. Say 'check the hub' to \(assistant)."
+        case .leftUnsettled:
+            return "They came in, but a change of yours could not be put back on top of them. Nothing is lost. Say 'check the hub' to \(assistant)."
+        case .failed:
+            return "They could not come in. Say 'check the hub' to \(assistant)."
+        }
+    }
+
+    /// Brings in exactly the saves that were shown, on the owner's press, and
+    /// only when they change no code and no rules (those go through the
+    /// assistant, which shows the change first). A stop half-way is put back.
+    ///
+    /// (0.17.0) Never over the owner's own unsaved changes to a file the saves
+    /// change: git sets such a change aside, reports success over the clash,
+    /// and leaves the change in its stash. Those files are named instead; and
+    /// after bringing in, a clash left behind or a change set aside is said.
+    nonisolated static func bringIn(_ hub: Linked, shown: Incoming, home: URL) -> BringResult {
+        let folder = hub.folder.path
+        guard !shown.changesCode, !midway(folder),
+              let now = incoming(hub, home: home, fetch: false), now == shown
+        else { return .failed }
+        let clash = Set(changedHere(folder, home: home)).intersection(incomingPaths(folder, home: home)).sorted()
+        guard clash.isEmpty else { return .changedHere(clash) }
+        let stashes = stashCount(folder, home: home)
+        guard git(["-C", folder, "rebase", "-q", "--autostash", shown.upstream], home: home, timeout: 60) else {
+            _ = settleRebase(folder, home: home)
+            return .failed
+        }
+        if !leftUnsettled(folder, home: home).isEmpty || stashCount(folder, home: home) > stashes {
+            return .leftUnsettled
+        }
+        return .brought
     }
 
     /// (0.15.1) After a pull that failed: true when the Hub is not in the middle
@@ -227,12 +431,13 @@ enum Hub {
         return !midway()
     }
 
-    nonisolated private static func gitOut(_ args: [String], home: URL) -> String? {
+    nonisolated private static func gitOut(_ args: [String], home: URL, extra: [String: String] = [:]) -> String? {
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/usr/bin/git")
         p.arguments = args
         var env = EngineTask.environment(home: home)
         env["GIT_TERMINAL_PROMPT"] = "0"
+        env.merge(extra) { _, new in new }
         p.environment = env
         p.standardInput = FileHandle.nullDevice
         let out = Pipe()
@@ -245,12 +450,14 @@ enum Hub {
         return String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    nonisolated private static func git(_ args: [String], home: URL, timeout: TimeInterval = 30) -> Bool {
+    nonisolated private static func git(_ args: [String], home: URL, timeout: TimeInterval = 30,
+                                        extra: [String: String] = [:]) -> Bool {
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/usr/bin/git")
         p.arguments = args
         var env = EngineTask.environment(home: home)
         env["GIT_TERMINAL_PROMPT"] = "0"   // never a password question nobody can see
+        env.merge(extra) { _, new in new }
         p.environment = env
         p.standardInput = FileHandle.nullDevice
         p.standardOutput = FileHandle.nullDevice
@@ -270,4 +477,59 @@ enum Hub {
         case .failed: return "It could not be put in the Hub. The report is still saved in your raw folder."
         }
     }
+}
+
+/// (0.17.0) What the group has sent and this copy has not brought in, for the
+/// home screen's quiet line, its read-aloud and the menu: looked for when the
+/// home screen appears and when the menu opens (at most every five minutes,
+/// and never in a practice run), and brought in only when the owner presses
+/// "Bring them in", which then says how it went. Saves that change the Hub's
+/// code or rules have no button: the words say to ask the assistant, which
+/// shows the change first.
+@MainActor
+final class HubWatch: ObservableObject {
+    static let shared = HubWatch()
+    @Published private(set) var waiting: Hub.Incoming?
+    @Published private(set) var bringing = false
+    /// (0.17.0) What came of the last press, said in the menu for a couple of
+    /// minutes after it, so a press never ends in silence.
+    @Published private(set) var result: Hub.BringResult?
+    private var resultAt: Date?
+    private var askedAt: Date?
+
+    var recentResult: Hub.BringResult? {
+        guard let result, let at = resultAt, Date().timeIntervalSince(at) < 120 else { return nil }
+        return result
+    }
+
+    func look(_ hub: Hub.Linked?, home: URL, practice: Bool, force: Bool = false) {
+        guard let hub, !practice, !bringing else { return }
+        if !force, let at = askedAt, Date().timeIntervalSince(at) < 300 { return }
+        askedAt = Date()
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let found = Hub.incoming(hub, home: home)
+            DispatchQueue.main.async { MainActor.assumeIsolated { self?.waiting = found } }
+        }
+    }
+
+    func bringIn(_ hub: Hub.Linked, home: URL) {
+        guard let shown = waiting, !shown.changesCode, !bringing else { return }
+        bringing = true
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let came = Hub.bringIn(hub, shown: shown, home: home)
+            let left = Hub.incoming(hub, home: home, fetch: false)
+            DispatchQueue.main.async { MainActor.assumeIsolated {
+                self?.waiting = left
+                self?.result = came
+                self?.resultAt = Date()
+                self?.bringing = false
+            } }
+        }
+    }
+}
+
+/// (0.17.0) For the drawn screens only (`--snapshot`): what the menu says when
+/// saves are waiting, set by hand, since a practice run never asks GitHub.
+extension HubWatch {
+    func drawAs(waiting: Hub.Incoming?) { self.waiting = waiting }
 }

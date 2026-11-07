@@ -77,7 +77,7 @@ def _ensure_render_deps() -> None:
             "wiki-to-pdf: weasyprint is not importable under %s, and the "
             "fallback interpreter did not have it either.\n"
             "Install with: python3 -m pip install --break-system-packages "
-            "weasyprint markdown jinja2 PyYAML pypdf\n" % _sys.executable
+            "weasyprint==66.0 markdown==3.9 jinja2==3.1.6 PyYAML==6.0.3 pypdf==6.21.4\n" % _sys.executable
         )
         raise SystemExit(1)
 

@@ -1,8 +1,8 @@
 {
   "$schema": "https://anthropic.com/claude-code/plugin.schema.json",
   "name": "cold-cache-warning",
-  "version": "1.0.0",
-  "description": "Shows a band above the prompt when a long conversation has gone cold, so you know the next message would make Claude re-read all of it at full price. Says how long it has been idle, roughly how much would be re-read, and whether the wiki's work is committed. Adds the /cache command. Sends nothing anywhere.",
+  "version": "1.1.1",
+  "description": "Shows a band above the prompt when a long conversation has gone cold, so you know the next message would make Claude re-read all of it at full price. Says how long it has been idle, roughly how much would be re-read, and whether the wiki's work is committed. On the sidebar setup's Front Desk chat it shows a band of its own instead, offering your own clear once its history grows long; it never clears anything by itself. Adds the /cache command. Sends nothing anywhere.",
   "author": {
     "name": "Moblee"
   },

@@ -11,7 +11,8 @@
   "The key '(file preamble)' is the text above the first '## ' heading.",
   "(0.16.0) The rebuild for 0.16.0 no longer produced six digests the 0.12.0 build had",
   "(two under 'Things built for the owner', four under 'Tools'); they were put back,",
-  "because a body Moblee once shipped must stay recognised. Check for the same after any rebuild."
+  "because a body Moblee once shipped must stay recognised. Check for the same after any rebuild.",
+  "(0.17.0) The rebuild dropped the same six again; they were put back again."
  ],
  "headings": {
   "(file preamble)": [
@@ -122,6 +123,7 @@
    "fc65d6a2dc7e2c2780aa3d72ae7f3069774a86d38adc7a136211cb77feb4cff6"
   ],
   "The companion": [
+   "06cd876db7b64fdaa6222892009411aa011e79fe4ed9228f4ae4287506f67b2c",
    "1cf64532832ef5db1825386f1bbb8662045f365d8819ff5d2a1ac2e2487d0f36",
    "207fc3a79061052ad0d111fe00d0b04e26d501a3ff8026020b385203b97f177b",
    "38bf8da02456098ad6fde2890d592e1e92c79a2f9c5bc6ee900e7be1d93acb9e",
@@ -186,6 +188,7 @@
    "36049406583f67e954aac28e235719bbf425901379b4c3f0387543d28ea8b6ef",
    "54c559f33799255515d6a5d94d95817bf54912952b90e4421d9861dfca91c281",
    "72e4b29c186bd395b851ce2d5f70dd137b067874d606ea7103004a2aab67ff0b",
+   "a3dbc5757c7cc4d3a649dadb9e66fc8c300c4a6ae5fe8c74cbabb7180a331163",
    "b05a1d1dbd73513f40915cb72dd4d22665cec83867ebb64eaea39d229e5c9ded",
    "db8e5fc5f445bab8f40654186772bff9d5fe8a09a330eaebb1791862376ff971",
    "e0e2040235b1d1bef2a6c70093c6264adbafe684fd6d92b76d7bfc3ae32d7652"

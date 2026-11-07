@@ -588,6 +588,68 @@ enum Snapshots {
              "24f-home-check-my-wiki-while-busy", to: folder)
         AppDelegate.dropsInFlight -= 1
 
+        // (0.17.0) The screens new in this Moblee. Dictation's walk-through, all
+        // six cards one at a time: the three Terminal pictures (the third says
+        // to leave the window open, as Handy opens beside it) and the owner's
+        // three in Handy itself. Drawn from the pack's own list, so the cards
+        // are the ones the pack ships.
+        let dictation = HomeModel()
+        dictation.useCatalogue(realList)
+        let dictTile = dictation.itemTile("dictation", why: "")
+        func dictationScene(_ step: Int) -> Flow {
+            homeScene { f in
+                f.homeModel.useCatalogue(realList)
+                if let t = dictTile { f.homeModel.tiles = [t]; f.homeModel.explaining = t }
+                f.homeModel.explainTerminalStep = step
+            }
+        }
+        for step in 0..<6 {
+            draw(dictationScene(step), "27\(["a", "b", "c", "d", "e", "f"][step])-dictation-card-\(step + 1)", to: folder)
+        }
+        // The sidebar setup's three cards: said to Claude in its Code tab.
+        let sidebarTile = dictation.itemTile("sidebar", why: "")
+        draw(homeScene { f in
+            f.homeModel.useCatalogue(realList)
+            if let t = sidebarTile { f.homeModel.tiles = [t]; f.homeModel.explaining = t }
+        }, "27g-explain-say-sidebar", to: folder)
+        // Its row in Add more on a wiki not in the Hub: "Needs the Hub first"
+        // where Add would be.
+        draw(addMoreScene { f in
+            f.homeModel.addMoreSection = .group("Looking after the wiki")
+        }, "27h-add-more-sidebar-needs-hub", to: folder)
+        // An owner on ChatGPT alone: the one group that works for them, with
+        // dictation in it, and the line under the groups naming its row.
+        draw(addMoreScene { f in
+            f.homeModel.assistant = .chatgpt
+            f.homeModel.addMoreSection = .group("Read and make things")
+        }, "27i-add-more-chatgpt-dictation", to: folder)
+        // The Hub's waiting line in the corner menu: saves of notes and recipes,
+        // with Bring them in; and saves that change the Hub's programs, which
+        // have no button and send the owner to the assistant. Set by hand, as a
+        // practice run never asks GitHub.
+        func hubWaitingScene(code: Bool) -> Flow {
+            homeScene { f in
+                f.homeModel.tiles = sample
+                f.homeModel.hub = sampleHub
+                f.homeModel.menuOpen = true
+                HubWatch.shared.drawAs(waiting: Hub.Incoming(saves: 3, who: ["kim", "alex"], changesCode: code,
+                                                             upstream: "0000000000000000000000000000000000000000"))
+            }
+        }
+        draw(hubWaitingScene(code: false), "27j-home-menu-hub-waiting", to: folder)
+        draw(hubWaitingScene(code: true), "27k-home-menu-hub-waiting-code", to: folder)
+        HubWatch.shared.drawAs(waiting: nil)
+        // (0.17.0 review) A switched-on job whose files changed since: its tile
+        // says "Switch on again", with the first sentence of its last refusal
+        // underneath, as `HomeModel.markAgain` sets it from the job's own record.
+        var jobAgain = HomeModel.Tile(kind: .job, key: "tides", title: "Tide Times",
+                                      why: HomeModel.jobChangedLine,
+                                      detail: "Not run: job.py has changed since this job was switched on.",
+                                      how: .silent, paid: false)
+        jobAgain.again = true
+        jobAgain.fromPin = true
+        draw(homeScene { $0.homeModel.tiles = [jobAgain] }, "27l-home-job-switch-on-again", to: folder)
+
         // (v0.9.4) And the same screens at the biggest size an owner can set,
         // on the smallest window that size can be shown in. The three hardest
         // are drawn: three cards side by side, one card alone, and the longest
@@ -630,6 +692,14 @@ enum Snapshots {
         // is the tallest thing the example draws.
         draw(exampleScene { $0.follow("Bread") }, "19h-biggest-example-page", to: folder)
         draw(exampleScene { $0.openPages() }, "19i-biggest-example-pages", to: folder)
+        // (0.17.0) Dictation's six cards at the biggest size, where a card's
+        // longer words come apart if they are going to.
+        for step in 0..<6 {
+            draw(dictationScene(step), "19\(["k", "l", "m", "n", "o", "p"][step])-biggest-dictation-card-\(step + 1)", to: folder)
+        }
+        // (0.17.0 review) And the job tile that says Switch on again, with its
+        // refusal line, which is the longest a tile's words get.
+        draw(homeScene { $0.homeModel.tiles = [jobAgain] }, "19q-biggest-home-job-switch-on-again", to: folder)
         TextSize.shared.drawAt(started)
     }
 

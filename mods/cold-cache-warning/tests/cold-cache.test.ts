@@ -13,10 +13,19 @@ const BAND = {
 
 const STATE_FILE = '/Users/test/.config/moblee/state/turn-end-commit.json'
 const MINUTES_FILE = '/Users/test/.config/moblee/cache-minutes'
+// Where the Claude app keeps a chat's title, beside the conversation of each id (1.1.0).
+const TITLE_RE = /^\/Users\/test\/\.claude\/projects\/-vault\/([^/]+)\/custom-title\.json$/
+
+// The chat as the engine and the app see it (1.1.0): the title of each conversation id, the
+// current id, and the conversation's own history (the Messages row of the context breakdown,
+// given only when a call asks for the breakdown). Mutable, so a test can move them mid-run: a
+// /clear is the id moving and the app writing the title again under the new one.
+type Chat = { titles?: Record<string, string>; id?: string; history?: number; ran?: string[] }
 
 // The engine beneath the mod: a session of a given size, a store, a command registry, the
 // commit record the companion script leaves at ~/.config/moblee/state/turn-end-commit.json, and
-// the cache lifetime the owner may have written in ~/.config/moblee/cache-minutes.
+// the cache lifetime the owner may have written in ~/.config/moblee/cache-minutes. Every command
+// that reaches the engine is kept in the chat's `ran`, so a test can show the mod runs none.
 function world(
   on: On,
   tokens: number | undefined,
@@ -24,6 +33,7 @@ function world(
   commits?: Record<string, unknown>,
   minutesFile?: string,
   files: Record<string, string> = {},
+  chat: Chat = {},
 ) {
   const clock = mock.clock(on, { now: START })
   mock.store(on, store)
@@ -33,15 +43,37 @@ function world(
   on('fs.read', (_$, e) => {
     if (e.path === STATE_FILE && commits !== undefined) return { value: JSON.stringify(commits) }
     if (e.path === MINUTES_FILE && minutesFile !== undefined) return { value: minutesFile }
+    const title = TITLE_RE.exec(e.path)
+    const named = title === null ? undefined : chat.titles?.[title[1] ?? '']
+    if (named !== undefined) return { value: JSON.stringify({ customTitle: named }) }
     const extra = files[e.path]
     if (extra !== undefined) return { value: extra }
     return { deny: 'ENOENT' }
   })
-  on('session.id', () => ({ value: 'session-1' }))
-  on('session.usage', () => ({ value: { startedAt: START, context: { tokens, window: 1_000_000 }, rateLimits: [] } }))
+  on('session.id', () => ({ value: chat.id ?? 'session-1' }))
+  on('session.cwd', () => ({ value: '/vault' }))
+  on('session.usage', (_$, e) => {
+    const context: Record<string, unknown> = { tokens, window: 1_000_000 }
+    if ((e as { breakdown?: unknown } | undefined)?.breakdown !== undefined && chat.history !== undefined) {
+      context.breakdown = {
+        categories: [
+          { name: 'System prompt', tokens: 20_000, color: '', isDeferred: false, kind: 'used' },
+          { name: 'Messages', tokens: chat.history, color: '', isDeferred: false, kind: 'used' },
+          { name: 'Free space', tokens: 500_000, color: '', isDeferred: false, kind: 'free' },
+        ],
+        totalTokens: tokens ?? 0,
+      }
+    }
+    return { value: { startedAt: START, context, rateLimits: [] } } as never
+  })
   on('command.register', (_$, e) => ({ value: { command: e.name } }))
+  on('command.run', (_$, e) => {
+    chat.ran?.push(e.command)
+    return { text: '' }
+  })
   on('ui.render', ($, e) => h($.ui.resolve(e).Box, { key: 'engine-band' }) as RenderElement)
   on('session.start', () => ({ cwd: '/vault' }))
+  on('session.end', (_$, e) => ({ sessionId: e.sessionId }))
   on('turn.complete', (_$, e) => ({ text: e.answer }))
   return clock
 }
@@ -149,13 +181,13 @@ test('the band says the conversation is committed when the turn-end commit recor
 
 test('files the commit check stopped are counted and the way forward given', async ($, on) => {
   const clock = world(on, 190_000, {}, {
-    'session-1': { state: 'blocked', at: AT(START + 4000), own_left: ['wiki/log.md', 'wiki/Golf.md'], other_left: [], reason: 'G6 dangling link' },
+    'session-1': { state: 'blocked', at: AT(START + 4000), own_left: ['wiki/log.md', 'wiki/Running.md'], other_left: [], reason: 'G6 dangling link' },
   })
   await $.session.start({ cwd: '/vault', surface: 'desktop', isInteractive: true })
   await $.turn.complete(reply)
   await clock.advance(75 * MIN)
   const { line } = await commitText($)
-  expect(line).toMatch(/^2 files this conversation edited are not committed: the vault's commit check stopped them\. In a new conversation, say "commit what the last conversation left"\.$/)
+  expect(line).toMatch(/^2 files this conversation edited are not committed: the wiki's commit check stopped them\. In a new conversation, say "commit what the last conversation left"\.$/)
 })
 
 test('a record from an earlier reply, or none at all, adds nothing to the band', async ($, on) => {
@@ -288,3 +320,154 @@ for (const [label, contents] of [
     await ui.unmount()
   })
 }
+
+// The Front Desk (1.1.0): the sidebar setup's pinned chat, known by its title. No cold band; from
+// about 30,000 tokens of its own history, a band offering the owner's own clear, and after a clear
+// the one line to type so it reads its brief again. The mod runs no command, so it never clears anything.
+
+const startVault = ($: Engine) => $.session.start({ cwd: '/vault', surface: 'desktop', isInteractive: true })
+const bandText = async ($: Engine, pattern: RegExp, surface: 'terminal' | 'desktop' = 'desktop') => {
+  const ui = await $.ui.mount({ ...BAND, surface })
+  const text = (await ui.find({ type: 'Text', text: pattern }))?.text
+  await ui.unmount()
+  return text
+}
+const desk = (history: number, extra: Chat = {}): Chat => ({ titles: { 'session-1': 'Front Desk' }, history, ran: [], ...extra })
+
+test('the Front Desk never gets the cold band, however long and big', async ($, on) => {
+  const chat = desk(10_000)
+  const clock = world(on, 400_000, {}, undefined, undefined, {}, chat)
+  await startVault($)
+  await $.turn.complete(reply)
+  await clock.advance(10 * 60 * MIN)
+  expect(await bandText($, /Cold start/)).toBeUndefined()
+  expect(await bandText($, /Front Desk/)).toBeUndefined()
+  expect(chat.ran).toEqual([])
+})
+
+for (const [label, titles] of [
+  ['another title', { 'session-1': 'Front Desk notes' }],
+  ['no title', {}],
+] as const) {
+  test(`a chat with ${label} is not the Front Desk and keeps the cold band`, async ($, on) => {
+    const clock = world(on, 190_000, {}, undefined, undefined, {}, { titles, history: 47_000 })
+    await startVault($)
+    await $.turn.complete(reply)
+    await clock.advance(75 * MIN)
+    expect(await bandText($, /Cold start/)).toBeDefined()
+    expect(await bandText($, /Front Desk/)).toBeUndefined()
+  })
+}
+
+test('Front Desk below 30,000 tokens of history: no band at all', async ($, on) => {
+  const clock = world(on, 190_000, {}, undefined, undefined, {}, desk(29_000))
+  await startVault($)
+  await $.turn.complete(reply)
+  await clock.advance(3 * 60 * MIN)
+  expect(await bandText($, /Front Desk|Cold start/)).toBeUndefined()
+})
+
+test('Front Desk from 30,000: the band offers the owner\'s own clear and the brief again, on both surfaces', async ($, on) => {
+  const chat = desk(47_000)
+  const clock = world(on, 190_000, {}, undefined, undefined, {}, chat)
+  await startVault($)
+  await $.turn.complete(reply)
+  await clock.advance(3 * 60 * MIN)
+  for (const surface of ['terminal', 'desktop'] as const) {
+    const text = (await bandText($, /Front Desk\./, surface)) ?? ''
+    // (1.1.1) Plain words: a long history, never a token count, and nothing said about what a
+    // clear keeps. The one line to type after a clear comes last, word for word.
+    expect(text).toMatch(/has a long history now/)
+    expect(text).not.toMatch(/tokens/)
+    expect(text).not.toMatch(/keeps the pin/)
+    expect(text).toMatch(/type \/clear here/)
+    expect(text).toMatch(/It is never cleared by itself\./)
+    expect(text.endsWith('type this line so it knows its job again: read hub/recipes/sidebar-sorter/kit/front-desk-brief.md and do as it says')).toBe(true)
+    expect(await bandText($, /Cold start/, surface)).toBeUndefined()
+  }
+  const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
+  expect(await ui.find({ type: 'Button', key: 'clear' })).toBeUndefined()
+  await ui.press({ key: 'desk-hide' })
+  expect(await ui.find({ type: 'Text', text: /Front Desk/ })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: /Cold start/ })).toBeUndefined()
+  await ui.unmount()
+  expect(chat.ran).toEqual([])
+})
+
+test('Front Desk: however long the history grows and the time passes, nothing is cleared by itself', async ($, on) => {
+  const chat = desk(48_000)
+  const clock = world(on, 300_000, {}, undefined, undefined, {}, chat)
+  await startVault($)
+  for (let k = 0; k < 5; k++) {
+    chat.history = (chat.history ?? 0) + 40_000
+    await $.turn.complete(reply)
+    await clock.advance(3 * 60 * MIN)
+  }
+  expect((await bandText($, /Front Desk\./)) ?? '').toMatch(/has a long history now/)
+  expect(chat.ran).toEqual([])
+})
+
+test('/cache on the Front Desk says what the band does and that only the owner clears it', async ($, on) => {
+  const chat = desk(35_000)
+  world(on, 190_000, {}, undefined, undefined, {}, chat)
+  await startVault($)
+  await $.turn.complete(reply)
+  const report = await askCache($)
+  expect(report.text).toMatch(/^Front Desk\. /)
+  expect(report.text).toMatch(/its history is about 35,000 tokens/)
+  expect(report.text).toMatch(/only \/clear, typed by you, clears it/)
+  expect(chat.ran).toEqual([])
+})
+
+test('after the owner clears the Front Desk, the chat that follows gives them the line that brings its brief back', async ($, on) => {
+  const chat = desk(52_000)
+  const clock = world(on, 190_000, {}, undefined, undefined, {}, chat)
+  await startVault($)
+  await $.turn.complete(reply)
+  // The owner types /clear: the conversation ends, and the app goes on under a new id, with the
+  // chat's title written again beside it.
+  await $.session.end({ reason: 'clear', sessionId: 'session-1', resume: { id: 'session-1' } })
+  chat.id = 'session-2'
+  chat.titles = { ...chat.titles, 'session-2': 'Front Desk' }
+  chat.history = 0
+  await clock.advance(5_000)
+  for (const surface of ['terminal', 'desktop'] as const) {
+    const text = (await bandText($, /Front Desk cleared\./, surface)) ?? ''
+    expect(text).toMatch(/forgotten its brief\. Now type this line so it knows its job again: read hub\/recipes\/sidebar-sorter\/kit\/front-desk-brief\.md and do as it says$/)
+  }
+  // The reminder goes with the next reply, and the history is small again.
+  await $.turn.complete(reply)
+  expect(await bandText($, /Front Desk/)).toBeUndefined()
+  expect(chat.ran).toEqual([])
+})
+
+test('a clear of another chat leaves no reminder, even on a Front Desk opened after it', async ($, on) => {
+  const chat: Chat = { titles: { 'session-1': 'Weekly review' }, history: 52_000, ran: [] }
+  const clock = world(on, 190_000, {}, undefined, undefined, {}, chat)
+  await startVault($)
+  await $.turn.complete(reply)
+  await $.session.end({ reason: 'clear', sessionId: 'session-1', resume: { id: 'session-1' } })
+  chat.id = 'session-2'
+  chat.titles = { 'session-2': 'Front Desk' }
+  chat.history = 0
+  await clock.advance(30_000)
+  expect(await bandText($, /Front Desk cleared/)).toBeUndefined()
+})
+
+test('a clear more than ten minutes old is not the one a Front Desk follows', async ($, on) => {
+  const chat: Chat = { titles: { 'session-2': 'Front Desk' }, id: 'session-2', history: 1_000, ran: [] }
+  world(on, 30_000, { 'desk-cleared:/vault': { at: START - 11 * MIN, oldId: 'session-1' } }, undefined, undefined, {}, chat)
+  await startVault($)
+  expect(await bandText($, /Front Desk/)).toBeUndefined()
+})
+
+test('the Front Desk is found by its title alone: a renamed chat loses its band at the next reply', async ($, on) => {
+  const chat = desk(47_000)
+  world(on, 190_000, {}, undefined, undefined, {}, chat)
+  await startVault($)
+  await $.turn.complete(reply)
+  expect(await bandText($, /Front Desk\./)).toBeDefined()
+  chat.titles = { 'session-1': 'Old routing chat' }
+  await $.turn.complete(reply)
+  expect(await bandText($, /Front Desk/)).toBeUndefined()
+})

@@ -76,6 +76,54 @@ enum AddMore {
     static let inWikiLead = "What every Moblee wiki comes with."
     static let lookingNow = "Looking at everything on this Mac. This can take a minute; nothing you have set up is changed."
 
+    /// The checklist's groups, in its own order, each with the items the app
+    /// can add. (0.17.0) For an owner on ChatGPT alone, only what works with
+    /// any assistant (dictation, which works across the whole Mac), so a group
+    /// with none of it is not listed at all.
+    static func groups(_ home: HomeModel, claude: Bool) -> [(String, [String])] {
+        var order: [String] = []
+        var keys: [String: [String]] = [:]
+        for key in home.catalogueOrder where home.itemTile(key, why: "") != nil {
+            if !claude && !home.worksWithAnyAssistant(key) { continue }
+            let g = home.itemGroup(key)
+            if keys[g] == nil { order.append(g) }
+            keys[g, default: []].append(key)
+        }
+        return order.map { ($0, keys[$0] ?? []) }
+    }
+
+    /// (0.17.0) What the left says under the groups for an owner on ChatGPT
+    /// alone when something there works for them too. The row is named by its
+    /// title, the words the owner sees beside it.
+    static let chatgptSomeNote = "Talk instead of typing (Handy) works with ChatGPT too. The rest is set up for Claude; Moblee does not set it up for ChatGPT yet."
+
+    /// (0.17.0) Items new in this Moblee, offered under For you after Claude's
+    /// own suggestions, so the end of an update (which leads here) offers them:
+    /// only those the app can add, not set up already, not already suggested,
+    /// and, for an owner on ChatGPT alone, only what works with any assistant.
+    static func newOffers(_ home: HomeModel, claude: Bool) -> [String] {
+        let suggested = Set(home.forYou.map(\.key))
+        return home.catalogueOrder.filter { key in
+            home.isNewItem(key) && home.itemTile(key, why: "") != nil && !suggested.contains(key)
+                && (claude || home.worksWithAnyAssistant(key)) && home.extraState(key) != .on
+        }
+    }
+    static let newLine = "New in this Moblee."
+    static let forYouOnlyNew = "New in this Moblee. Everything else you can add is in the list on the left."
+    /// (0.17.0) The lead when Claude's picks and what is new are both listed.
+    static let forYouLeadWithNew = "Picked by Claude from how you use your wiki, and what is new in this Moblee."
+    /// (0.17.0) What a new row says under its title: what it does for the
+    /// owner, where the app knows it, and otherwise only that it is new.
+    static let newLines: [String: String] = [
+        "dictation": "New: hold two keys, speak, and your words are typed for you.",
+    ]
+    static func newLine(for key: String) -> String { newLines[key] ?? newLine }
+    /// For you's lead: Claude's picks alone, what is new alone, or both.
+    static func leadForYou(picks: Bool, new: Bool) -> String {
+        if !picks { return forYouOnlyNew }
+        return new ? forYouLeadWithNew : forYouLead
+    }
+
     /// What a part's state says on its row. (0.16.0: "In place", quietly, where
     /// it was "In your wiki" in green; the page is called In your wiki now.)
     static func partWord(_ part: Parts.Part, newerWiki: Bool = false) -> String {
@@ -142,8 +190,20 @@ enum AddMore {
         case .unknown: return "Not looked at yet"
         case .unseen: return "Moblee cannot see whether this is set up"
         case .adding: return "Being added…"
-        case .handedOver(let how): return how == .clicks ? "Finish it in Claude, then press Done" : "Finish it in the window that opened"
+        case .handedOver(let how): return how.ownerFinishes ? "Finish it in Claude, then press Done" : "Finish it in the window that opened"
         case .failed(let why): return why.isEmpty ? "That did not work" : "That did not work: \(why)"
+        }
+    }
+
+    /// (0.17.0) An item that is a Hub recipe (the sidebar setup) cannot be
+    /// added before the wiki is in the Hub, so its row says so in place of Add.
+    static let needsHubFirst = "Needs the Hub first"
+    static let hubRecipeItems: Set<String> = ["sidebar"]
+    static func waitsForHub(_ key: String, state: HomeModel.ExtraState, hubLinked: Bool) -> Bool {
+        guard !hubLinked, hubRecipeItems.contains(key) else { return false }
+        switch state {
+        case .off, .unknown: return true
+        default: return false
         }
     }
 
@@ -153,7 +213,7 @@ enum AddMore {
         case .off, .unknown: return "Add"
         case .unseen: return "Show me how"
         case .failed: return "Try again"
-        case .handedOver(let how): return how == .clicks ? "Done" : "Open it again"
+        case .handedOver(let how): return how.ownerFinishes ? "Done" : "Open it again"
         case .on, .adding: return nil
         }
     }
@@ -318,24 +378,19 @@ struct AddMoreScreen: View {
     @ObservedObject private var speaker = Speaker.shared
 
     /// The checklist's groups, in its own order, each with its items.
-    private var groups: [(String, [String])] {
-        var order: [String] = []
-        var keys: [String: [String]] = [:]
-        for key in home.catalogueOrder where home.itemTile(key, why: "") != nil {
-            let g = home.itemGroup(key)
-            if keys[g] == nil { order.append(g) }
-            keys[g, default: []].append(key)
-        }
-        return order.map { ($0, keys[$0] ?? []) }
-    }
+    private var groups: [(String, [String])] { AddMore.groups(home, claude: claudeExtras) }
 
     private var claudeExtras: Bool { home.assistant != .chatgpt }
 
     /// The section showing. A group the list no longer has (or a ChatGPT owner,
     /// who has none) falls back to For you.
     private var section: AddMoreSection {
-        // A wiki for ChatGPT alone has only what it comes with.
-        guard claudeExtras else { return .inWiki }
+        // A wiki for ChatGPT alone has what it comes with, and (0.17.0) the
+        // groups holding what works with any assistant.
+        guard claudeExtras else {
+            if case .group(let g) = home.addMoreSection, groups.contains(where: { $0.0 == g }) { return home.addMoreSection }
+            return .inWiki
+        }
         if case .group(let g) = home.addMoreSection, !groups.contains(where: { $0.0 == g }) {
             return .forYou
         }
@@ -389,8 +444,12 @@ struct AddMoreScreen: View {
             } else {
                 // A wiki for ChatGPT alone: Claude's suggestions and the groups
                 // are Claude's, so neither is offered, and their place says so,
-                // as the old list did.
-                sideNote(HomeScreen.claudeOnly)
+                // as the old list did. (0.17.0) Except what works with any
+                // assistant, whose groups are listed with that alone in them.
+                ForEach(Array(groups.enumerated()), id: \.element.0) { index, group in
+                    sideItem(.group(group.0), group.0, count: groupCount(group.1), index: index + 1)
+                }
+                sideNote(groups.isEmpty ? HomeScreen.claudeOnly : AddMore.chatgptSomeNote)
             }
             separator
             sideItem(.inWiki, AddMore.inWikiTitle, count: AddMore.inWikiCount(home.parts),
@@ -416,6 +475,7 @@ struct AddMoreScreen: View {
     private var forYouCount: String {
         guard claudeExtras else { return "" }
         let n = home.forYou.filter { home.extraState($0.key) != .on }.count
+            + AddMore.newOffers(home, claude: true).count   // (0.17.0)
         return n > 0 ? "\(n)" : ""
     }
 
@@ -521,9 +581,11 @@ struct AddMoreScreen: View {
         if home.lookingAgain || home.parts == nil {
             // (0.15.2) Until the report is read, an extra offers nothing.
             row.end = .none
+        } else if AddMore.waitsForHub(key, state: state, hubLinked: home.hub != nil) {
+            row.end = .word(AddMore.needsHubFirst, warn: false)
         } else if let words = AddMore.extraButton(state) {
             row.end = .button(words, id: AddMore.buttonId(key)) {
-                if case .handedOver(let how) = state, how == .clicks { home.doneFromList(key) }
+                if case .handedOver(let how) = state, how.ownerFinishes { home.doneFromList(key) }
                 else { home.addFromList(key) }
             }
         } else {
@@ -535,11 +597,15 @@ struct AddMoreScreen: View {
     private var forYouPage: Page {
         guard claudeExtras else { return Page(title: AddMore.forYouTitle, lead: HomeScreen.claudeOnly) }
         let tiles = home.forYou
-        guard !tiles.isEmpty else { return Page(title: AddMore.forYouTitle, lead: AddMore.forYouEmpty) }
+        // (0.17.0) What is new in this Moblee comes after Claude's own picks.
+        let fresh = AddMore.newOffers(home, claude: true)
+        guard !tiles.isEmpty || !fresh.isEmpty else { return Page(title: AddMore.forYouTitle, lead: AddMore.forYouEmpty) }
         let rows = tiles.map { tile in
             extraRow(tile.key, title: tile.title, lines: [tile.note.isEmpty ? tile.why : ""])
+        } + fresh.map { key in
+            extraRow(key, title: home.itemTile(key, why: "")?.title ?? key, lines: [AddMore.newLine(for: key)])
         }
-        return Page(title: AddMore.forYouTitle, lead: AddMore.forYouLead, rows: rows)
+        return Page(title: AddMore.forYouTitle, lead: AddMore.leadForYou(picks: !tiles.isEmpty, new: !fresh.isEmpty), rows: rows)
     }
 
     private func groupPage(_ group: String, keys: [String]) -> Page {
@@ -600,7 +666,7 @@ struct AddMoreScreen: View {
         let p = current
         return AddMore.pageSpeech(title: p.title, lead: p.lead, banner: p.banner,
                                   rows: p.rows.map { ($0.title, $0.end.spoken) })
-            + AddMore.speech(parts: home.parts, groups: claudeExtras ? groups : [],
+            + AddMore.speech(parts: home.parts, groups: groups,
                              word: { AddMore.extraWord(home.extraState($0)) },
                              title: { home.itemTile($0, why: "")?.title ?? $0 })
     }

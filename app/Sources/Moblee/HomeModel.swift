@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import CryptoKit
 
 /// What a returning owner sees: the things Claude has asked for on their
 /// behalf, waiting as tiles; an update, if this app carries a newer Moblee than
@@ -19,7 +20,15 @@ import AppKit
 /// Nothing anywhere writes a page the owner or their assistant wrote.
 @MainActor
 final class HomeModel: ObservableObject {
-    enum How: String { case silent, terminal, clicks, hidden }
+    enum How: String {
+        case silent, terminal, clicks, hidden
+        /// (0.17.0) Set up by the assistant in conversation: the owner says the
+        /// words on the pack's cards in Claude's Code tab (the sidebar setup).
+        case say
+        /// Finished where Moblee cannot see, inside Claude, so the owner's own
+        /// Done is what finishes it.
+        var ownerFinishes: Bool { self == .clicks || self == .say }
+    }
     enum Kind: String { case item, skill, connection, job }
     enum TileState: Equatable { case waiting, running, done, failed, handedOver, blocked }
 
@@ -36,7 +45,18 @@ final class HomeModel: ObservableObject {
         var files: [String] = []       // for a made-to-measure skill: what is in it
         var body: String = ""          // and the whole of what Claude would be told to do
         var steps: [[String]] = []     // for clicks inside Claude: where to go, what to press, how to tell it worked
+        /// (0.17.0) For an item added in a Terminal window that then needs the
+        /// owner in the item's own app (dictation): three cards, each a title,
+        /// a detail and the name of its picture, shown after the Terminal ones.
+        var ownerSteps: [[String]] = []
         var asked: String = ""         // the date on the request: the owner's Done answers this asking, not every later one
+        /// (0.17.0 review) A job whose files differ from what was pinned when it
+        /// was switched on (so its launcher refuses it), or one switched on
+        /// before 0.17.0 that runs with no check: its button is "Switch on again".
+        var again: Bool = false
+        /// A job tile the app made itself from the job's pin, with no request
+        /// behind it: kept while it is being switched on, then let go.
+        var fromPin: Bool = false
         var id: String { kind.rawValue + ":" + key }
         var doneKey: String { asked.isEmpty ? id : id + "@" + asked }
 
@@ -50,6 +70,7 @@ final class HomeModel: ObservableObject {
                 case .silent: return "square.and.arrow.down.fill"
                 case .terminal: return "terminal.fill"
                 case .clicks: return "cursorarrow.click.2"
+                case .say: return "text.bubble.fill"
                 case .hidden: return "questionmark"
                 }
             }
@@ -757,8 +778,31 @@ final class HomeModel: ObservableObject {
         if let steps = c["steps"] as? [[String]], steps.count == 3, steps.allSatisfy({ $0.count == 2 }) {
             tile.steps = steps
         }
+        tile.ownerSteps = Self.ownerSteps(c["owner_steps"])
         return tile
     }
+
+    /// (0.17.0) The pack's three cards for what only the owner can do in the
+    /// item's own app: exactly three, each a title and a detail in plain words
+    /// and, optionally, the name of a picture. Anything else is ignored, so a
+    /// list of the wrong shape shows the Terminal cards alone.
+    static func ownerSteps(_ raw: Any?) -> [[String]] {
+        guard let steps = raw as? [[String]], steps.count == 3,
+              steps.allSatisfy({ ($0.count == 2 || $0.count == 3) && !$0[0].isEmpty && !$0[1].isEmpty }) else { return [] }
+        return steps.map { s in
+            let picture = s.count == 3 && !s[2].isEmpty
+                && s[2].allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == ".") }) ? s[2] : "hand.tap.fill"
+            return [plain(s[0], limit: 40), plain(s[1], limit: 80), picture]
+        }
+    }
+
+    /// (0.17.0) An item that works whatever the assistant (dictation works
+    /// across the whole Mac), so an owner on ChatGPT alone is offered it too.
+    func worksWithAnyAssistant(_ key: String) -> Bool { catalogue[key]?["any_assistant"] as? Bool ?? false }
+
+    /// (0.17.0) An item new in this Moblee's release line, offered under For
+    /// you in Add more, where the end of an update leads.
+    func isNewItem(_ key: String) -> Bool { catalogue[key]?["new"] as? Bool ?? false }
 
     /// (0.14.0) For the picture files and the logic checks only: the checklist's
     /// list as the pack gives it, without a pack settled into place.
@@ -913,6 +957,7 @@ final class HomeModel: ObservableObject {
         case .silent: return "Adds itself"
         case .terminal: return "In a Terminal window"
         case .clicks: return "A few clicks in Claude"
+        case .say: return "Said to Claude in its Code tab"
         case .hidden: return ""
         }
     }
@@ -1033,7 +1078,27 @@ final class HomeModel: ObservableObject {
                 t.state = old.state; t.note = old.note
                 if t.kind == .skill { t.detail = old.detail; t.files = old.files; t.body = old.body }
             }
+            if t.kind == .job { Self.markAgain(&t, vault: vault, home: home) }
             made.append(t)
+        }
+        // (0.17.0 review) A switched-on job of this wiki's whose files changed
+        // since it was switched on (its launcher refuses every run), or one
+        // switched on before 0.17.0 with no check, gets a tile even with no
+        // request behind it: otherwise it stops without a word, and the app is
+        // the owner's only way to switch it on again.
+        for key in Self.switchedOnJobs(home: home) where !seen.contains("job:" + key) {
+            var t = Tile(kind: .job, key: key, title: Self.jobName(for: key, vault: vault),
+                         why: "", detail: "", how: .silent, paid: false)
+            t.fromPin = true
+            Self.markAgain(&t, vault: vault, home: home)
+            let old = tiles.first(where: { $0.id == t.id && $0.fromPin })
+            if t.again {
+                if let old, old.state == .running || old.state == .failed { t.state = old.state; t.note = old.note }
+                made.append(t)
+            } else if let old, old.state == .running || old.state == .done || old.state == .failed {
+                // just switched on again from its tile: kept until the app is next opened
+                made.append(old)
+            }
         }
         if made != tiles { tiles = made }
         for t in made where t.kind == .skill && t.files.isEmpty && t.state != .blocked { describe(t) }
@@ -1105,7 +1170,7 @@ final class HomeModel: ObservableObject {
         var newlyDone = false
         for i in chosen.indices where chosen[i].state != .running && chosen[i].state != .done {
             if status[chosen[i].key] == true { chosen[i].state = .done; newlyDone = true }
-            else if chosen[i].how == .clicks, ownerSaidDone().contains(chosen[i].doneKey) { chosen[i].state = .done; newlyDone = true }
+            else if chosen[i].how.ownerFinishes, ownerSaidDone().contains(chosen[i].doneKey) { chosen[i].state = .done; newlyDone = true }
         }
         if newlyDone && addMoreOpen { loadParts() }
         for i in tiles.indices where tiles[i].state != .running {
@@ -1114,7 +1179,7 @@ final class HomeModel: ObservableObject {
                 if status[tiles[i].key] == true, tiles[i].state != .done { tiles[i].state = .done }
                 // Clicks inside Claude happen where neither Moblee nor the pack's
                 // check can see, so there the owner's word is what finishes it.
-                if tiles[i].how == .clicks, tiles[i].state != .done,
+                if tiles[i].how.ownerFinishes, tiles[i].state != .done,
                    ownerSaidDone().contains(tiles[i].doneKey) { tiles[i].state = .done }
             case .skill:
                 let marker = home.appendingPathComponent(".claude/skills/\(tiles[i].key)/.made-for-you")
@@ -1135,7 +1200,9 @@ final class HomeModel: ObservableObject {
                 // next look and its failure note vanished. A failure is the owner's
                 // to see, so it is never overwritten here either.
                 let placed = home.appendingPathComponent("Library/LaunchAgents/com.moblee.\(tiles[i].key).plist")
-                if tiles[i].state != .done, tiles[i].state != .failed,
+                // (0.17.0 review) A job that changed since it was switched on is
+                // loaded and still refused at every run: never "done" for that.
+                if tiles[i].state != .done, tiles[i].state != .failed, !tiles[i].again,
                    FileManager.default.fileExists(atPath: placed.path),
                    Self.jobLoaded("com.moblee.\(tiles[i].key)") { tiles[i].state = .done }
             }
@@ -1166,6 +1233,109 @@ final class HomeModel: ObservableObject {
               let m = json(app.appendingPathComponent("app.json")) else { return nil }
         let title = plain(m["title"] as? String ?? "", limit: 60)
         return title.isEmpty ? nil : title
+    }
+
+    /// (0.17.0 review) Where a switched-on job stands against the pin made
+    /// when it was switched on, read the way the launcher reads it before
+    /// every run (scripts/runtime/moblee-run.py --job).
+    enum JobPin: Equatable {
+        case notOn       // not switched on, or another wiki's job
+        case same        // pinned, and its files are as they were
+        case changed     // pinned, and a file has changed, been added or gone (or the pin is unreadable)
+        case unchecked   // switched on before 0.17.0: runs its job with no check
+    }
+
+    static let jobChangedLine = "Your job changed. Switch it on again so it runs."
+    static let jobUncheckedLine = "Switch it on again so Moblee checks its files before each run."
+
+    static func jobPin(_ key: String, vault: URL, home: URL) -> JobPin {
+        guard safeName(key) else { return .notOn }
+        let fm = FileManager.default
+        let installed = home.appendingPathComponent("Library/LaunchAgents/com.moblee.\(key).plist")
+        if let a = try? fm.attributesOfItem(atPath: installed.path),
+           (a[.type] as? FileAttributeType) == .typeSymbolicLink { return .notOn }
+        guard let data = try? Data(contentsOf: installed),
+              let spec = (try? PropertyListSerialization.propertyList(from: data, format: nil)) as? [String: Any],
+              let args = spec["ProgramArguments"] as? [String], args.count >= 2 else { return .notOn }
+        let app = vault.appendingPathComponent("apps/\(key)", isDirectory: true)
+        let appReal = app.resolvingSymlinksInPath().standardizedFileURL.path
+        func real(_ p: String) -> String { URL(fileURLWithPath: p).resolvingSymlinksInPath().standardizedFileURL.path }
+        if args.count >= 4, args[1].hasSuffix("/moblee-run.py"), args[2] == "--job" {
+            guard let pinData = try? Data(contentsOf: URL(fileURLWithPath: args[3])),
+                  let pin = (try? JSONSerialization.jsonObject(with: pinData)) as? [String: Any],
+                  let appPath = pin["app"] as? String, let files = pin["files"] as? [String: Any] else {
+                // the record is gone or unreadable: the launcher refuses every run
+                return fm.fileExists(atPath: app.path) ? .changed : .notOn
+            }
+            guard real(appPath) == appReal else { return .notOn }   // another wiki's job
+            let pinned = URL(fileURLWithPath: appPath, isDirectory: true)
+            for (name, want) in files {
+                guard !name.isEmpty, !name.contains("/"), name != "..", name != "." else { return .changed }
+                let p = pinned.appendingPathComponent(name)
+                let attrs = try? fm.attributesOfItem(atPath: p.path)
+                if want is NSNull {
+                    if attrs != nil { return .changed }
+                    continue
+                }
+                guard let w = want as? String, let attrs,
+                      (attrs[.type] as? FileAttributeType) != .typeSymbolicLink,
+                      let bytes = try? Data(contentsOf: p) else { return .changed }
+                if SHA256.hash(data: bytes).map({ String(format: "%02x", $0) }).joined() != w { return .changed }
+            }
+            return .same
+        }
+        // Before 0.17.0 the copy in place ran the thing's own job.py, or Moblee's
+        // thinking job with --app <the thing>.
+        let ours = real(args[1]).hasPrefix(appReal + "/") || args.dropFirst(2).contains { real($0) == appReal }
+        return ours ? .unchecked : .notOn
+    }
+
+    /// The first sentence of the job's last refusal, when its last run was
+    /// refused: short enough for the tile. Empty otherwise.
+    static func jobRefusal(_ key: String, vault: URL) -> String {
+        guard safeName(key),
+              let last = json(vault.appendingPathComponent("apps/\(key)/state/last-run.json")),
+              (last["ok"] as? Bool) == false, (last["refused"] as? Bool) == true,
+              let message = last["message"] as? String else { return "" }
+        let first = message.components(separatedBy: ". ").first ?? message
+        let line = plain(first, limit: 110)
+        return line.isEmpty ? "" : (line.hasSuffix(".") ? line : line + ".")
+    }
+
+    /// The thing's own title from app.json, or its folder name.
+    static func jobName(for key: String, vault: URL) -> String {
+        let m = json(vault.appendingPathComponent("apps/\(key)/app.json"))
+        let title = plain(m?["title"] as? String ?? "", limit: 60)
+        return title.isEmpty ? key : title
+    }
+
+    /// The names of the jobs in LaunchAgents (com.moblee.<name>.plist), in order.
+    static func switchedOnJobs(home: URL) -> [String] {
+        let agents = home.appendingPathComponent("Library/LaunchAgents", isDirectory: true)
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: agents.path)) ?? []
+        return names.filter { $0.hasPrefix("com.moblee.") && $0.hasSuffix(".plist") }
+            .map { String($0.dropFirst("com.moblee.".count).dropLast(".plist".count)) }
+            .filter { safeName($0) }
+            .sorted()
+    }
+
+    /// Set a job tile to "Switch on again" when its files differ from its pin
+    /// or it runs with no check; a tile shown as switched on goes back to
+    /// waiting, since the job is refused at every run until then.
+    static func markAgain(_ t: inout Tile, vault: URL, home: URL) {
+        let state = jobPin(t.key, vault: vault, home: home)
+        guard state == .changed || state == .unchecked else { t.again = false; return }
+        t.again = true
+        t.title = jobName(for: t.key, vault: vault)
+        if state == .changed {
+            t.why = jobChangedLine
+            let refused = jobRefusal(t.key, vault: vault)
+            t.detail = refused.isEmpty ? "It does not run until then" : refused
+        } else {
+            t.why = jobUncheckedLine
+            t.detail = "It runs now with no check on its files"
+        }
+        if t.state == .done { t.state = .waiting; t.note = "" }
     }
 
     private func setState(_ id: String, _ s: TileState, note: String = "") {
@@ -1319,7 +1489,14 @@ final class HomeModel: ObservableObject {
     }
 
     func openClicks(for tile: Tile) {
-        if home == FileManager.default.homeDirectoryForCurrentUser,
+        if tile.how == .say {
+            // (0.17.0) Said in Claude's Code tab: the Claude app opens, not the
+            // connectors page. A practice run opens nothing.
+            if home == FileManager.default.homeDirectoryForCurrentUser,
+               let app = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.anthropic.claudefordesktop") {
+                NSWorkspace.shared.openApplication(at: app, configuration: NSWorkspace.OpenConfiguration())
+            }
+        } else if home == FileManager.default.homeDirectoryForCurrentUser,
            let url = URL(string: "https://claude.ai/settings/connectors") {
             NSWorkspace.shared.open(url)
         }

@@ -155,7 +155,9 @@ def find_vault() -> Path:
     Installed, the script sits at <wiki>/scripts/turn-end-commit.py, so the
     wiki is the parent of the folder holding the script — the same rule the
     commit gate's hook uses. MOBLEE_VAULT, the variable used throughout the
-    pack, overrides it; the tests work that way.
+    pack, overrides it; the tests work that way. (0.17.0) The Stop hook runs
+    the copy in Moblee's runtime folder outside the wiki, through its
+    launcher, which sets MOBLEE_VAULT to the wiki the hook names.
     """
     env = os.environ.get("MOBLEE_VAULT")
     if env:
@@ -616,10 +618,11 @@ def run(hook: dict) -> dict:
 
 HELP = """turn-end-commit.py — save the wiki at the end of every reply.
 
-Installed inside the wiki at <wiki>/scripts/turn-end-commit.py and run by the
-assistant's Stop hook, with the hook's message on standard input. It saves the
-files the conversation changed under the conversation's title, and everything
-else it finds changed as changes found. The commit gate runs as usual, nothing
+Run by the assistant's Stop hook, with the hook's message on standard input,
+from Moblee's own folder outside the wiki, which is checked before each run (a
+copy in the wiki at <wiki>/scripts/turn-end-commit.py is for running by hand).
+It saves the files the conversation changed under the conversation's title, and
+everything else it finds changed as changes found. The commit gate runs as usual, nothing
 is ever deleted and nothing is ever sent anywhere.
 
 It leaves three things alone, and names them in the record instead: the owner's

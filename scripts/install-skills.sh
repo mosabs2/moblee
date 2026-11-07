@@ -455,12 +455,17 @@ if [[ "$INSTALL_DEPS" =~ ^[Yy]$ ]]; then
       BSP="--break-system-packages"
     fi
 
+    # (0.17.0) Exact versions, the same as PDF_PACKAGES in moblee-setup.py,
+    # chosen to install and render on the Mac's own Python 3.9 and on
+    # Homebrew's newer Python alike. tools/test-pins.py keeps the two equal.
+    PDF_PACKAGES=(weasyprint==66.0 markdown==3.9 jinja2==3.1.6 PyYAML==6.0.3 pypdf==6.21.4)
+
     PIP_OK=0
     if [[ -n "$PIP_CMD" ]]; then
-      "$PIP_CMD" install --user $BSP weasyprint markdown jinja2 PyYAML pypdf >>"$DEPS_LOG" 2>&1 && PIP_OK=1
+      "$PIP_CMD" install --user $BSP "${PDF_PACKAGES[@]}" >>"$DEPS_LOG" 2>&1 && PIP_OK=1
     fi
     if [[ $PIP_OK -eq 0 ]]; then
-      python3 -m pip install --user $BSP weasyprint markdown jinja2 PyYAML pypdf >>"$DEPS_LOG" 2>&1 && PIP_OK=1
+      python3 -m pip install --user $BSP "${PDF_PACKAGES[@]}" >>"$DEPS_LOG" 2>&1 && PIP_OK=1
     fi
 
     if [[ $PIP_OK -eq 1 ]]; then

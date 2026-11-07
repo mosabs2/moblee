@@ -92,6 +92,72 @@ enum LogicCheck {
             let jobTile = HomeModel.Tile(kind: .job, key: "demo", title: "Switch on Tide Times", why: "", detail: "",
                                          how: .silent, paid: false)
             check("a job tile has a symbol of its own", jobTile.symbol == "clock.badge.checkmark")
+
+            // --- (0.17.0 review) a job whose files changed since it was switched on ---
+            // Read against its pin the way the launcher reads it; the tile then
+            // says "Switch on again", with the last refusal when there was one.
+            let tides = jobWiki.appendingPathComponent("apps/tides", isDirectory: true)
+            try? fm.createDirectory(at: tides, withIntermediateDirectories: true)
+            try? "{\"name\": \"tides\", \"title\": \"Tide Times\"}\n".write(to: tides.appendingPathComponent("app.json"), atomically: true, encoding: .utf8)
+            let jobBody = Data("print('tides')\n".utf8)
+            try? jobBody.write(to: tides.appendingPathComponent("job.py"))
+            let agents = home.appendingPathComponent("Library/LaunchAgents", isDirectory: true)
+            let pins = home.appendingPathComponent(".config/moblee/job-pins", isDirectory: true)
+            try? fm.createDirectory(at: agents, withIntermediateDirectories: true)
+            try? fm.createDirectory(at: pins, withIntermediateDirectories: true)
+            let pinFile = pins.appendingPathComponent("com.moblee.tides.json")
+            let installedJob = agents.appendingPathComponent("com.moblee.tides.plist")
+            func place(_ args: [String]) {
+                let spec: [String: Any] = ["Label": "com.moblee.tides", "ProgramArguments": args]
+                if let d = try? PropertyListSerialization.data(fromPropertyList: spec, format: .xml, options: 0) {
+                    try? d.write(to: installedJob)
+                }
+            }
+            check("a job not switched on is not offered again",
+                  HomeModel.jobPin("tides", vault: jobWiki, home: home) == .notOn)
+            place(["/usr/bin/python3", tides.appendingPathComponent("job.py").path])
+            check("a job switched on before 0.17.0 is read as running with no check",
+                  HomeModel.jobPin("tides", vault: jobWiki, home: home) == .unchecked)
+            let sum = SHA256.hash(data: jobBody).map { String(format: "%02x", $0) }.joined()
+            let pinRecord: [String: Any] = ["app": tides.path, "files": ["job.py": sum, "keychain.py": NSNull()]]
+            if let d = try? JSONSerialization.data(withJSONObject: pinRecord) { try? d.write(to: pinFile) }
+            place(["/usr/bin/python3", "/x/runtime/0.17.0/moblee-run.py", "--job", pinFile.path])
+            check("a pinned job whose files are as they were is the same",
+                  HomeModel.jobPin("tides", vault: jobWiki, home: home) == .same)
+            var tidesTile = HomeModel.Tile(kind: .job, key: "tides", title: "Switch on Tide Times", why: "", detail: "",
+                                           how: .silent, paid: false)
+            tidesTile.state = .done
+            HomeModel.markAgain(&tidesTile, vault: jobWiki, home: home)
+            check("and its tile stays switched on", !tidesTile.again && tidesTile.state == .done)
+            try? Data("print('changed')\n".utf8).write(to: tides.appendingPathComponent("job.py"))
+            check("a changed job.py is read as changed", HomeModel.jobPin("tides", vault: jobWiki, home: home) == .changed)
+            try? fm.createDirectory(at: tides.appendingPathComponent("state"), withIntermediateDirectories: true)
+            try? "{\"ok\": false, \"refused\": true, \"message\": \"Not run: job.py has changed since this job was switched on. Look at what changed.\"}\n"
+                .write(to: tides.appendingPathComponent("state/last-run.json"), atomically: true, encoding: .utf8)
+            HomeModel.markAgain(&tidesTile, vault: jobWiki, home: home)
+            check("its tile says Switch on again, in the review's words, and goes back to waiting",
+                  tidesTile.again && tidesTile.why == "Your job changed. Switch it on again so it runs."
+                  && tidesTile.state == .waiting && tidesTile.title == "Tide Times")
+            check("with the last refusal's first sentence underneath",
+                  tidesTile.detail == "Not run: job.py has changed since this job was switched on.")
+            check("its button and its spoken state say switch on again",
+                  RequestTile.stateWord(tidesTile) == "waiting to be switched on again")
+            try? jobBody.write(to: tides.appendingPathComponent("job.py"))
+            try? Data("print('helper')\n".utf8).write(to: tides.appendingPathComponent("keychain.py"))
+            check("a helper absent when it was switched on, added since, is a change too",
+                  HomeModel.jobPin("tides", vault: jobWiki, home: home) == .changed)
+            try? fm.removeItem(at: tides.appendingPathComponent("keychain.py"))
+            try? fm.removeItem(at: pinFile)
+            check("a pin that is gone is a change (the launcher refuses every run)",
+                  HomeModel.jobPin("tides", vault: jobWiki, home: home) == .changed)
+            let otherPin: [String: Any] = ["app": "/tmp/another-wiki/apps/tides", "files": [String: Any]()]
+            if let d = try? JSONSerialization.data(withJSONObject: otherPin) { try? d.write(to: pinFile) }
+            check("another wiki's job of the same name is not this wiki's to offer",
+                  HomeModel.jobPin("tides", vault: jobWiki, home: home) == .notOn)
+            check("the jobs in LaunchAgents are found by name", HomeModel.switchedOnJobs(home: home).contains("tides"))
+            try? fm.removeItem(at: installedJob)
+            try? fm.removeItem(at: pinFile)
+
             check("a real AGENTS.md with CLAUDE.md a link to it is read as a wiki for ChatGPT",
                   Assistant.inferred(vault: forChatGPT) == .chatgpt)
             check("and so is a real AGENTS.md whose link a sync tool dropped",
@@ -357,17 +423,27 @@ enum LogicCheck {
                   && HandoffScreen.cards(for: .both, wiki: wikiName)[0].detail == "Click Code at the top, then pick your wiki"
                   && HandoffScreen.spoken(for: .claude, wiki: wikiName)
                       == "Last step. In Claude: one, click Code at the top. Two, pick your wiki, called Sam Wiki. "
-                          + "Three, say: get me started. The Code tab in Claude's app needs a paid Claude plan.")
+                          + "Three, say: get me started. The Code tab in Claude's app needs a paid Claude plan. "
+                          + "Moblee has told Claude this wiki folder is your own.")
         // An owner on the free plan who is sent to click Code finds nothing
         // there. The document has said so since the app route was written; now
         // the screen does, in the document's own words, wherever Claude is used.
+        // (0.17.0) Followed by the folder-trust line: Moblee says openly that
+        // it has marked the wiki's folder as the owner's own. The button to
+        // press if Claude asks all the same is Claude's wording, so it stays in
+        // the Terminal printouts and the documents, never on this screen.
         let planLine = "The Code tab in Claude's app needs a paid Claude plan."
-        check("the hand-off says the Code tab needs a paid Claude plan, to an owner of Claude and to an owner of both",
-              HandoffScreen.paidPlan == planLine
-                  && HandoffScreen.planNote(for: .claude) == planLine
-                  && HandoffScreen.planNote(for: .both) == planLine
-                  && HandoffScreen.spoken(for: .claude, wiki: wikiName).hasSuffix(planLine)
-                  && HandoffScreen.spoken(for: .both, wiki: wikiName).hasSuffix(planLine))
+        let trustLine = "Moblee has told Claude this wiki folder is your own."
+        let noteLine = planLine + " " + trustLine
+        check("the hand-off says the Code tab needs a paid Claude plan and that Moblee has marked the wiki's folder as "
+                + "the owner's own, to an owner of Claude and to an owner of both, and names no button",
+              HandoffScreen.paidPlan == planLine && HandoffScreen.trustLine == trustLine
+                  && !HandoffScreen.spoken(for: .claude, wiki: wikiName).contains("I trust this folder")
+                  && !(HandoffScreen.planNote(for: .both) ?? "").contains("I trust this folder")
+                  && HandoffScreen.planNote(for: .claude) == noteLine
+                  && HandoffScreen.planNote(for: .both) == noteLine
+                  && HandoffScreen.spoken(for: .claude, wiki: wikiName).hasSuffix(noteLine)
+                  && HandoffScreen.spoken(for: .both, wiki: wikiName).hasSuffix(noteLine))
         check("and says nothing of plans to an owner of ChatGPT alone, who never opens Claude",
               HandoffScreen.planNote(for: .chatgpt) == nil
                   && !HandoffScreen.spoken(for: .chatgpt, wiki: wikiName).contains("plan")
@@ -2841,12 +2917,82 @@ enum LogicCheck {
                       names.contains("post/\(note.id).md") && names.contains("post/\(note.id)-2.md"))
                 check("hub: nothing else of the Hub was sent (the Mac's own member id stays on the Mac)",
                       !names.contains("app/state"))
+                // (0.17.0) fetch and ask: what the group sends is never brought in unasked
+                let kc = yard.appendingPathComponent("keeper-copy", isDirectory: true).path
+                let hello = j.folder.appendingPathComponent("post/hello.md").path
+                let keeperCloned = gitRun(["clone", "-q", bare.path, kc])
+                put("Hello.\n", URL(fileURLWithPath: kc).appendingPathComponent("post/hello.md"))
+                let helloSent = keeperCloned && gitRun(["-C", kc, "add", "--", "post/hello.md"])
+                    && gitRun(["-C", kc] + ident + ["commit", "-q", "-m", "hello"]) && gitRun(["-C", kc, "push", "-q"])
+                let behindSend = Hub.send(report: report, hub: j, to: "keeper", home: home, on: when)
+                check("hub (0.17.0): a check-up sent while the keeper has sent more goes on top of theirs, and theirs is not brought in",
+                      helloSent && behindSend == .sent && !fm.fileExists(atPath: hello))
+                let waitingNotes = Hub.incoming(j, home: home)
+                check("hub (0.17.0): the keeper's note is seen as waiting, one save, notes only, the app's own send not counted",
+                      waitingNotes?.saves == 1 && waitingNotes?.changesCode == false && waitingNotes?.who == ["K"]
+                          && Hub.waitingSentence(waitingNotes!) == "1 new save from K in the Hub: notes and recipes.")
+                // (0.17.0) never over the owner's own unsaved change to a file the saves change
+                put("Mine, not saved.\n", URL(fileURLWithPath: hello))
+                let overMine = waitingNotes.map { Hub.bringIn(j, shown: $0, home: home) }
+                check("hub (0.17.0): a press over an unsaved change of the owner's to a file the saves change brings nothing in and names the file",
+                      overMine == .changedHere(["post/hello.md"])
+                          && (try? String(contentsOfFile: hello, encoding: .utf8)) == "Mine, not saved.\n"
+                          && Hub.incoming(j, home: home, fetch: false) == waitingNotes
+                          && Hub.broughtSentence(overMine ?? .failed).contains("post/hello.md")
+                          && Hub.broughtSentence(overMine ?? .failed).hasSuffix("Say 'check the hub' to Claude."))
+                try? fm.removeItem(atPath: hello)
+                let pressed = waitingNotes.map { Hub.bringIn(j, shown: $0, home: home) }
+                check("hub (0.17.0): a press brings in exactly what was shown, nothing is left waiting, and the menu says so",
+                      pressed == .brought && fm.fileExists(atPath: hello)
+                          && Hub.incoming(j, home: home, fetch: false) == nil
+                          && Hub.broughtSentence(.brought) == "Brought in.")
+                check("hub (0.17.0): a press that fails says so, and who to tell",
+                      Hub.broughtSentence(.failed) == "They could not come in. Say 'check the hub' to Claude."
+                          && Hub.broughtSentence(.failed, to: "ChatGPT").hasSuffix("to ChatGPT.")
+                          && Hub.broughtSentence(.leftUnsettled).contains("Nothing is lost"))
+                // (0.17.0) a tool whose name is in Arabic is code, not a note
+                put("print(2)\n", URL(fileURLWithPath: kc).appendingPathComponent("tools/أداة.py"))
+                let arabicSent = gitRun(["-C", kc, "pull", "-q"]) && gitRun(["-C", kc, "add", "--", "tools/أداة.py"])
+                    && gitRun(["-C", kc] + ident + ["commit", "-q", "-m", "tool"]) && gitRun(["-C", kc, "push", "-q"])
+                let waitingArabic = Hub.incoming(j, home: home)
+                check("hub (0.17.0): a tool with an Arabic name is the Hub's code, so no press brings it in",
+                      arabicSent && waitingArabic?.changesCode == true
+                          && waitingArabic.map { Hub.bringIn(j, shown: $0, home: home) } == .failed
+                          && Hub.incomingPaths(j.folder.path, home: home) == ["tools/أداة.py"])
+                check("hub (0.17.0): lists of paths are read as they are, never quoted",
+                      Hub.paths("post/ملاحظة عن يوم.md\0tools/x.py\0") == ["post/ملاحظة عن يوم.md", "tools/x.py"])
+                put("print(1)\n", URL(fileURLWithPath: kc).appendingPathComponent("app/server.py"))
+                let codeSent = gitRun(["-C", kc, "pull", "-q"]) && gitRun(["-C", kc, "add", "--", "app/server.py"])
+                    && gitRun(["-C", kc] + ident + ["commit", "-q", "-m", "code"]) && gitRun(["-C", kc, "push", "-q"])
+                let waitingCode = Hub.incoming(j, home: home)
+                check("hub (0.17.0): a change to the Hub's code is waiting, no press brings it in, and the words send the owner to the assistant",
+                      codeSent && waitingCode?.changesCode == true
+                          && waitingCode.map { Hub.bringIn(j, shown: $0, home: home) } == .failed
+                          && !fm.fileExists(atPath: j.folder.appendingPathComponent("app/server.py").path)
+                          && waitingCode.map { Hub.waitingSentence($0).hasSuffix("say 'check the hub' to Claude.") } == true
+                          && waitingCode.map { Hub.waitingSentence($0, to: "ChatGPT").hasSuffix("to ChatGPT.") } == true
+                          && waitingCode.map { Hub.homeSentence($0) == Hub.waitingSentence($0) } == true)
+                check("hub (0.17.0): on the home screen, saves of notes say where the button is",
+                      waitingNotes.map { Hub.homeSentence($0).hasSuffix("To bring them in, open the menu at the top of the window.") } == true)
+                let withHub = HomeModel()
+                withHub.hub = j
+                let noHub = HomeModel()
+                check("hub (0.17.0): the home screen's quiet line and its read-aloud both say what is waiting, and only with a Hub",
+                      HomeScreen.hubSentence(withHub, waiting: waitingCode) == waitingCode.map { Hub.homeSentence($0) }
+                          && HomeScreen.speech(withHub, hubWaiting: waitingCode).plain.contains("say 'check the hub' to Claude")
+                          && HomeScreen.hubSentence(withHub, waiting: nil) == nil
+                          && HomeScreen.hubSentence(noHub, waiting: waitingCode) == nil
+                          && !HomeScreen.speech(noHub, hubWaiting: waitingCode).plain.contains("check the hub"))
+                check("hub (0.17.0): code and rules are told apart from notes as hub-safety.py tells them",
+                      Hub.isCodeOrRules("CLAUDE.md") && Hub.isCodeOrRules("hub.json") && Hub.isCodeOrRules("tools/x.py")
+                          && Hub.isCodeOrRules("recipes/r/kit/run.sh") && !Hub.isCodeOrRules("post/a.md")
+                          && !Hub.isCodeOrRules("recipes/r/README.md") && !Hub.isCodeOrRules("members/sam.json"))
                 _ = gitRun(["-C", j.folder.path, "remote", "set-url", "origin",
                             yard.appendingPathComponent("nowhere.git").path])
                 let offline = Hub.send(report: report, hub: j, to: "keeper", home: home, on: when)
                 check("hub: with GitHub out of reach, the note is kept on this Mac to go later, and the screen says so",
                       offline == .savedNotSent
-                          && fm.fileExists(atPath: j.folder.appendingPathComponent("post/\(note.id)-3.md").path)
+                          && fm.fileExists(atPath: j.folder.appendingPathComponent("post/\(note.id)-4.md").path)
                           && Hub.sentSentence(.savedNotSent, to: "Kim").contains("next time"))
                 check("hub: the sentence after a send names the keeper",
                       Hub.sentSentence(.sent, to: "Kim") == "Sent to Kim through the Hub.")
@@ -2889,15 +3035,29 @@ enum LogicCheck {
                           && $0.bytes > 1_000_000 && $0.id.hasSuffix(".mp4") })
             check("films: each is fetched from the release of this app's own version",
                   Films.url(for: Films.all[0], version: "0.13.0")?.absoluteString
-                      == "https://github.com/mosabs2/moblee/releases/download/v0.13.0/moblee-film-what-moblee-does.mp4")
+                      == "https://github.com/mosabs2/moblee/releases/download/v0.13.0/moblee-film-bring-an-idea.mp4")
             check("films: no address is made from a version that is not a plain number",
                   Films.url(for: Films.all[0], version: "") == nil && Films.url(for: Films.all[0], version: "0.13/../x") == nil)
+            // (0.17.0) To the nearest half minute: Bring an Idea is 80 seconds,
+            // which is not "1 minute".
             check("films: the cards say how long and how big, in plain words",
-                  Films.length(Films.all[0]) == "1 minute" && Films.length(Films.all[1]) == "2 minutes"
-                      && Films.megabytes(Films.all[0]) == "27 MB" && Films.megabytes(Films.all[1]) == "85 MB")
+                  Films.length(Films.all[0]) == "A minute and a half" && Films.length(Films.all[1]) == "2 minutes"
+                      && Films.megabytes(Films.all[0]) == "55 MB" && Films.megabytes(Films.all[1]) == "85 MB")
+            let lengthOf = { (s: Int) in Films.length(Films.Film(id: "x.mp4", title: "x", what: "w", seconds: s, bytes: 1, sha256: "")) }
+            check("films: lengths to the nearest half minute, never less than a minute",
+                  lengthOf(20) == "1 minute" && lengthOf(60) == "1 minute" && lengthOf(80) == "A minute and a half"
+                      && lengthOf(100) == "A minute and a half" && lengthOf(128) == "2 minutes"
+                      && lengthOf(150) == "2 and a half minutes" && lengthOf(181) == "3 minutes")
             check("films: the offer and the screen's sentence",
                   Films.offerTitle == "Watch two short films"
                       && HandoffScreen.filmsSentence == "Two short films about Moblee. Press one to watch it.")
+            // (0.17.0) Bring an Idea is about making your own ideas real, not
+            // about what is new, and is about a minute and a half long.
+            check("films: Bring an Idea's line and the offer's spoken words say what it is about and how long it is",
+                  Films.all[0].title == "Bring an Idea"
+                      && Films.all[0].what == "About a minute and a half on making your own ideas real, with an assistant that asks first."
+                      && Films.offerSaid.contains("About a minute and a half on making your own ideas real")
+                      && !Films.offerSaid.contains("what is new") && !Films.all[0].what.contains("what is new"))
 
             let yard = home.appendingPathComponent("logic-check/films", isDirectory: true)
             try? fm.createDirectory(at: yard, withIntermediateDirectories: true)
@@ -3139,6 +3299,139 @@ enum LogicCheck {
             check("add more: a wiki for ChatGPT alone opens on In your wiki, not on Claude's suggestions",
                   picks.addMoreSection == .inWiki)
             picks.assistant = .claude
+
+            // (0.17.0) The sidebar setup: a "say" item, set up by the assistant in
+            // conversation in Claude's Code tab, and finished by the owner's Done.
+            do {
+                let side = HomeModel()
+                let sideHome = home.appendingPathComponent("logic-check/sidebar-\(UUID().uuidString)", isDirectory: true)
+                try? FileManager.default.createDirectory(at: sideHome, withIntermediateDirectories: true)
+                side.load(home: sideHome, bundledPack: nil)
+                side.useCatalogue(list)
+                let tile = side.itemTile("sidebar", why: "")
+                check("sidebar: the pack lists it as said to Claude, with its three cards, under Looking after the wiki",
+                      tile?.how == .say && tile?.steps.count == 3 && side.itemGroup("sidebar") == "Looking after the wiki"
+                          && side.itemFacts("sidebar") == HomeModel.Facts(how: "Said to Claude in its Code tab",
+                                                                          minutes: "About 15 min", size: nil, paid: false))
+                let what = side.itemWhat("sidebar")
+                check("sidebar: its line recommends it, says it needs the Hub, and that it is not for ChatGPT or claude.ai",
+                      what.hasPrefix("Recommended") && what.contains("Hub") && what.contains("ChatGPT")
+                          && what.hasSuffix("claude.ai."))
+                check("sidebar: handed over, it waits for the owner's Done, as clicks inside Claude do",
+                      AddMore.extraButton(.handedOver(.say)) == "Done"
+                          && AddMore.extraWord(.handedOver(.say)) == "Finish it in Claude, then press Done"
+                          && HomeModel.How.say.ownerFinishes && !HomeModel.How.terminal.ownerFinishes
+                          && ExplainScreen.cardSymbols(.say) != ExplainScreen.cardSymbols(.clicks))
+                // (0.17.0) Without the Hub, the row says what it needs in place of Add.
+                check("sidebar: without the Hub its row says it needs the Hub first, in place of Add; with it, Add",
+                      AddMore.waitsForHub("sidebar", state: .off, hubLinked: false)
+                          && AddMore.waitsForHub("sidebar", state: .unknown, hubLinked: false)
+                          && !AddMore.waitsForHub("sidebar", state: .off, hubLinked: true)
+                          && !AddMore.waitsForHub("sidebar", state: .on, hubLinked: false)
+                          && !AddMore.waitsForHub("dictation", state: .off, hubLinked: false)
+                          && AddMore.needsHubFirst == "Needs the Hub first")
+                side.parts = Parts(assistant: "claude", checked: "20261107-0900", core: [], extras: ["sidebar": "off"])
+                side.addFromList("sidebar")
+                let explained = side.explaining
+                if let t = explained { side.openClicks(for: t); side.explaining = nil }
+                check("sidebar: Add explains first, then hands it over to Claude; a practice home opens nothing",
+                      explained?.key == "sidebar" && explained?.how == .say
+                          && side.extraState("sidebar") == .handedOver(.say))
+                side.doneFromList("sidebar")
+                check("sidebar: the owner's Done finishes it", side.extraState("sidebar") == .on)
+            }
+
+            // (0.17.0) Dictation (Handy): offered beside the read-aloud, to Claude
+            // and ChatGPT owners alike, with a walk-through of what only the owner
+            // can do after the Terminal window, and among what is new after an update.
+            let dictEntry = list.first { $0["key"] as? String == "dictation" }
+            check("dictation: the pack lists it in Read and make things, beside the read-aloud, free, added in a Terminal window",
+                  dictEntry?["group"] as? String == "Read and make things" && dictEntry?["how"] as? String == "terminal"
+                      && dictEntry?["paid"] as? Bool == false
+                      && model.catalogueOrder.firstIndex(of: "dictation").map { $0 > 0 && model.catalogueOrder[$0 - 1] == "audio" } == true)
+            check("dictation: the pack marks it as working with any assistant, and no other item",
+                  model.worksWithAnyAssistant("dictation")
+                      && model.catalogueOrder.filter { model.worksWithAnyAssistant($0) } == ["dictation"])
+            let dictTile = model.itemTile("dictation", why: "")
+            check("dictation: its tile carries the owner's three steps, each with its own picture",
+                  dictTile?.ownerSteps.map { $0[0] } == ["Choose a speech model", "Allow Microphone", "Allow Accessibility"]
+                      && dictTile?.ownerSteps.map { $0[2] } == ["arrow.down.circle.fill", "mic.fill", "accessibility"]
+                      && dictTile?.steps.isEmpty == true)
+            check("dictation: the speech model's size on the first card comes from the pack, in MB",
+                  dictTile?.ownerSteps.first?[1].contains(" MB for English") == true)
+            if let dictTile {
+                let cards = ExplainScreen.cards(for: dictTile)
+                check("dictation: the walk-through is the three Terminal pictures, then the owner's three, one at a time",
+                      cards.count == 6 && Array(cards.prefix(3).map(\.title)) == ExplainScreen.terminalCards.map(\.title)
+                          && cards.suffix(3).map(\.symbol) == ["arrow.down.circle.fill", "mic.fill", "accessibility"])
+                // (0.17.0) Handy opens beside the window, so the third card says
+                // to leave it open, not to close it; the sixth says why
+                // Accessibility is needed.
+                check("dictation: the third card says to leave the window open, as Handy opens beside it",
+                      cards[2].detail == "Leave it open. Handy opens beside it."
+                          && ExplainScreen.terminalCards[2].detail == "Downloads take a while. Then close it.")
+                check("dictation: the sixth card says Accessibility lets Handy type the owner's words",
+                      cards[5].detail.contains("type your words for you"))
+                check("dictation: Next through all six, and the window opens only at the last",
+                      (0..<5).allSatisfy { ExplainScreen.terminalButtonTitle(step: $0, count: 6) == "Next" }
+                          && ExplainScreen.terminalButtonTitle(step: 5, count: 6) == "Open it"
+                          && ExplainScreen.terminalWhere(step: 3, count: 6) == "4 of 6")
+                check("dictation: the sentence says the new app needs three things from the owner",
+                      ExplainScreen.terminalSentence(dictTile) == ExplainScreen.ownerStepsSentence)
+            }
+            if let videos = model.itemTile("videos", why: "") {
+                check("dictation: an item with no steps of its own keeps the three Terminal pictures and its sentence",
+                      ExplainScreen.cards(for: videos).count == 3 && videos.ownerSteps.isEmpty
+                          && ExplainScreen.terminalSentence(videos) == "A black window opens and types for itself. Follow it, then come back.")
+            }
+            check("dictation: owner steps of any other shape are ignored, and an odd picture name is replaced",
+                  HomeModel.ownerSteps([["a", "b"], ["c", "d"]]).isEmpty
+                      && HomeModel.ownerSteps([["a", "b", "x"], ["c", ""], ["e", "f"]]).isEmpty
+                      && HomeModel.ownerSteps("not a list").isEmpty
+                      && HomeModel.ownerSteps([["a", "b", "rm -rf"], ["c", "d"], ["e", "f", "mic.fill"]]).map { $0[2] }
+                          == ["hand.tap.fill", "hand.tap.fill", "mic.fill"])
+            check("dictation: its facts say a Terminal window, free, and the room it takes",
+                  model.itemFacts("dictation").map { $0.how == "In a Terminal window" && !$0.paid && $0.size != nil } == true)
+            let forChatGPT = AddMore.groups(model, claude: false)
+            check("dictation: an owner on ChatGPT alone is offered one group, holding dictation alone",
+                  forChatGPT.count == 1 && forChatGPT.first?.1 == ["dictation"])
+            check("dictation: an owner on Claude sees every group as before, dictation among them",
+                  AddMore.groups(model, claude: true).count == 4
+                      && AddMore.groups(model, claude: true).contains { $0.0 == "Read and make things" && $0.1.contains("dictation") })
+
+            // What is new in this Moblee, under For you. The pack marks it new
+            // only in its own release line, so the list is marked here by hand.
+            let fresh = HomeModel()
+            fresh.useCatalogue(list.map { e in
+                var e = e
+                e["new"] = (e["key"] as? String == "dictation" || e["key"] as? String == "film")
+                return e
+            })
+            fresh.parts = Parts(assistant: "claude", checked: "20261107-1200", core: [], extras: ["dictation": "off", "film": "off"])
+            check("new: what is new and not set up is offered under For you",
+                  AddMore.newOffers(fresh, claude: true) == ["film", "dictation"])
+            check("new: an owner on ChatGPT alone is offered only the new things that work for them",
+                  AddMore.newOffers(fresh, claude: false) == ["dictation"])
+            fresh.parts = Parts(assistant: "claude", checked: "20261107-1200", core: [], extras: ["dictation": "on", "film": "off"])
+            check("new: something new that is already set up is not offered again",
+                  AddMore.newOffers(fresh, claude: true) == ["film"])
+            fresh.tiles = [fresh.itemTile("film", why: "Because")].compactMap { $0 }
+            check("new: something new that Claude already suggested is not listed twice",
+                  AddMore.newOffers(fresh, claude: true).isEmpty)
+            check("new: nothing is marked new unless the pack says so",
+                  AddMore.newOffers({ let m = HomeModel(); m.useCatalogue(list.map { e in var e = e; e["new"] = false; return e }); return m }(),
+                                    claude: true).isEmpty)
+            // (0.17.0) What a new row says, and For you's lead when it lists them.
+            check("new: dictation's row says what it does for the owner; anything else new says only that it is new",
+                  AddMore.newLine(for: "dictation") == "New: hold two keys, speak, and your words are typed for you."
+                      && AddMore.newLine(for: "film") == AddMore.newLine)
+            check("new: For you's lead names both Claude's picks and what is new when both are listed",
+                  AddMore.leadForYou(picks: true, new: true)
+                      == "Picked by Claude from how you use your wiki, and what is new in this Moblee."
+                      && AddMore.leadForYou(picks: true, new: false) == AddMore.forYouLead
+                      && AddMore.leadForYou(picks: false, new: true) == AddMore.forYouOnlyNew)
+            check("new: an owner on ChatGPT alone is told dictation's row by its title",
+                  AddMore.chatgptSomeNote.hasPrefix("Talk instead of typing (Handy) works with ChatGPT too."))
 
             // (0.16.0) The home screen's read-aloud says what the menu holds when it
             // needs the owner, and the quiet line about a file nobody can read.

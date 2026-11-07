@@ -28,12 +28,16 @@ reads a long-lived sign-in from ~/.config/moblee/claude-token if the owner
 made one with `claude setup-token` (without it the engine uses the Mac's own
 sign-in, which a scheduled job may not reach). It runs the engine once, with
 the prompt, inside the wiki folder, with the fence as its only permissions and
-no way to ask anybody anything, and stops it at the time limit. It records the
-run as every job does, keeps the answer, and sends one line to the phone if
-the fence says so: the path of what was written, never its contents.
+no way to ask anybody anything, and stops it at the time limit. The wiki's own
+.claude/settings.local.json is left out of the run, because Claude adds its
+allow list to the fence rather than replacing it. It records the run as every
+job does, keeps the answer, and sends one line to the phone if the fence says
+so: the path of what was written, never its contents.
 
-Rules it keeps. It never deletes: the delete guard is not there when nobody
-is watching, so the fence is a list of what is allowed (the five file tools
+Rules it keeps. It never deletes. The delete guard is registered in the
+owner's own Claude settings, which the run keeps, so it still checks every
+command when nobody is watching (tested with Claude Code 2.1). The fence does
+not lean on it: the fence is a list of what is allowed (the five file tools
 and a few plain commands), never a list of what is not, and anything else
 written into fence.json is dropped and named; the prompt is told the same.
 It never retries a failed run on its own: a failed run is recorded and
@@ -176,6 +180,10 @@ def read_fence(app: Path) -> dict:
 
 
 PLAIN_TOOLS = {"Read", "Grep", "Glob", "Edit", "Write"}
+# (0.17.0) The settings Claude reads for a job: the owner's own and the
+# wiki's shared ones, never the wiki's local file, whose allow list would
+# otherwise be added to the fence.
+FENCE_SETTING_SOURCES = "user,project"
 NEVER_TOOLS = ["Edit(scripts/**)", "Write(scripts/**)", "Edit(apps/**/fence.json)", "Write(apps/**/fence.json)",
                "Edit(apps/**/prompt.md)", "Write(apps/**/prompt.md)", "Edit(.claude/**)", "Write(.claude/**)",
                "Edit(.git/**)", "Write(.git/**)", "Edit(.gitignore)", "Write(.gitignore)",
@@ -257,7 +265,14 @@ def main() -> int:
               "out of the wiki or rewrite history; append or write new dated files. If something cannot be "
               "done, say so in one line and stop.\n")
     allowed = fence["allowed_tools"] or ["Read"]
-    cmd = [engine, "-p", prompt, "--permission-mode", "default", "--output-format", "text",
+    # (0.17.0) The fence is the whole allow list. Claude adds the wiki's own
+    # .claude/settings.local.json allow list to --allowedTools rather than
+    # replacing it (tested with Claude Code 2.1), so the wiki's local settings
+    # are left out: "user,project" keeps the owner's own settings, where the
+    # delete guard is registered, and the wiki's CLAUDE.md. dontAsk refuses
+    # anything the fence does not name, without asking anyone.
+    cmd = [engine, "-p", prompt, "--setting-sources", FENCE_SETTING_SOURCES,
+           "--permission-mode", "dontAsk", "--output-format", "text",
            "--allowedTools", ",".join(allowed),
            # what no job may ever write, whatever the fence allows: the wiki's
            # own scripts and hooks (a script written and then run is unbounded),

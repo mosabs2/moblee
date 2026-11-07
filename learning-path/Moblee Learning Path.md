@@ -133,7 +133,7 @@ If ChatGPT is open, quit it and open it again afterwards, so that it reads the w
 
 ## Lesson 13: Permission prompts, and when to say yes
 
-**With Claude:** Claude Code asks before running commands it has not already been allowed to run. The installer gave your vault a list of routine work it may do without asking (reading, searching, editing inside the vault, committing) and a list it may never do (deleting, rewriting history). Anything else still prompts, and the prompts you see should be for unusual commands. If the same safe command keeps prompting, tell Claude. It will add the command to the allowed list if it can; if it cannot (Claude Code sometimes declines to change its own settings), it will give you one line to paste into Terminal. Never approve anything that mentions deleting. The guard catches the command forms it knows about, but your own reading of the prompt is the real protection.
+**With Claude:** Claude Code asks before running commands it has not already been allowed to run. The installer gave your vault a list of routine work it may do without asking (reading, searching, editing inside the vault, committing, Moblee's own scripts), a list it may never do (deleting, rewriting history), and from 0.17.0 a list that always asks: sending anything off your Mac, installing software, reading a saved password, and changing Moblee's own scripts. Anything else still prompts, and the prompts you see should be for unusual commands. If the same safe command keeps prompting, tell Claude. It will add the command to the allowed list if it can; if it cannot (Claude Code sometimes declines to change its own settings), it will give you one line to paste into Terminal. Never ask for a sending, installing or password command to be allowed for good: those questions are there on purpose. Never approve anything that mentions deleting. The guard is a seatbelt against accidents and catches the command forms it knows about; your own reading of the prompt is the real protection.
 
 **With ChatGPT:** Moblee does not set this up for ChatGPT yet. ChatGPT asks you to approve each commit, and that is expected.
 
@@ -302,6 +302,8 @@ The failure to guard against is an assistant that flatters a caricature of you b
 ## Lesson 32: When stuck, where to turn
 
 This is the last lesson. From here, your assistant keeps coaching at every orient, and the Saturday check runs itself if the schedule is installed. When something breaks or puzzles you, describe it to your assistant first; it can read the vault's own rules and the logs, and it will tell you plainly if a fix needs you. The documentation that came with Moblee (the `docs/` folder in the download) covers installing, updating and the safety guard in more depth. Committed work can always be brought back: the guard, the commit gate and git see to that. With ChatGPT, the guard counts once it is trusted and proved (lesson 12).
+
+To make something of your own (a tracker with a chart, a page on the web, a job that runs by itself), say "show me what it can do" or "I've got an idea", and the tutor builds it with you, one explained step at a time.
 
 **Say:** "something is not working: [describe what you saw]"
 

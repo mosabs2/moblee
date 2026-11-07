@@ -73,9 +73,33 @@ CLIPPER_EXTENSION_ID = "cnjifjpddelmedmihgijeibhnjfabmlf"
 CLAUDE_EXTENSION_URL = "https://chromewebstore.google.com/detail/claude/" + CLAUDE_EXTENSION_ID
 CLIPPER_EXTENSION_URL = "https://chromewebstore.google.com/detail/obsidian-web-clipper/" + CLIPPER_EXTENSION_ID
 CONNECTORS_URL = "https://claude.ai/settings/connectors"
-HOMEBREW_INSTALLER = "https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh"
+# (0.17.0) Homebrew's installer is taken from one reviewed commit of
+# Homebrew/install, never from HEAD, and its SHA-256 is checked before it runs.
+# Homebrew/install has no tags; the commit is the newest one to touch
+# install.sh, and its content matched HEAD's when pinned. To move the pin:
+# take the new commit from github.com/Homebrew/install/commits/main/install.sh,
+# download install.sh at that commit, read it, and set both lines together.
+HOMEBREW_INSTALLER_COMMIT = "09c62fc577ec170172b0a184060f141a2c622dc1"
+HOMEBREW_INSTALLER = ("https://raw.githubusercontent.com/Homebrew/install/"
+                      + HOMEBREW_INSTALLER_COMMIT + "/install.sh")
+HOMEBREW_INSTALLER_SHA256 = "5f333bbe53bc490e51e7ccb1df8779b3dd6ee73a1a7379efda216edb08ccb148"
 
 ORCHARD_PACKAGE = "@l22-io/orchard-mcp"
+# (0.17.0) One exact, reviewed version, so a newer publish cannot reach owners
+# unreviewed. Moving it is a release decision: read the new version first.
+ORCHARD_VERSION = "0.6.4"
+
+# (0.17.0) The PDF renderer's packages, at exact versions that install and
+# render on the Mac's own Python 3.9 and on Homebrew's newer Python alike.
+# The same list is in scripts/install-skills.sh and the skills' install notes;
+# tools/test-pins.py keeps them equal.
+PDF_PACKAGES = ["weasyprint==66.0", "markdown==3.9", "jinja2==3.1.6",
+                "PyYAML==6.0.3", "pypdf==6.21.4"]
+
+# (0.17.0) A third-party plugin source is pinned to a release tag where it
+# publishes one: Claude Code reads "owner/repo#tag" as that tag. A bare commit
+# is not accepted there, so a source with no tags stays on its default branch.
+VIDEO_PLUGIN_SOURCE = "bradautomates/claude-video#v0.3.2"
 # Orchard's tools that move, bin or delete. The delete guard watches shell
 # commands only, so these are blocked outright in Claude's settings.
 ORCHARD_DENY = [
@@ -363,6 +387,16 @@ def ensure_brew_on_path() -> None:
     say("  Homebrew added to the path for new Terminal windows (in ~/.zprofile).")
 
 
+def homebrew_installer_matches(path: Path) -> bool:
+    """(0.17.0) True only when the downloaded installer is byte for byte the
+    one pinned in HOMEBREW_INSTALLER_SHA256."""
+    import hashlib
+    try:
+        return hashlib.sha256(Path(path).read_bytes()).hexdigest() == HOMEBREW_INSTALLER_SHA256
+    except OSError:
+        return False
+
+
 def install_homebrew() -> bool:
     if homebrew_ok():
         ensure_brew_on_path()
@@ -384,6 +418,11 @@ def install_homebrew() -> bool:
     code, out = run(["curl", "-fsSL", "--max-time", "120", HOMEBREW_INSTALLER, "-o", str(tmp)], timeout=180)
     if code != 0:
         say("  Could not download Homebrew's installer. Check the internet connection and try again.")
+        return False
+    if not homebrew_installer_matches(tmp):
+        # (0.17.0) never run an installer that is not the reviewed one
+        say("  Homebrew's installer did not match the copy Moblee checked, so it was not run.")
+        say("  Nothing was installed. Tell whoever looks after your Moblee.")
         return False
     run(["/bin/bash", str(tmp)], interactive=True)
     if not brew_prefix():
@@ -746,7 +785,8 @@ def install_mac_apps():
         say("  The Mac apps link needs Node 22 or later, which is not available.")
         return False
     if not orchard_entry():
-        if not run_logged([npm, "install", "-g", ORCHARD_PACKAGE], "Installing the Mac apps link", timeout=1200):
+        if not run_logged([npm, "install", "-g", ORCHARD_PACKAGE + "@" + ORCHARD_VERSION],
+                          "Installing the Mac apps link", timeout=1200):
             say("  If the message mentions EACCES (permission denied), your Node was not installed")
             say("  by Homebrew. Run  brew install node  in Terminal, then this checklist item again.")
             return False
@@ -947,7 +987,7 @@ def install_videos():
     ok = brew_install(["yt-dlp", "ffmpeg"])
     if brew_has("yt-dlp"):
         run_logged(["brew", "upgrade", "yt-dlp"], "Bringing the video downloader up to date", timeout=900)
-    return install_plugin("bradautomates/claude-video", "watch@claude-video") and ok
+    return install_plugin(VIDEO_PLUGIN_SOURCE, "watch@claude-video") and ok
 
 
 # The PDF renderer runs on Homebrew's Python: the Python that ships with macOS
@@ -1009,7 +1049,7 @@ def install_documents():
     # in the record unless Homebrew's renders too.
     if py and not renders_pdfs(py):
         ok = run_logged([py, "-m", "pip", "install", "--user", "--break-system-packages",
-                         "weasyprint", "markdown", "jinja2", "PyYAML", "pypdf"],
+                         *PDF_PACKAGES],
                         "Installing the PDF renderer", timeout=1800) and ok
     if py and renders_pdfs(py):
         CONFIG_DIR.mkdir(parents=True, exist_ok=True)
@@ -1657,6 +1697,260 @@ def install_generation():
     return True
 
 
+# --- dictation (0.17.0): Handy, speech to text in any app ---------------------
+#
+# Handy (github.com/cjpais/Handy, MIT licence) types what the owner says into
+# any text field, with the speech model on the owner's own Mac. It works across
+# the whole Mac, so it is offered to Claude and ChatGPT owners alike. What
+# Moblee reads about it, and where each fact came from, is in
+# scripts/dictation.py, which the check-up reads too.
+#
+# How it is installed, and what is pinned or checked:
+#   - With Homebrew: the cask "handy" (formulae.brew.sh/api/cask/handy.json,
+#     read 7 November 2026: version 0.10.0, from the project's own GitHub
+#     releases). Homebrew checks the download against the cask's SHA-256. It
+#     serves only the cask's current version, so the version cannot be held
+#     here; the copy it puts in place is checked instead (below).
+#   - Without Homebrew: the project's own signed download, at one version,
+#     checked against its SHA-256 before it is opened. The two SHA-256s are the
+#     cask's, and GitHub's own digests for the release's assets agree.
+#   - Either way, before Handy is opened: it must be signed by its maker's
+#     Developer ID team (dictation.TEAM_ID), pass codesign's strict check, and
+#     be accepted by the Mac's own Gatekeeper (notarised).
+# To move the pin: read handy.json for the new version's two dmg addresses and
+# SHA-256s (the "url" and the "variations" for an Intel Mac), check them
+# against `gh release view v<version> -R cjpais/Handy --json assets`, and set
+# HANDY_VERSION and HANDY_DOWNLOADS together. tools/handy-facts.py does the
+# reading and says what differs.
+HANDY_CASK = "handy"
+HANDY_VERSION = "0.10.0"
+HANDY_DOWNLOADS = {
+    "arm64": ("https://github.com/cjpais/Handy/releases/download/v0.10.0/Handy_0.10.0_aarch64.dmg",
+              "bdc41359af0b8b3014f14c44ea3fe85b1e45387bdad261bd4a2cfc92f7f35496"),
+    "x86_64": ("https://github.com/cjpais/Handy/releases/download/v0.10.0/Handy_0.10.0_x64.dmg",
+               "210cc45fa66c899dcb8848df807779c7a808fe8e6dd863b9d5ed448a8acd7d3a"),
+}
+# The speech model's size, from the project, never guessed: Handy's own
+# catalogue (src-tauri/src/catalog/catalog.json at v0.10.0) puts this model
+# first among those it suggests, and its default file (Q8_0) is this many
+# bytes. Other languages' models are other sizes; the owner chooses in Handy.
+HANDY_MODEL_NAME = "Parakeet Unified English 0.6B"
+HANDY_MODEL_BYTES = 731357568
+HANDY_MODEL_MB = round(HANDY_MODEL_BYTES / 1_000_000)
+# The app itself, as installed: measured on a copy from the project's own
+# release (du -sk), rounded up.
+HANDY_APP_MB = 45
+APPLICATIONS = Path("/Applications")
+PGREP = "/usr/bin/pgrep"   # asks whether Handy is running; a test stands one in
+
+# Items that work whatever assistant the owner uses, so a ChatGPT owner may add
+# them too (the rest of the list is set up for Claude).
+EVERY_ASSISTANT = {"dictation"}
+
+# Items new in a release line, which the Moblee app offers under "For you" in
+# Add more (where the end of an update leads) for the rest of that line, then
+# like any other item. Never added unasked: the owner presses Add.
+NEW_IN = {"dictation": "0.17"}
+
+
+def pack_line(version: str | None = None) -> str:
+    """'0.17' for 0.17.0 or 0.17.3: the release line of this Moblee."""
+    if version is None:
+        try:
+            version = (PACKAGE_ROOT / "VERSION").read_text(encoding="utf-8").strip()
+        except OSError:
+            return ""
+    return ".".join(version.split(".")[:2])
+
+
+def is_new(key: str, version: str | None = None) -> bool:
+    return key in NEW_IN and NEW_IN[key] == pack_line(version)
+
+
+def model_size_mb() -> str:
+    """'730 MB', from the catalogue's own figure, to the nearest ten."""
+    return f"{int(round(HANDY_MODEL_MB, -1))} MB"
+
+
+# For an item added in a Terminal window that then needs the owner in the
+# item's own app: the three cards the Moblee app shows after its Terminal
+# pictures. Each is a title, a detail under seventy characters, and the name
+# of the picture on the card.
+OWNER_STEPS = {
+    "dictation": [
+        ["Choose a speech model",
+         f"Take the one marked Best balance for you. About {model_size_mb()} for English",
+         "arrow.down.circle.fill"],
+        ["Allow Microphone", "Press Allow. Your voice is turned into text on this Mac", "mic.fill"],
+        ["Allow Accessibility", "Switch Handy on in System Settings, so it can type your words for you",
+         "accessibility"],
+    ],
+}
+
+_DICTATION = None
+
+
+def dictation():
+    """scripts/dictation.py, which reads Handy without changing anything."""
+    global _DICTATION
+    if _DICTATION is None:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("moblee_dictation", PACKAGE_ROOT / "scripts" / "dictation.py")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        _DICTATION = mod
+    return _DICTATION
+
+
+def handy_roots() -> list:
+    return [APPLICATIONS, HOME / "Applications"]
+
+
+def handy_signed(app: Path, full: bool = True) -> bool:
+    """Whether this copy of Handy is signed by its maker's team. With full, it
+    must also pass codesign's strict check and the Mac's own Gatekeeper, as a
+    notarised app does; the quick form is for the check, which runs often."""
+    code, out = run(["/usr/bin/codesign", "-dv", str(app)], timeout=60)
+    team = ""
+    for line in out.splitlines():
+        if line.startswith("TeamIdentifier="):
+            team = line.split("=", 1)[1].strip()
+    if code != 0 or team != dictation().TEAM_ID:
+        return False
+    if not full:
+        return True
+    if run(["/usr/bin/codesign", "--verify", "--deep", "--strict", str(app)], timeout=180)[0] != 0:
+        return False
+    return run(["/usr/sbin/spctl", "--assess", "--type", "execute", str(app)], timeout=120)[0] == 0
+
+
+def handy_download() -> tuple:
+    """The pinned download for this Mac's chip: (address, SHA-256)."""
+    return HANDY_DOWNLOADS["arm64" if platform.machine() == "arm64" else "x86_64"]
+
+
+def file_sha256(path: Path) -> str | None:
+    import hashlib
+    h = hashlib.sha256()
+    try:
+        with open(path, "rb") as fh:
+            for block in iter(lambda: fh.read(1 << 20), b""):
+                h.update(block)
+    except OSError:
+        return None
+    return h.hexdigest()
+
+
+def install_handy_download() -> bool:
+    """Where Homebrew is absent: the project's own signed download, at the
+    pinned version, checked before it is opened, copied into Applications (or
+    the owner's own Applications folder when the Mac's is not theirs to write)."""
+    url, sha = handy_download()
+    work = Path(tempfile.mkdtemp(prefix="moblee-handy-"))
+    dmg = work / "Handy.dmg"
+    say(f"  Downloading Handy {HANDY_VERSION} from the project's own page...")
+    if run(["curl", "-fsSL", "--max-time", "900", url, "-o", str(dmg)], timeout=960)[0] != 0:
+        say("  Could not download Handy. Check the internet connection and try again.")
+        return False
+    if file_sha256(dmg) != sha:
+        # never open a download that is not the reviewed one
+        say("  The download did not match the copy Moblee checked, so it was not opened.")
+        say("  Nothing was installed. Tell whoever looks after your Moblee.")
+        return False
+    disk = work / "disk"
+    code, _ = run(["/usr/bin/hdiutil", "attach", "-nobrowse", "-readonly", "-noautoopen", "-mountpoint", str(disk), str(dmg)],
+                  timeout=300)
+    if code != 0:
+        say("  The download could not be opened. Nothing was installed.")
+        return False
+    try:
+        src = disk / dictation().APP_NAME
+        dest = APPLICATIONS if os.access(str(APPLICATIONS), os.W_OK) else HOME / "Applications"
+        dest.mkdir(parents=True, exist_ok=True)
+        ok = src.is_dir() and run(["/usr/bin/ditto", str(src), str(dest / dictation().APP_NAME)], timeout=600)[0] == 0
+    finally:
+        run(["/usr/bin/hdiutil", "detach", str(disk), "-quiet"], timeout=120)
+    if not ok:
+        say("  Handy could not be copied into Applications.")
+    return ok
+
+
+def open_app(app: Path) -> None:
+    run(["open", str(app)], timeout=60)
+
+
+def dictation_steps_said() -> None:
+    rule("Dictation: three things only you can do")
+    say("Handy opens now and walks you through these. Moblee cannot do them for you.")
+    say("")
+    for n, (title, detail, _) in enumerate(OWNER_STEPS["dictation"], 1):
+        say(f"  {n}. {title}. {detail}.")
+    say("")
+    say(f"  The speech model downloads once (about {model_size_mb()} for English; other languages'")
+    say("  models are other sizes, and Handy shows each one's size before you choose).")
+    say("  Then click where you would type, hold the keys Handy shows you, speak, and let go.")
+    say("")
+    say("  " + dictation().LIMITS)
+    say("")
+
+
+def install_dictation():
+    d = dictation()
+    app = d.handy_app(HOME, handy_roots())
+    if app is None:
+        if homebrew_ok():
+            if not brew_install([HANDY_CASK], cask=True):
+                return False
+        else:
+            say("  Homebrew is not on this Mac, so Handy comes from the project's own signed download.")
+            if not install_handy_download():
+                return False
+        app = d.handy_app(HOME, handy_roots())
+        if app is None:
+            say("  Handy installed, but it could not be found in Applications afterwards.")
+            return False
+    if not handy_signed(app):
+        say("  Handy is on this Mac, but it did not pass the check that it was signed by its")
+        say("  maker, so Moblee did not open it. Nothing was removed. Tell whoever looks after")
+        say("  your Moblee.")
+        return False
+    dictation_steps_said()
+    open_app(app)
+    if not wait_for_return("Press Return when Handy says you are all set"):
+        say("  Handy is installed. Open it from Applications to finish when you are ready.")
+        return True
+    r = d.reading(HOME, handy_roots(), PGREP)
+    for w in r["warnings"]:
+        say("  Warning: " + w)
+    for n in r["notes"]:
+        say("  " + n)
+    return True
+
+
+def check_dictation():
+    d = dictation()
+    r = d.reading(HOME, handy_roots(), PGREP)
+    app = r["app"]
+    if app is None:
+        return False, "Handy is not installed"
+    if not handy_signed(app, full=False):
+        return False, "Handy is on this Mac, but it is not signed by its maker; tell whoever looks after your Moblee"
+    if r["running"] is None:
+        return None, "Handy is installed; Moblee could not ask whether it is running"
+    if not r["running"]:
+        return False, "installed, but not running; open Handy from Applications"
+    if r["settings_unreadable"]:
+        return None, "running; Handy's settings could not be read, so whether a speech model is chosen cannot be told"
+    if not r["model"]:
+        return False, "running, but no speech model is chosen yet; open Handy and choose one"
+    detail = f"works: hold {r['said_keys']}, speak, and let go"
+    if r["warnings"]:
+        return True, detail + ". Warning: " + " ".join(r["warnings"])
+    if r["notes"]:
+        return True, detail + ". " + " ".join(r["notes"])
+    return True, detail
+
+
 def check_vault_fn():
     zshrc = HOME / ".zshrc"
     if zshrc.exists() and "# >>> moblee vault function >>>" in zshrc.read_text():
@@ -1785,6 +2079,20 @@ def hub_manifest(folder: Path) -> dict | None:
     return data if isinstance(data, dict) else None
 
 
+def hub_upstream_manifest(folder: Path) -> dict | None:
+    """(0.17.0) hub.json as GitHub has it, from the last fetch, without
+    bringing anything into the copy; the copy's own when there is no branch."""
+    code, out = hub_git(["-C", str(folder), "show", "@{u}:hub.json"], timeout=30)
+    if code == 0:
+        try:
+            data = json.loads(out)
+            if isinstance(data, dict):
+                return data
+        except ValueError:
+            pass
+    return hub_manifest(folder)
+
+
 def hub_remote(folder: Path) -> str | None:
     if not (folder / ".git").exists():
         return None
@@ -1813,7 +2121,9 @@ def check_hub():
     manifest = hub_manifest(folder)
     if manifest is None:
         return False, "the hub folder has no hub.json, so it is not a Hub this version of Moblee knows"
-    address = str(manifest.get("address", ""))
+    # (0.17.0) GitHub's newest hub.json, as last fetched, since the copy is no
+    # longer brought up to date unasked; the copy's own when there is none.
+    address = str((hub_upstream_manifest(folder) or manifest).get("address", ""))
     old_address = ""
     if not same_address(remote, address):
         # (0.15.2) A copy cloned before the Hub moved still works (GitHub
@@ -1936,11 +2246,13 @@ def hub_same_hub(one: str, other: str) -> bool:
     return bool(now) and now.lower() == new.lower()
 
 
-def hub_follow_move(folder: Path) -> bool:
+def hub_follow_move(folder: Path, manifest: dict | None = None) -> bool:
     """When the Hub's own hub.json gives a new address and GitHub says the old
     one the folder points at has moved there, point the folder at the new one.
-    True when the folder now points where its hub.json says."""
-    manifest = hub_manifest(folder) or {}
+    True when the folder now points where its hub.json says. (0.17.0) The
+    hub.json read is the one given, which may be GitHub's newest rather than
+    the copy's own, since the copy is no longer brought up to date unasked."""
+    manifest = manifest if manifest is not None else (hub_manifest(folder) or {})
     new = str(manifest.get("address") or "")
     remote = hub_remote(folder) or ""
     if not new or same_address(remote, new):
@@ -2134,19 +2446,42 @@ def hub_join(folder: Path, v: Path, name_hint: str | None) -> str | None:
     state = folder / "app" / "state"
     state.mkdir(parents=True, exist_ok=True)
     (state / "me.json").write_text(json.dumps({"id": mid}) + "\n", encoding="utf-8")
-    words_file = folder / "tools" / "private-words.txt"
-    if not words_file.exists():
-        say("")
-        say("  Last, the words that must never leave this Mac in anything you share: your")
-        say("  surname, your family's names, the names of a coach, doctor or friend in your")
-        say("  wiki. Type them on one line with commas between them, or press Return to")
-        say("  add them later. They stay on this Mac; the Hub's checker sweeps for them.")
-        typed = ask("  Words: ") or ""
-        words = [w.strip() for w in typed.split(",") if w.strip()]
-        words += [w for w in name.split() if len(w) > 2 and w not in words]
-        words_file.parent.mkdir(parents=True, exist_ok=True)
-        words_file.write_text("".join(w + "\n" for w in words), encoding="utf-8")
     return mid
+
+
+def hub_safety():
+    """(0.17.0) scripts/hub-safety.py, which keeps the private words, the
+    copy's own git identity, the check before every send and the record of the
+    Hub's rules the owner accepted."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("moblee_hub_safety", PACKAGE_ROOT / "scripts" / "hub-safety.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def hub_private_words(folder: Path, name_hint: str | None) -> None:
+    """(0.17.0) The words that never leave this Mac for the Hub, kept in
+    ~/.config/moblee/private-words.txt, outside the Hub, where no member can
+    change them. A list the Hub's old place holds is copied in first, and the
+    old file is left where it is. Asked for only while there is no list."""
+    hs = hub_safety()
+    hs.migrate_words(folder)
+    if hs.word_list(hs.WORDS):
+        return
+    say("")
+    say("  Last, the words that must never leave this Mac in anything you send to the")
+    say("  Hub. Type them with commas between them, or press Return to add them later.")
+    say("  They stay on this Mac, and every send to the Hub is checked for them.")
+    family = ask("  Your surname, and your family's names: ") or ""
+    work = ask("  Where you work, and the names of clients or anyone else in your wiki (a coach, a doctor, a friend): ") or ""
+    words = [w.strip() for w in (family + "," + work).split(",") if w.strip()]
+    _mid, group_name = hs.member(folder)
+    public = {w.lower() for w in (group_name or "").split()}
+    # The owner's full name from the wiki, less the name the group calls them,
+    # which is on everything they send by design: usually that leaves the surname.
+    words += [w for w in (name_hint or "").split() if len(w) > 2 and w.lower() not in public]
+    hs.add_words(words)
 
 
 def install_hub():
@@ -2216,14 +2551,19 @@ def install_hub():
             say("  Your hub folder points somewhere other than the Hub it says it is. It is left")
             say("  as it is; the check-up names it (field guide F62).")
             return False
-        code, out = run(["git", "-C", str(folder), "pull", "--rebase", "--autostash"], timeout=300)
+        # (0.17.0) Asked, never brought in: what the group sent since is the
+        # owner's to see and say yes to, through their assistant's "check the
+        # hub", so this item only fetches. Before, it pulled, and with it any
+        # change to the Hub's code or rules, unseen.
+        code, out = run(["git", "-C", str(folder), "fetch", "-q"], timeout=300)
         if code != 0:
-            say("  The Hub could not be brought up to date just now (no internet?). Carrying on.")
-        # The pull may bring a hub.json that names a new address (the Hub moved
-        # since this copy was made): follow it now rather than at the next run,
-        # and stop, as before the pull, when GitHub does not confirm the move.
-        claimed = str((hub_manifest(folder) or {}).get("address") or "")
-        if claimed and not same_address(hub_remote(folder) or "", claimed) and not hub_follow_move(folder):
+            say("  GitHub could not be reached just now (no internet?). Carrying on.")
+        # GitHub's newest hub.json may name a new address (the Hub moved since
+        # this copy was made): follow it now rather than at the next run, and
+        # stop, as before, when GitHub does not confirm the move.
+        newest = hub_upstream_manifest(folder)
+        claimed = str((newest or {}).get("address") or "")
+        if claimed and not same_address(hub_remote(folder) or "", claimed) and not hub_follow_move(folder, newest):
             say("  The Hub now gives a new address, and GitHub could not confirm it as the")
             say("  Hub's new home just now, so your hub folder is left as it is. Choose this")
             say("  item again in a while; if it still cannot, the check-up names it (F62).")
@@ -2237,22 +2577,31 @@ def install_hub():
     if mid is None:
         return False
     member = f"members/{mid}.json"
-    if run(["git", "-C", str(folder), "config", "user.name"], timeout=30)[1].strip() == "":
-        # A fresh Mac may have no git identity, and a commit without one fails or
-        # prints git's long notice. The Hub's own folder gets one; nothing global.
-        login = hub_login(gh) if (gh and slug) else None
-        member_name = json.loads((folder / member).read_text(encoding="utf-8")).get("name") or mid
-        run(["git", "-C", str(folder), "config", "user.name", member_name], timeout=30)
-        run(["git", "-C", str(folder), "config", "user.email",
-             f"{login}@users.noreply.github.com" if login else f"{mid}@members.moblee.invalid"], timeout=30)
+    hs = hub_safety()
+    hub_private_words(folder, hub_owner_name(v))
+    # (0.17.0) The Hub's copy always gets a git identity of its own, the name
+    # the group calls the owner and a private address, before anything is
+    # saved in it, whatever the Mac's own identity says: that one is often a
+    # work address, and it would otherwise be published with the member file.
+    if not hs.identity_ok(folder):
+        hs.set_identity(folder, hub_login(gh) if (gh and slug) else None)
+    # The check that stops a private word leaving, before anything is sent.
+    if hs.install_hook(folder) == "foreign":
+        say("  The hub folder has a send check of its own that is not Moblee's, so it is left")
+        say("  as it is and Moblee's private-words check is not in place (field guide F70).")
+    # The Hub's rules as they were when the owner joined are the ones accepted.
+    if hs.accepted() is None:
+        hs.record_rules(folder)
+    elif hs.rules_state(folder)[0] == "mismatch":
+        say("  The Hub's rules have changed since you last accepted them. Say 'check the hub'")
+        say("  to your assistant, which shows you what changed before any Hub work.")
     code, _ = hub_git(["-C", str(folder), "cat-file", "-e", f"@{{u}}:{member}"], timeout=30)
     if code != 0:
         if hub_git(["-C", str(folder), "rev-parse", "--abbrev-ref", "@{u}"], timeout=30)[0] != 0:
             say("  The hub folder has no branch on GitHub to send to, so nothing was sent. Ask")
             say("  your assistant to look at it (field guide F62).")
             return False
-        code, out = hub_git(["-C", str(folder), "rev-list", "--count", "@{u}..HEAD"], timeout=30)
-        if code != 0 or out.strip() != "0":
+        if hs.unsent(folder):
             # Other saves of the owner's are waiting to go. They are the
             # assistant's to send with the owner's yes, not this item's.
             say("  Other saves of yours in the Hub are waiting to be sent, so this item sends")
@@ -2260,18 +2609,113 @@ def install_hub():
             return False
         hub_git(["-C", str(folder), "add", "--", member], timeout=30)
         hub_git(["-C", str(folder), "commit", "-q", "-m", f"hub: {mid} joined", "--", member], timeout=60)
-        code, out = hub_git(["-C", str(folder), "push", "-q"], timeout=300)
-        if code != 0:
-            hub_git(["-C", str(folder), "pull", "-q", "--rebase", "--autostash"], timeout=300)
-            code, out = hub_git(["-C", str(folder), "push", "-q"], timeout=300)
-        if code != 0:
-            say("  You are in, but your member file could not be sent to GitHub just now. Choose")
-            say("  this item again in a while; nothing is lost.")
+        # Only this save goes, and nothing the group sent meanwhile is brought in.
+        sent, why = hs.send_last_save(folder)
+        if not sent:
+            say("  You are in, but your member file could not be sent to GitHub just now")
+            say(f"  ({why}). Choose this item again in a while; nothing is lost.")
             return False
     patcher = PACKAGE_ROOT / "scripts" / "patch-claude-md.py"
     run([sys.executable, str(patcher), "--blocks-only", "--vault", str(v)], timeout=120)
     say(f"  You are in the Hub as {mid}. Say 'open the hub' or 'check the hub' to your assistant.")
     return True
+
+
+# --- (0.17.0) the sidebar setup: a Hub recipe, set up in conversation ----------
+#
+# Optional, and never installed unasked. With it, the owner's Claude Code chats
+# file and name themselves in folders the owner chooses, "sort the sidebar"
+# catches the rest, and a pinned Front Desk chat opens each new task in the
+# right folder. It is the Hub recipe `sidebar-sorter`, which belongs to the
+# member who made it, so Moblee carries no copy of it: the owner's assistant
+# takes it from the Hub by the Hub's own take route (the recipe's INSTALL.md,
+# checked by the Hub's check_recipe.py and recorded by its record_take.py).
+# That adds a page and a section of the wiki's rules file, asks the owner which
+# folders they want, from the wiki's own subjects, and starts and pins the
+# Front Desk. Most of it is talk, so the item is a hand-off: the app shows three
+# cards and the owner says "set up my sidebar" in Claude's Code tab. The band
+# above the prompt (the cold-cache-warning mod) comes with every Claude wiki
+# through the mods route (scripts/claude-mods.sh), so this item installs
+# nothing of its own. It works in the Code tab of the Claude desktop app only:
+# not for ChatGPT, and not for chats on claude.ai.
+
+SIDEBAR_RECIPE = "sidebar-sorter"
+SIDEBAR_PAGE_NAME = "Sidebar Sorter.md"
+SIDEBAR_SECTION = "## The sidebar"
+SIDEBAR_SAY = "set up my sidebar"
+SIDEBAR_HOW_TO_JOIN = ("In the Moblee app, press Add more, then Connect your life, then Add beside "
+                       "The Moblee Hub. The Hub's keeper lets you in with one tap.")
+
+
+def sidebar_page(v: Path) -> Path | None:
+    """The recipe's page in the wiki, wherever the owner keeps it: the recipe
+    puts it at wiki/Sidebar Sorter.md, and an owner's page rules may move it
+    into a folder of wiki/."""
+    first = v / "wiki" / SIDEBAR_PAGE_NAME
+    if first.is_file():
+        return first
+    try:
+        return next((p for p in (v / "wiki").rglob(SIDEBAR_PAGE_NAME) if p.is_file()), None)
+    except OSError:
+        return None
+
+
+def sidebar_section(v: Path) -> bool:
+    """Whether the wiki's rules file has the recipe's section, as a heading of its own."""
+    try:
+        text = (v / "CLAUDE.md").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return False
+    return any(line.strip() == SIDEBAR_SECTION for line in text.splitlines())
+
+
+def sidebar_state() -> tuple[str, str]:
+    """Where the sidebar setup stands, read from files alone; nothing is run.
+    One of: chatgpt, no-wiki, on, half, no-hub, no-recipe, ready; and the
+    plain sentence that goes with it. The Front Desk's pin is kept in Claude's
+    own app and cannot be seen from here, so it is not part of the answer."""
+    if assistant_choice() == "chatgpt":
+        return "chatgpt", "it is for the Code tab of the Claude desktop app only, so there is nothing to set up for ChatGPT"
+    v = vault_path()
+    if v is None:
+        return "no-wiki", "no wiki was found to set it up in"
+    page, section = sidebar_page(v) is not None, sidebar_section(v)
+    if page and section:
+        return "on", "your Claude Code chats file themselves in your folders; say 'sort the sidebar' to catch the rest"
+    if page or section:
+        return "half", (f"it is half set up ({'the rules file has no sidebar section' if page else 'its page is not in the wiki'}); "
+                        f"open Claude's Code tab in your wiki and say '{SIDEBAR_SAY}' to finish it")
+    folder = hub_folder()
+    if folder is None or not (folder / ".git").exists() or hub_manifest(folder) is None:
+        return "no-hub", "it needs the Moblee Hub first, because it is a Hub member's recipe. " + SIDEBAR_HOW_TO_JOIN
+    if not (folder / "recipes" / SIDEBAR_RECIPE / "recipe.json").is_file():
+        return "no-recipe", "your copy of the Hub does not have the recipe yet; say 'check the hub' to your assistant"
+    return "ready", f"not set up yet: open Claude's Code tab in your wiki and say '{SIDEBAR_SAY}'"
+
+
+def check_sidebar():
+    state, detail = sidebar_state()
+    return state == "on", detail
+
+
+def install_sidebar():
+    """From a Terminal checklist only (the app hands this item over with its
+    three cards and runs nothing). Says what to do, and waits."""
+    state, detail = sidebar_state()
+    if state == "on":
+        say("  Already set up: " + detail + ".")
+        return True
+    if state in ("chatgpt", "no-wiki", "no-hub", "no-recipe"):
+        say("  Not now: " + detail + ".")
+        return False
+    say("  Your assistant sets this up with you, in conversation. Nothing is installed from here.")
+    say("  1. Open the Claude app, choose Code, and pick your wiki's folder.")
+    say(f"  2. Say or type: {SIDEBAR_SAY}")
+    say("     Claude takes the recipe from the Hub, shows you what it adds, and asks which")
+    say("     folders you want. You say yes or no at each step.")
+    say("  3. When it is done, a chat called Front Desk is pinned at the top of the sidebar.")
+    say("  It takes about 15 minutes and a little of your Claude allowance.")
+    return wait_for_return("Press Return when Claude has finished, or to leave it for later")
 
 
 # --- the list, in the order it is shown ---------------------------------------
@@ -2316,6 +2760,15 @@ def build_items() -> list:
         Item("audio", make, "Audio editing and read-aloud",
              "Trim, join, clean up and convert audio, and turn any page into a spoken recording.",
              4, 150, "free", needs=("homebrew",), install=install_audio, check=check_audio),
+        # (0.17.0) Dictation, beside the read-aloud: for Claude and ChatGPT owners
+        # alike. No `needs`: without Homebrew it comes from the project's own download.
+        Item("dictation", make, "Talk instead of typing (Handy)",
+             "Hold two keys, speak, let go, and your words are typed in any app. Free and open source; "
+             "the speech model runs on this Mac. Recommended: in Moblee's own trial it was very fast.",
+             5, HANDY_APP_MB + HANDY_MODEL_MB,
+             f"free (open source; the speech model for English is a {model_size_mb()} download)",
+             signin="choose a speech model in Handy, then allow Microphone and Accessibility",
+             install=install_dictation, check=check_dictation),
         Item("pictures", make, "Picture editing",
              "Crop, resize, convert, compress and caption photos and images.",
              5, 120, "free", needs=("homebrew",), install=install_pictures, check=check_pictures),
@@ -2369,6 +2822,13 @@ def build_items() -> list:
         Item("lessons", habits, "The learning path",
              "Thirty-two short lessons, one an evening, with a 9 pm reminder.",
              1, 1, "free", install=install_lessons, check=check_lessons),
+        # (0.17.0) The sidebar setup: a Hub recipe the assistant sets up in conversation.
+        Item("sidebar", habits, "A sidebar that sorts itself",
+             "Recommended if you keep many Claude Code chats: they file themselves in folders you choose, "
+             "and a pinned Front Desk chat opens new tasks. Join the Moblee Hub first. Not for ChatGPT or claude.ai.",
+             15, 0, "free (needs the Hub item; uses a little of your Claude allowance)",
+             signin=f"say '{SIDEBAR_SAY}' to Claude in its Code tab, and choose your folders",
+             install=install_sidebar, check=check_sidebar),
         Item("vault-fn", habits, "The 'vault' shortcut in Terminal",
              "Type vault in Terminal to open Claude in your wiki.",
              1, 0, "free", install=install_vault_fn, check=check_vault_fn),
@@ -2461,10 +2921,14 @@ def choose(items: list, status: dict, preset: set | None, tick: set | None = Non
 # `claude` command), so the app opens one with the command ready. "clicks":
 # it is done by clicks inside Claude's own app, which the app shows as
 # pictures. "hidden": only useful to someone who works in Terminal.
+# (0.17.0) "say": the assistant sets it up in conversation, so the app shows
+# three cards (where to go in Claude, what to say, how to tell it worked),
+# opens Claude, and the owner presses Done, as for "clicks".
 HOW = {
     "news-brief": "silent", "trips": "silent", "x-capture": "silent",
     "weekly": "silent", "lessons": "silent", "voice": "silent", "tidy": "silent", "morning": "silent",
     "google": "clicks", "generation": "clicks",
+    "sidebar": "say",
     "vault-fn": "hidden",
 }
 
@@ -2489,6 +2953,12 @@ CLICKS = {
         ["Connectors", "The page opens. If it says moved: Customise, then Connectors"],
         ["ElevenLabs", "Press Connect and sign in. Paying is your choice, on their site"],
         ["Check it worked", "Ask Claude: can you see ElevenLabs?"],
+    ],
+    # (0.17.0) A "say" item: the same three cards, for a setup done in conversation.
+    "sidebar": [
+        ["Claude's Code tab", "Open Claude, choose Code, and pick your wiki's folder"],
+        ["Say it", "Say or type: set up my sidebar. Then answer Claude's questions"],
+        ["Check it worked", "A chat called Front Desk is pinned at the top"],
     ],
 }
 
@@ -2631,6 +3101,9 @@ CORE_PARTS = [
      "what": "Trims the files your assistant reads at the start of every conversation.", "say": "compact the wiki", "open": ""},
     {"key": "build", "title": "Building things for you",
      "what": "Plans and builds small apps beside your wiki, from a wish in plain words.", "say": "build me…", "open": ""},
+    {"key": "tutor", "title": "Learning to make things",
+     "what": "Shows what people build, then makes your own idea with you, one explained step at a time.",
+     "say": "show me what it can do", "open": ""},
 ]
 
 
@@ -2851,7 +3324,10 @@ def main() -> int:
         print(json.dumps([{"key": it.key, "group": it.group, "title": it.title, "what": it.what, "minutes": it.minutes,
                            "space_mb": it.space_mb, "cost": it.cost, "paid": it.cost.startswith("PAID"),
                            "needs": it.needs, "signin": it.signin, "how": how(it.key),
-                           "steps": CLICKS.get(it.key, [])}
+                           "steps": CLICKS.get(it.key, []),
+                           # (0.17.0) works with any assistant, and the owner's own steps after a Terminal window
+                           "any_assistant": it.key in EVERY_ASSISTANT, "owner_steps": OWNER_STEPS.get(it.key, []),
+                           "new": is_new(it.key)}
                           for it in items], indent=2))
         return 0
     if args.list:
@@ -2868,9 +3344,18 @@ def main() -> int:
 
     rule("Moblee setup: connect your wiki to your life")
     opening, stop_here = checklist_opening(args.check)
+    # (0.17.0) An item that works whatever the assistant (dictation) may be
+    # added by an owner on ChatGPT alone, by name, as the Moblee app does.
+    only_any = bool(args.only) and {k.strip() for k in args.only.split(",") if k.strip()} <= EVERY_ASSISTANT
+    if stop_here and only_any:
+        opening, stop_here = [], False
     for line in opening:
         say(line)
     if stop_here:
+        say("")
+        say("One exception: dictation (Handy) works across the whole Mac, so it works with")
+        say("ChatGPT too. In the Moblee app, press Add more, then Read and make things.")
+        say("It is the row called Talk instead of typing (Handy).")
         return 0
 
     if args.check:

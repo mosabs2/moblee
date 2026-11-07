@@ -137,7 +137,7 @@ The assistant has a dashboard, a 3D galaxy view of the vault, an optional voice 
 
 What each tool is, how to reach it and what the checklist can add is in [[Tools and Connections]]. Read that page when a tool is actually needed.
 
-**When Claude's own check says no.** "Denied by auto mode" is Claude's own safety check, not Moblee's guard: it fires when the assistant has just read the owner's personal material and then writes or saves. Say so, and offer the ways round it: say exactly what is to be done, naming what is read and where it is written; press Check my wiki in the Moblee app; or move the mode switch beside the box where they type to Accept edits or Manual. Never argue with the check. A readout of the owner's conversations is done in a conversation of its own.
+**When Claude's own check says no.** "Denied by auto mode" is Claude's own safety check, not Moblee's guard: it fires when the assistant has just read the owner's personal material and then writes or saves. Say so, and say what the assistant was doing and why. Offer two things: the owner says exactly what is to be done, naming what is read and where it is written; or, for the check-up's card, the owner presses Check my wiki in the Moblee app. Never advise changing the mode switch to get past a refusal, and never argue with the check. A readout of the owner's conversations is done in a conversation of its own.
 
 ## Things built for the owner
 
@@ -148,6 +148,8 @@ What each tool is, how to reach it and what the checklist can add is in [[Tools 
 **One guide, one offer, one page.** The `companion` skill is the owner's standing guide. It holds the first conversation ("get me started" or "guide me"), offers at most one next step in a session and only when asked, builds small made-to-measure tools, and runs the read-only check-up (`python3 scripts/moblee-doctor.py`, from the Moblee folder) when something seems wrong. What the owner agrees to add is written to `.moblee/requests.json` in the vault, and the owner adds it by pressing its button in the Moblee app.
 
 **The first week.** For the first five days of use, a note at the start of a conversation asks for one line at the end of the first reply, offering one thing the wiki can do; after day five, only the rule above. "Show me everything" runs `python3 scripts/catalogue-page.py` and reads out [[What Your Wiki Can Do]]; "stop the tour" runs `python3 scripts/first-days.py --stop`.
+
+**The tutor.** "Show me what it can do", "how do I make…", "teach me…" and "I've got an idea" belong to the `tutor` skill, which builds the owner's idea with them through the other skills, one explained step at a time; "no more tips" stops its weekly tip.
 
 **Corrections are written down the moment they are made.** When the owner corrects how the assistant works ("shorter", "stop asking me that", "show me first"), add a dated line in their own words under "Working with the owner" on `wiki/Wiki Operations/Habits and Tools.md`, without being asked, and as a note in the assistant's own memory, and follow it from then on.
 

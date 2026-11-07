@@ -1,0 +1,41 @@
+#!/bin/sh
+# Vault commit gate, the git pre-commit hook for a Moblee wiki (0.17.0).
+#
+# This copy lives outside the wiki, in Moblee's own runtime folder
+# (~/Library/Application Support/Moblee/runtime/<version>/hooks/), and git is
+# pointed at it with core.hooksPath. Before 0.17.0 the hooks ran from the
+# wiki's scripts/hooks/, where an edit made without asking became code that
+# ran at every commit. The copies left in the wiki are no longer used.
+#
+# It runs the gate through moblee-run.py, which first checks every file in the
+# runtime folder against its list. A file that does not match is not run, the
+# owner is told to run the check-up, and the commit goes through unchecked,
+# as it did before when the gate was missing: a gate that cannot be checked
+# must not stop every save.
+#
+# To bypass the gate for one deliberate commit: git commit --no-verify
+# To have it report without blocking:            VAULT_GATE_SOFT=1 git commit ...
+HERE=$(cd "$(dirname "$0")/.." && pwd -P) || exit 0
+ROOT=$(git rev-parse --show-toplevel) || exit 1
+
+if command -v python3 >/dev/null 2>&1; then
+    PY=python3
+elif [ -x /opt/homebrew/bin/python3 ]; then
+    PY=/opt/homebrew/bin/python3
+elif [ -x /usr/bin/python3 ]; then
+    PY=/usr/bin/python3
+else
+    echo "pre-commit: no python3 interpreter found on PATH, at" >&2
+    echo "  /opt/homebrew/bin/python3, or at /usr/bin/python3." >&2
+    echo "  The vault commit gate cannot run. Install python3, or commit with" >&2
+    echo "  --no-verify if you have deliberately decided to bypass the gate." >&2
+    exit 1
+fi
+
+if [ ! -f "$HERE/moblee-run.py" ]; then
+    echo "pre-commit: Moblee's runtime folder is incomplete, so the commit proceeds" >&2
+    echo "  unchecked. Press Check my wiki in the Moblee app, which says how to put it back." >&2
+    exit 0
+fi
+
+exec "$PY" "$HERE/moblee-run.py" --soft "$ROOT/scripts/vault-gate.py"

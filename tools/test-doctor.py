@@ -683,7 +683,7 @@ def test_guard_version(doctor, work):
           bool(said) and re.fullmatch(r"v\d+(\.\d+)*", said or "") is not None, str(said))
     # Bump this with the guard: it is the one place that says, in a test, which
     # guard this release ships.
-    check("guardver", "and this release ships v5.3", said == "v5.3", str(said))
+    check("guardver", "and this release ships v5.4", said == "v5.4", str(said))
 
     # 2. A guard that is the pack's own copy: the version said once, beside the
     #    comparison and not instead of it.
@@ -2153,6 +2153,14 @@ def test_trust(doctor, work):
         state.write_text("{}")
         codes, levels, said = run_it()
         check("trust", "a wiki not in the state file is F60 at LOOK", codes == ["F60"] and levels == [doctor.LOOK], said[:120])
+        # Repair marks the folder as the installer and the updater do; (0.17.0)
+        # the finding also names the button for anyone Claude asks all the same.
+        check("trust", "F60 offers Repair, which marks the folder",
+              "Repair" in said, said[:200])
+        # (0.17.0) Which choice is highlighted was never checked, so the line
+        # names the button and says nothing about the highlight or Return.
+        check("trust", "F60 names the button to press if Claude asks, and claims nothing about which is highlighted",
+              "Yes, I trust this folder" in said and "highlighted" not in said and "Return" not in said, said[:300])
         state.write_text(_json.dumps({"projects": {str(vault): {"hasTrustDialogAccepted": False}}}))
         codes, levels, said = run_it()
         check("trust", "trust answered no is F60", codes == ["F60"], said[:120])
@@ -2256,6 +2264,78 @@ def test_recall(doctor, work):
               a != b and a.parent == b.parent == doctor.HOME / ".cache" / "moblee-recall" and len(a.name) == 12, str(a))
     finally:
         doctor.SETTINGS, doctor.RECALL_CACHE, doctor.ollama_present = was_settings, was_cache, was_ollama
+
+
+def test_dictation(doctor, work):
+    # (0.17.0) dictation (Handy): not on the Mac is OK; each fault is F76, the first found
+    import json as _json
+    home = work / "dictation-home"
+    apps = work / "dictation-apps"
+    apps.mkdir(parents=True, exist_ok=True)
+    bins = work / "dictation-bin"
+    bins.mkdir(parents=True, exist_ok=True)
+    for name, code in (("pgrep-yes", 0), ("pgrep-no", 1)):
+        (bins / name).write_text("#!/bin/bash\nexit %d\n" % code)
+        (bins / name).chmod(0o755)
+    saved = (doctor.DICTATION_HOME, doctor.DICTATION_ROOTS, doctor.DICTATION_PGREP, doctor.dictation_team)
+    d = doctor.dictation_module()
+    check("dictation", "the check-up loads the same reading as the checklist", d is not None and hasattr(d, "reading"))
+    try:
+        doctor.DICTATION_HOME, doctor.DICTATION_ROOTS = home, [apps]
+        doctor.DICTATION_PGREP = str(bins / "pgrep-yes")
+        doctor.dictation_team = lambda app: d.TEAM_ID
+
+        def rows():
+            f = doctor.Findings()
+            doctor.check_dictation(f)
+            return [r.get("guide") for r in f.rows], " ".join(r["text"] for r in f.rows), f
+
+        def settings(keys="option+space", model=""):
+            folder = home / "Library" / "Application Support" / "com.pais.handy"
+            folder.mkdir(parents=True, exist_ok=True)
+            (folder / "settings_store.json").write_text(_json.dumps({"settings": {
+                "selected_model": model, "bindings": {"transcribe": {"current_binding": keys}}}}))
+
+        codes, said, f = rows()
+        check("dictation", "no Handy on the Mac is one OK line and no code",
+              codes == [None] and "not added" in said and f.rows[0]["level"] == doctor.OK, said[:100])
+        (apps / "Handy.app" / "Contents" / "MacOS").mkdir(parents=True, exist_ok=True)
+        doctor.DICTATION_PGREP = str(bins / "pgrep-no")
+        codes, said, f = rows()
+        check("dictation", "installed but not running is F76 at LOOK, and says to open it",
+              codes == ["F76"] and f.rows[0]["level"] == doctor.LOOK and "not running" in said, said[:120])
+        doctor.DICTATION_PGREP = str(bins / "pgrep-yes")
+        settings(model="")
+        codes, said, f = rows()
+        check("dictation", "running with no speech model is F76", codes == ["F76"] and "no speech model" in said, said[:120])
+        settings(model="a-model")
+        codes, said, f = rows()
+        check("dictation", "working is OK, with the keys to hold in words",
+              codes == [None] and "Option and Space" in said, said[:120])
+        (apps / "ChatGPT.app").mkdir(exist_ok=True)
+        codes, said, f = rows()
+        check("dictation", "ChatGPT's app on the same keys is F76, naming it",
+              codes == ["F76"] and "ChatGPT's app" in said and f.rows[0].get("sendable"), said[:160])
+        settings(keys="option_left+command_left", model="a-model")
+        (apps / "VoiceInk.app").mkdir(exist_ok=True)
+        codes, said, f = rows()
+        check("dictation", "other keys clash with nothing; a dictation app whose keys cannot be read is a plain OK note",
+              codes == [None, None] and "cannot read" in said, said[:200])
+        doctor.dictation_team = lambda app: "ABCDE12345"
+        codes, said, f = rows()
+        check("dictation", "a copy signed by someone else is F76 and says not to use it",
+              codes == ["F76"] and "not signed by Handy's maker" in said, said[:120])
+        doctor.dictation_team = lambda app: None
+        codes, said, f = rows()
+        check("dictation", "a signature that cannot be read is CANNOT TELL, never a fault",
+              f.rows[0]["level"] == doctor.UNSURE and "F76" not in codes, said[:120])
+        doctor.dictation_team = lambda app: d.TEAM_ID
+        (home / "Library" / "Application Support" / "com.pais.handy" / "settings_store.json").write_text("{nope")
+        codes, said, f = rows()
+        check("dictation", "settings that cannot be read are CANNOT TELL, never a fault",
+              f.rows[0]["level"] == doctor.UNSURE and "F76" not in codes, said[:120])
+    finally:
+        doctor.DICTATION_HOME, doctor.DICTATION_ROOTS, doctor.DICTATION_PGREP, doctor.dictation_team = saved
 
 
 def test_weights(doctor, work):
@@ -2587,6 +2667,168 @@ def test_card(doctor, work):
           run_doctor(doctor, ["--vault", str(where), "--card"])[1])
 
 
+# ----------------------------------------- (0.17.0) automatic code outside the wiki
+def test_outside(doctor, work):
+    """check_outside: the runtime folder in place and matching its list (OK),
+    changed (F73) or missing (F72); Claude's hooks and git's still running the
+    wiki's own copies (F71); and nothing at all for a Moblee from before 0.17.0.
+    Run in a home folder of its own, with the runtime folder laid down by the
+    pack's own installer."""
+    import subprocess
+    home = work / "outside-home"
+    home.mkdir(parents=True, exist_ok=True)
+    done = subprocess.run([sys.executable, str(PACK / "scripts" / "install-runtime.py")],
+                          capture_output=True, text=True, env=dict(os.environ, HOME=str(home)), timeout=120)
+    version = (PACK / "VERSION").read_text().strip()
+    folder = home / "Library" / "Application Support" / "Moblee" / "runtime" / version
+    check("outside", "the pack's installer lays the runtime folder down in the practice home",
+          done.returncode == 0 and (folder / "moblee-run.py").is_file(), done.stdout[-80:])
+    vault = plain_wiki(work / "outside-wiki")
+    subprocess.run(["git", "init", "-q", str(vault)], capture_output=True)
+    saved = (doctor.HOME, doctor.CONFIG, doctor.SETTINGS, doctor.AGENTS)
+    doctor.HOME, doctor.CONFIG = home, home / ".config" / "moblee"
+    doctor.SETTINGS, doctor.AGENTS = home / ".claude" / "settings.json", home / "Library" / "LaunchAgents"
+    doctor.SETTINGS.parent.mkdir(parents=True, exist_ok=True)
+
+    def rows(pack=PACK, assistant="claude"):
+        f = doctor.Findings()
+        doctor.check_outside(f, vault, pack, assistant)
+        return f.rows
+
+    def settings_with(*commands):
+        doctor.SETTINGS.write_text(json.dumps({"hooks": {
+            "Stop": [{"hooks": [{"type": "command", "command": c}]} for c in commands if "turn-end" in c],
+            "SessionStart": [{"hooks": [{"type": "command", "command": c}]} for c in commands if "first-days" in c],
+        }}))
+
+    def git_hooks(where):
+        subprocess.run(["git", "-C", str(vault), "config", "core.hooksPath", where], capture_output=True)
+
+    try:
+        launcher = shlex.quote(str(folder / "moblee-run.py"))
+        save_new = f"python3 {launcher} {shlex.quote(str(vault / 'scripts' / 'turn-end-commit.py'))}"
+        tour_new = f"python3 {launcher} {shlex.quote(str(vault / 'scripts' / 'first-days.py'))}"
+        save_old = f"python3 {shlex.quote(str(vault / 'scripts' / 'turn-end-commit.py'))}"
+        tour_old = f"python3 {shlex.quote(str(vault / 'scripts' / 'first-days.py'))}"
+        elsewhere = f"python3 {shlex.quote(str(work / 'another wiki' / 'scripts' / 'turn-end-commit.py'))}"
+
+        settings_with(save_new, tour_new, elsewhere)
+        # written from ~, as the installer writes it
+        git_hooks(f"~/Library/Application Support/Moblee/runtime/{version}/hooks")
+        got = rows()
+        check("outside", "with everything outside the wiki and matching, the one row is OK",
+              [r["level"] for r in got] == [doctor.OK] and "matches its list" in got[0]["text"], got)
+        f = doctor.Findings()
+        doctor.check_vault(f, vault, PACK)
+        check("outside", "and the commit gate wired from the runtime folder reads as wired",
+              any(r["text"] == "The commit gate is wired." for r in f.rows),
+              [r["text"][:50] for r in f.rows][:3])
+
+        settings_with(save_old, tour_old, elsewhere)
+        got = [r for r in rows() if r["guide"] == "F71"]
+        check("outside", "a save and a tour still run from inside the wiki are each F71, at LOOK",
+              len(got) == 2 and all(r["level"] == doctor.LOOK for r in got)
+              and "end-of-reply save" in got[0]["text"] and "first-week tour" in got[1]["text"]
+              and "update" in got[0]["text"], got)
+        check("outside", "another wiki's hook is left to the saving check, not reported here",
+              not any("another wiki" in r["text"] for r in rows()))
+        check("outside", "a wiki used with ChatGPT alone is not asked about Claude's hooks",
+              not any(r["guide"] == "F71" for r in rows(assistant="chatgpt")))
+
+        settings_with(save_new, tour_new)
+        git_hooks("scripts/hooks")
+        got = [r for r in rows() if r["guide"] == "F71"]
+        check("outside", "git still running the gate from scripts/hooks is F71",
+              len(got) == 1 and "commit gate" in got[0]["text"], got)
+        git_hooks(str(folder.parent / "0.0.1" / "hooks"))
+        got = [r for r in rows() if r["guide"] == "F71"]
+        check("outside", "and from an older Moblee's runtime folder, F71 again",
+              len(got) == 1 and "older Moblee" in got[0]["text"], got)
+        git_hooks(str(folder / "hooks"))
+
+        changed = folder / "vault-gate.py"
+        changed.chmod(0o644)
+        changed.write_text(changed.read_text() + "\n# changed\n")
+        got = rows()
+        check("outside", "a changed file in the runtime folder is F73, at PROBLEM, naming the file",
+              bool(got) and got[0]["level"] == doctor.PROBLEM and got[0]["guide"] == "F73"
+              and "vault-gate.py has changed" in got[0]["text"], got[:1])
+        check("outside", "and says how to put it back",
+              bool(got) and "update.sh" in got[0]["text"])
+
+        check("outside", "and says what that stops: commits go in without the gate, and nothing about the save",
+              bool(got) and "without the commit gate" in got[0]["text"]
+              and "end-of-reply save does not run" not in got[0]["text"], got[:1])
+        changed.write_text(changed.read_text().replace("\n# changed\n", ""))
+
+        # (0.17.0 review) Claude's own additions changed: a list of their own,
+        # at LOOK, and the save, the tour and the gate are said to be unaffected.
+        listed = json.loads((folder / "manifest.json").read_text())["files"]
+        mod = next((folder / r for r in sorted(listed) if r.startswith("claude-mods/")
+                    and r.endswith((".json", ".md", ".ts", ".js"))), None)
+        if mod is not None:
+            mod.chmod(0o644)
+            mod.write_text(mod.read_text() + "\n")
+        got = [r for r in rows() if r["guide"] in ("F73", "F72")]
+        check("outside", "a changed mod is F73 at LOOK, on a line of its own, and the rest is in place",
+              mod is not None and len(got) == 1 and got[0]["level"] == doctor.LOOK
+              and "Claude's own additions" in got[0]["text"] and "not affected" in got[0]["text"]
+              and any(r["level"] == doctor.OK and "in place and matches" in r["text"] for r in rows()), got)
+        if mod is not None:
+            mod.write_text(mod.read_text()[:-1])
+
+        # Missing, with Claude's hooks and git pointed at it: what stops is said.
+        aside = folder.parent / ".test-aside"
+        folder.rename(aside)
+        try:
+            got = rows()
+            check("outside", "a missing runtime folder is F72, at PROBLEM",
+                  bool(got) and got[0]["level"] == doctor.PROBLEM and got[0]["guide"] == "F72", got[:1])
+            check("outside", "and says the save fails at every reply and commits go in with no gate",
+                  bool(got) and "fail at every reply" in got[0]["text"]
+                  and "no commit gate" in got[0]["text"], got[:1])
+        finally:
+            aside.rename(folder)
+        doctor.HOME = home / "elsewhere"
+        got = rows()
+        check("outside", "a runtime folder not laid down yet, with nothing pointed at it, is F72 at LOOK",
+              bool(got) and got[0]["level"] == doctor.LOOK and got[0]["guide"] == "F72"
+              and "not laid down" in got[0]["text"], got[:1])
+        doctor.HOME = home
+
+        # (0.17.0 review) ChatGPT's end-of-reply save: compared with this
+        # version, and the owner given the line that moves it and told to trust
+        # it again.
+        saved_codex = doctor.CODEX_HOOKS
+        doctor.CODEX_HOOKS = home / ".codex" / "hooks.json"
+        doctor.CODEX_HOOKS.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            older = shlex.quote(str(folder.parent / "0.0.1" / "moblee-run.py"))
+            for command, says in ((save_old, "from inside the wiki"),
+                                  (f"python3 {older} {shlex.quote(str(vault / 'scripts' / 'turn-end-commit.py'))}",
+                                   "older Moblee")):
+                doctor.CODEX_HOOKS.write_text(json.dumps({"hooks": {"Stop": [
+                    {"matcher": "*", "hooks": [{"type": "command", "command": command}]}]}}))
+                got = [r for r in rows(assistant="chatgpt") if r["guide"] == "F71" and "ChatGPT" in r["text"]]
+                check("outside", f"ChatGPT's save run {says} is F71, with the line that moves it and the trust step",
+                      len(got) == 1 and says in got[0]["text"] and "--move-chatgpt-save" in got[0]["text"]
+                      and "trust it again" in got[0]["text"], got)
+            doctor.CODEX_HOOKS.write_text(json.dumps({"hooks": {"Stop": [
+                {"matcher": "*", "hooks": [{"type": "command", "command": save_new}]}]}}))
+            check("outside", "ChatGPT's save run from this version's folder is not reported",
+                  not [r for r in rows(assistant="chatgpt") if "ChatGPT" in r["text"]])
+        finally:
+            doctor.CODEX_HOOKS = saved_codex
+
+        older = work / "outside-older-pack"
+        (older / "scripts").mkdir(parents=True, exist_ok=True)
+        (older / "VERSION").write_text("0.16.1\n")
+        check("outside", "a Moblee from before 0.17.0 is not asked about any of this",
+              rows(pack=older) == [])
+    finally:
+        doctor.HOME, doctor.CONFIG, doctor.SETTINGS, doctor.AGENTS = saved
+
+
 def main():
     work = Path(tempfile.mkdtemp(prefix="moblee-doctor-test-",
                                  dir=os.environ.get("TMPDIR") or None))
@@ -2603,6 +2845,7 @@ def main():
     test_backup(doctor, work)
     test_trust(doctor, work)
     test_recall(doctor, work)
+    test_dictation(doctor, work)
     test_weights(doctor, work)
     test_report_names(doctor, work)
     test_card(doctor, work)
@@ -2614,6 +2857,7 @@ def main():
     test_saving(doctor, work)
     test_prove_saving(doctor, work)
     test_mods(doctor, work)
+    test_outside(doctor, work)
     test_timeout(doctor, work)
 
     width = max(len(r[2]) for r in ROWS)

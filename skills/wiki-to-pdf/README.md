@@ -26,10 +26,10 @@ chmod +x ~/.claude/skills/wiki-to-pdf/render.py
 
 **With Claude:** the paths above. **With ChatGPT:** use `~/.agents/skills/wiki-to-pdf` in place of `~/.claude/skills/wiki-to-pdf`, here and in the smoke test below.
 
-Python dependencies:
+Python dependencies, at the versions Moblee checks (they work on Python 3.9 and later):
 
 ```
-pip install --break-system-packages weasyprint markdown jinja2 PyYAML pypdf
+pip install --break-system-packages weasyprint==66.0 markdown==3.9 jinja2==3.1.6 PyYAML==6.0.3 pypdf==6.21.4
 ```
 
 WeasyPrint needs three system libraries. On macOS, install them via Homebrew:

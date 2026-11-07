@@ -8,6 +8,8 @@ By this point you have a working Moblee vault and the skills installed. This doc
 
 **Claude Code** runs in a Terminal session that's `cd`'d into your vault. Use it for serious wiki work: batch ingests, lint passes, PDF renders, anything where Claude needs to make a sequence of edits and commit them. Claude Code can also run git directly, so commits happen automatically at the close of each unit of work.
 
+Claude reads Moblee's rules for routine work only in a folder it has been told is yours. When Moblee installs or updates your wiki, it tells Claude that the wiki's folder is your own, and says so in one line. So Claude should not ask about it. If Claude ever asks whether to trust the folder, choose "Yes, I trust this folder".
+
 **Cowork** is the desktop app. Use it for casual capture: a thought you want to file, a chat you want to save, a quick query. Cowork can also do ingests and most other wiki operations, but it cannot run git itself (a constraint of the sandbox it runs in), so it leaves its work unsaved and notes what it changed in your `wiki/log.md`. It does not stay unsaved for long. The wiki now saves itself at the end of every reply, so the next conversation you have in your wiki saves whatever Cowork left, as "changes found in the wiki".
 
 A typical day might use both: Cowork during the day for whatever comes up, Claude Code in the evening for the bigger sessions.
@@ -32,6 +34,8 @@ You almost never need to tell your assistant where to put things, what to name f
 ## Your first week
 
 For the first five days you use the wiki, your assistant adds one line to the end of its first answer each day: one thing the wiki can do that fits what you have been doing, with an offer to show you. On the first day that line comes with a short map of what there is. Say yes and it shows you; say no and it is written down and not offered again for ninety days; say "not now" and nothing is written down. A day counts only when you use the wiki, so a week away does not use it up. Say "stop the tour" to end it early, and "show me everything" at any time to hear the whole list, which is kept on the page `What Your Wiki Can Do`. After the fifth day it goes quiet, and offers only when you say "guide me". **With ChatGPT:** there is no tour yet; "show me everything" still works.
+
+To make something of your own, say "show me what it can do" to see what people build, or "I've got an idea" to start yours: the tutor builds it with you one explained step at a time, leaves a note on how you did it, and after your first week may offer one idea a week (say "no more tips" to stop them).
 
 ## Saying orient each morning
 
@@ -64,6 +68,12 @@ A few things require explicit permission. Your assistant will pause and ask befo
 - Creating a new top-level wiki page. (The convention is that new domains need your sign-off; subfolder pages and edits to existing pages don't.)
 - Making changes to `CLAUDE.md` itself. (The schema is yours; your assistant proposes edits, you accept them.)
 - Pushing to a remote git server. (With Claude, local commits happen automatically; with ChatGPT you approve each one. Pushes do not happen without asking.)
+- Sending anything off your Mac, to a website or to another computer.
+- Installing software, including the packages something it builds would need.
+- Reading a saved password from your Mac's Keychain.
+- Changing Moblee's own scripts in the wiki's `scripts/` folder, or Claude's settings for the wiki.
+
+With Claude, the pushing and these last four are set in Moblee's permission rules, so Claude asks whatever the mode switch is set to. If a question names something you did not ask for, say no and ask Claude what it was doing.
 
 Deleting a file is different: your assistant never does it, with or without a yes. It renames or archives on its own, and if something should go it tells you what and where, and you remove it yourself (`09-safety.md`).
 

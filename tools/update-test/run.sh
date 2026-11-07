@@ -27,7 +27,12 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PACKAGE_ROOT="$(cd "$HERE/../.." && pwd)"
 FIXTURES="$HERE/fixtures"
 WANT="${1:-all}"
-ROOT="${TMPDIR:-/tmp}/moblee-update-test-$(date '+%Y%m%d-%H%M%S')"
+# (0.17.0) TMPDIR on a Mac ends with a slash. Python writes the home folder
+# with one slash where the shell would write two, so the scratch folder is
+# named with one, or a path the installer wrote is never found as written.
+SCRATCH_BASE="${TMPDIR:-/tmp}"
+SCRATCH_BASE="${SCRATCH_BASE%/}"
+ROOT="$SCRATCH_BASE/moblee-update-test-$(date '+%Y%m%d-%H%M%S')"
 PASS=0; FAIL=0; FAILED=()
 CASE="(none)"
 
@@ -104,7 +109,7 @@ start() {
 
 wanted() { [[ "$WANT" == "all" || "$WANT" == "$1" ]]; }
 
-[[ "$ROOT" == "${TMPDIR:-/tmp}"* ]] || { red "refusing: scratch dir is not under TMPDIR"; exit 2; }
+[[ "$ROOT" == "$SCRATCH_BASE/"* ]] || { red "refusing: scratch dir is not under TMPDIR"; exit 2; }
 
 # --------------------------------------------------------------------------
 # An ordinary update: it runs, it commits, it says so, and it leaves the
@@ -122,8 +127,11 @@ case_happy() {
   same  "$(cd "$SBX" && git status --porcelain | wc -l | tr -d ' ')" "0" "nothing is left staged"
   has   "$SBX/wiki/log.md" "the owner wrote this" "the owner's own content is untouched"
   has   "$SBX/wiki/Golf.md" "A page of the owner's own" "and so are their own pages"
-  # (0.12.0) an existing wiki is marked trusted by the update too
+  # the wiki's folder is marked as the owner's own in Claude's state file
   has   "$HOME_DIR/.claude.json" "hasTrustDialogAccepted" "the wiki's folder is marked trusted in Claude's state file"
+  # (0.17.0) sending asks, and no broad runtime is allowed
+  has   "$SBX/.claude/settings.local.json" '"Bash(curl:*)"' "sending asks"
+  hasnt "$SBX/.claude/settings.local.json" '"Bash(python3:*)"' "the broad python3 rule is not written"
   # (v0.9.4) This fixture's rules file is nothing the v0.9.4 engine recognises,
   # so the engine rewrites none of it and removes none of it. The rules that
   # stop harm must still reach it: they only ever ADD, and a file Moblee cannot
@@ -745,7 +753,193 @@ case_saving() {
       "and gives the five steps again, because an entry was added"
 }
 
-for c in happy refused extras dashboard_kept recall_refreshed owners_pages partly backups index protected twice shrink owners_words gitignore name_clash owners_uncommitted staged_leftovers clash_keeps_safety second_mac chatgpt_memory saving; do
+# --------------------------------------------------------------------------
+# (0.17.0) An update from 0.16.1 moves the code that runs on its own out of the
+# wiki. Until then the end-of-reply save, the first-week tour, the git hooks and
+# Claude's own additions ran from the wiki's scripts/ folder, where an edit made
+# without asking became code that ran every turn. After the update they run from
+# Moblee's runtime folder in ~/Library/Application Support, checked before each
+# run; the copies in the wiki are left where they are, unused. A second update
+# to a newer version gets a folder of its own and moves everything to it.
+#
+# Claude is a stub on the PATH that reports the band installed and read from the
+# wiki's old folder, so the update has to point it at the new one.
+mods_engine_stub() {
+  local path="$1" calls="$2" listed="$3"
+  mkdir -p "$(dirname "$path")"
+  cat > "$path" <<STUB
+#!/bin/sh
+printf '%s\n' "\$*" >> "$calls"
+if [ "\$1" = "--version" ]; then printf '2.1.295 (Claude Code)\n'; exit 0; fi
+case "\$*" in
+  "plugin list --json")       printf '[{"id":"cold-cache-warning@moblee-mods","enabled":true}]\n'; exit 0 ;;
+  "plugin marketplace list")  printf 'moblee-mods\n  Source: Folder (%s)\n' "$listed"; exit 0 ;;
+esac
+exit 0
+STUB
+  chmod +x "$path"
+}
+
+# runtime_of <home> <version> — that version's runtime folder in that home.
+runtime_of() { printf '%s' "$1/Library/Application Support/Moblee/runtime/$2"; }
+
+# outside_now <rt> <label> — the wiki's hooks all run from that runtime folder.
+outside_now() {
+  local rt="$1" label="$2" settings="$HOME_DIR/.claude/settings.json" real
+  real="$(cd "$SBX" && pwd -P)"
+  same "$(HOME="$HOME_DIR" git -C "$SBX" config --path core.hooksPath)" "$rt/hooks" \
+       "$label: git runs the commit gate from Moblee's own folder outside the wiki"
+  python3 "$FIXTURES/read-hooks.py" "$settings" Stop > "$HOME_DIR/stop.txt"
+  has  "$HOME_DIR/stop.txt" "$rt/moblee-run.py" "$label: the end-of-reply save runs through the launcher there"
+  has  "$HOME_DIR/stop.txt" "'$rt/moblee-run.py'" "$label: with the launcher's path quoted, since Application Support holds a space"
+  has  "$HOME_DIR/stop.txt" "$real/scripts/turn-end-commit.py" "$label: still named as this wiki's save"
+  same "$(grep -o "$real/scripts/turn-end-commit.py" "$HOME_DIR/stop.txt" | wc -l | tr -d ' ')" "1" \
+       "$label: once, and not twice"
+  has  "$HOME_DIR/stop.txt" "Another Wiki/scripts/turn-end-commit.py" "$label: another wiki's save is left as it was"
+  python3 "$FIXTURES/read-hooks.py" "$settings" SessionStart > "$HOME_DIR/start.txt"
+  has  "$HOME_DIR/start.txt" "$rt/moblee-run.py" "$label: and so does the first-week tour"
+  if HOME="$HOME_DIR" python3 "$rt/moblee-run.py" --check >/dev/null 2>&1; then
+    ok "$label: the runtime folder matches its own list"
+  else
+    bad "$label: the runtime folder matches its own list"
+  fi
+}
+
+case_moved_out() {
+  start moved_out
+  make_wiki "$HOME_DIR" "$SBX"
+  # the wiki as 0.16.1 left it: the save, the tour, the gate, the hooks and the
+  # mods in scripts/, and git pointed at scripts/hooks
+  mkdir -p "$SBX/scripts/claude-mods"
+  cp -R "$PACKAGE_ROOT/scripts/hooks" "$SBX/scripts/hooks"
+  chmod +x "$SBX"/scripts/hooks/*
+  for t in turn-end-commit.py first-days.py vault-gate.py; do cp "$PACKAGE_ROOT/scripts/$t" "$SBX/scripts/$t"; done
+  cp -R "$PACKAGE_ROOT/mods/." "$SBX/scripts/claude-mods/"
+  printf '0.16.1\n' > "$SBX/VERSION"
+  ( cd "$SBX" && git add -A && git commit -qm "the wiki as 0.16.1 left it" \
+      && git config core.hooksPath scripts/hooks ) >/dev/null 2>&1
+  python3 "$FIXTURES/hooks-0161.py" "$HOME_DIR/.claude/settings.json" "$SBX" "$ROOT/moved_out/Another Wiki"
+  local calls="$HOME_DIR/engine-calls.txt" was_path="$PATH" real
+  real="$(cd "$SBX" && pwd -P)"
+  mods_engine_stub "$HOME_DIR/bin/claude" "$calls" "$real/scripts/claude-mods"
+  PATH="$HOME_DIR/bin:$PATH"
+  run_update "$HOME_DIR" "$SBX"; local rc=$RC
+  PATH="$was_path"
+  same "$rc" "0" "the updater exits cleanly over a 0.16.1 wiki"
+  local rt; rt="$(runtime_of "$HOME_DIR" "$(cat "$PACKAGE_ROOT/VERSION")")"
+  outside_now "$rt" "after the update"
+  has    "$calls" "plugin marketplace add $rt/claude-mods" \
+         "Claude is pointed at Moblee's own copy of the mods, outside the wiki"
+  isfile "$SBX/scripts/hooks/pre-commit" "the old hooks in the wiki are left where they are"
+  isfile "$SBX/scripts/claude-mods/.claude-plugin/marketplace.json" "and so are the old mods"
+  isfile "$SBX/scripts/turn-end-commit.py" "and the wiki's own copy of the save"
+  # the gate really runs from there: a link to a page that does not exist is
+  # refused (G6), and the same page without it goes in
+  printf '# After the update\n\nSee [[A page that is nowhere at all]].\n' > "$SBX/wiki/After the update.md"
+  if ( cd "$SBX" && HOME="$HOME_DIR" git add -A && HOME="$HOME_DIR" git commit -q -m "after" ) >/dev/null 2>"$HOME_DIR/commit.txt"; then
+    bad "the gate, run from outside the wiki, refuses a link to a page that does not exist"
+  else
+    has "$HOME_DIR/commit.txt" "G6" "the gate, run from outside the wiki, refuses a link to a page that does not exist"
+  fi
+  printf '# After the update\n\nA plain page.\n' > "$SBX/wiki/After the update.md"
+  if ( cd "$SBX" && HOME="$HOME_DIR" git add -A && HOME="$HOME_DIR" git commit -q -m "after" ) >/dev/null 2>"$HOME_DIR/commit.txt"; then
+    ok "and lets an ordinary commit through"
+  else
+    bad "and lets an ordinary commit through — $(head -3 "$HOME_DIR/commit.txt")"
+  fi
+
+  # A second update, to a newer version: a folder of its own, laid down whole,
+  # and everything pointed at it; the older folder is left for anything else.
+  local newer="$ROOT/moved_out/newer-pack"
+  mkdir -p "$newer"
+  ( cd "$PACKAGE_ROOT" && tar --exclude ./.git -cf - . ) | ( cd "$newer" && tar -xf - )
+  printf '9.9.9\n' > "$newer/VERSION"
+  local was_root="$PACKAGE_ROOT"
+  PACKAGE_ROOT="$newer"
+  PATH="$HOME_DIR/bin:$PATH"
+  run_update "$HOME_DIR" "$SBX"; rc=$RC
+  PATH="$was_path"
+  PACKAGE_ROOT="$was_root"
+  same "$rc" "0" "a second update, to a newer version, exits cleanly"
+  local rt2; rt2="$(runtime_of "$HOME_DIR" 9.9.9)"
+  outside_now "$rt2" "after the next update"
+  hasnt  "$HOME_DIR/stop.txt" "$rt/moblee-run.py" "nothing runs from the older version's folder any more"
+  has    "$calls" "plugin marketplace add $rt2/claude-mods" "and Claude reads the mods from the newer folder"
+  isfile "$rt/moblee-run.py" "the older version's folder is left where it is, not deleted"
+}
+
+# (0.17.0 review) A job switched on before 0.17.0 runs its job.py directly, with
+# no check. The update pins it as it stands, so it goes on running and the
+# check-up has no F74 to report. The Mac's scheduler is a stand-in first on the
+# PATH: nothing is ever loaded into this Mac's real one.
+launchctl_stub() {
+  local dir="$1"
+  mkdir -p "$dir"
+  cat > "$dir/launchctl" <<STUB
+#!/bin/sh
+printf '%s\n' "\$*" >> "$dir/launchctl-calls.txt"
+case "\$1" in
+  print) [ -f "$dir/loaded" ] && exit 0 || exit 113 ;;
+  bootstrap) : > "$dir/loaded"; exit 0 ;;
+  bootout) exit 0 ;;
+esac
+exit 0
+STUB
+  chmod +x "$dir/launchctl"
+}
+
+case_old_job() {
+  start old_job
+  make_wiki "$HOME_DIR" "$SBX"
+  local real app agents plist was_path="$PATH"
+  real="$(cd "$SBX" && pwd -P)"
+  app="$real/apps/tides"
+  mkdir -p "$app"
+  printf '{"name": "tides", "title": "Tide Times"}\n' > "$app/app.json"
+  printf 'open("%s/job-ran.txt", "a").write("ran\\n")\n' "$HOME_DIR" > "$app/job.py"
+  printf '%s\n' '<?xml version="1.0" encoding="UTF-8"?>' \
+    '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">' \
+    '<plist version="1.0"><dict>' \
+    '<key>Label</key><string>com.moblee.tides</string>' \
+    "<key>ProgramArguments</key><array><string>/usr/bin/python3</string><string>$app/job.py</string></array>" \
+    '<key>StartCalendarInterval</key><dict><key>Hour</key><integer>7</integer></dict>' \
+    '</dict></plist>' > "$app/com.moblee.tides.plist"
+  ( cd "$SBX" && git add -A && git commit -qm "a job built before 0.17.0" ) >/dev/null 2>&1
+  agents="$HOME_DIR/Library/LaunchAgents"
+  mkdir -p "$agents"
+  cp "$app/com.moblee.tides.plist" "$agents/com.moblee.tides.plist"   # as 0.16.1 switched it on
+  launchctl_stub "$HOME_DIR/bin"
+  PATH="$HOME_DIR/bin:$PATH"
+  run_update "$HOME_DIR" "$SBX"; local rc=$RC
+  PATH="$was_path"
+  same "$rc" "0" "the updater exits cleanly over a wiki with a job switched on before 0.17.0"
+  local rt; rt="$(runtime_of "$HOME_DIR" "$(cat "$PACKAGE_ROOT/VERSION")")"
+  plist="$agents/com.moblee.tides.plist"
+  python3 -c 'import plistlib,sys; print("\n".join(plistlib.load(open(sys.argv[1],"rb"))["ProgramArguments"]))' \
+    "$plist" > "$HOME_DIR/job-args.txt" 2>&1
+  has  "$HOME_DIR/job-args.txt" "$rt/moblee-run.py" "the job now runs through Moblee's launcher outside the wiki"
+  has  "$HOME_DIR/job-args.txt" "--job" "with its files pinned"
+  isfile "$HOME_DIR/.config/moblee/job-pins/com.moblee.tides.json" "the pin is kept outside the wiki"
+  has  "$HOME_DIR/update-output.txt" "pinned Tide Times" "the update says so in plain words"
+  has  "$HOME_DIR/bin/launchctl-calls.txt" "bootstrap" "and the stand-in scheduler was asked to take it again"
+  if ls "$agents" | grep -q 'com.moblee.tides.plist.before-'; then
+    ok "the copy that was in place is kept beside it"
+  else
+    bad "the copy that was in place is kept beside it"
+  fi
+  if ( cd "$app" && HOME="$HOME_DIR" "$(sed -n 1p "$HOME_DIR/job-args.txt")" "$(sed -n 2p "$HOME_DIR/job-args.txt")" \
+         "$(sed -n 3p "$HOME_DIR/job-args.txt")" "$(sed -n 4p "$HOME_DIR/job-args.txt")" ) >/dev/null 2>&1 \
+     && [[ -f "$HOME_DIR/job-ran.txt" ]]; then
+    ok "run as the scheduler runs it, the job goes on running"
+  else
+    bad "run as the scheduler runs it, the job goes on running"
+  fi
+  run_update "$HOME_DIR" "$SBX"; rc=$RC
+  same "$rc" "0" "a second update exits cleanly"
+  hasnt "$HOME_DIR/update-output.txt" "pinned Tide Times" "and has no old job left to pin"
+}
+
+for c in happy refused extras dashboard_kept recall_refreshed owners_pages partly backups index protected twice shrink owners_words gitignore name_clash owners_uncommitted staged_leftovers clash_keeps_safety second_mac chatgpt_memory saving moved_out old_job; do
   wanted "$c" && "case_$c"
 done
 

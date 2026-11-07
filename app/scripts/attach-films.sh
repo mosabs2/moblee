@@ -34,13 +34,13 @@ pair() {   # studio name, release name
     echo "ok  $2  $got_bytes bytes"
 }
 
-pair "Moblee 0.12.0 explainer.mp4" "moblee-film-what-moblee-does.mp4"
+pair "Bring an Idea.mp4" "moblee-film-bring-an-idea.mp4"
 pair "The Village and the Shelf.mp4" "moblee-film-the-village-and-the-shelf.mp4"
 
 gh release view "v$version" --repo mosabs2/moblee > /dev/null || { echo "no release v$version yet"; exit 1; }
 gh release upload "v$version" --repo mosabs2/moblee \
-    "$stage/moblee-film-what-moblee-does.mp4" "$stage/moblee-film-the-village-and-the-shelf.mp4"
-for f in moblee-film-what-moblee-does.mp4 moblee-film-the-village-and-the-shelf.mp4; do
+    "$stage/moblee-film-bring-an-idea.mp4" "$stage/moblee-film-the-village-and-the-shelf.mp4"
+for f in moblee-film-bring-an-idea.mp4 moblee-film-the-village-and-the-shelf.mp4; do
     code="$(curl -s -o /dev/null -w '%{http_code}' -L -r 0-0 "https://github.com/mosabs2/moblee/releases/download/v$version/$f")"
     echo "$f: $code from the release"
 done

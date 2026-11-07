@@ -33,7 +33,12 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PACKAGE_ROOT="$(cd "$HERE/../.." && pwd)"
 FIXTURES="$HERE/fixtures"
 WANT="${1:-all}"
-ROOT="${TMPDIR:-/tmp}/moblee-install-test-$(date '+%Y%m%d-%H%M%S')"
+# (0.17.0) TMPDIR on a Mac ends with a slash. Python writes the home folder
+# with one slash where the shell would write two, so the scratch folder is
+# named with one, or a path the installer wrote is never found as written.
+SCRATCH_BASE="${TMPDIR:-/tmp}"
+SCRATCH_BASE="${SCRATCH_BASE%/}"
+ROOT="$SCRATCH_BASE/moblee-install-test-$(date '+%Y%m%d-%H%M%S')"
 PASS=0; FAIL=0; FAILED=()
 CASE="(none)"
 
@@ -89,7 +94,7 @@ start() {
 
 wanted() { [[ "$WANT" == "all" || "$WANT" == "$1" ]]; }
 
-[[ "$ROOT" == "${TMPDIR:-/tmp}"* ]] || { red "refusing: scratch dir is not under TMPDIR"; exit 2; }
+[[ "$ROOT" == "$SCRATCH_BASE/"* ]] || { red "refusing: scratch dir is not under TMPDIR"; exit 2; }
 
 # --------------------------------------------------------------------------
 # An ordinary install: it runs, it commits its own settings, and it says so in
@@ -109,10 +114,18 @@ case_happy() {
   has   "$HOME_DIR/last-subject.txt" "moblee: safety layer" "the install committed its own settings"
   has   "$HOME_DIR/install-output.txt" '"step":"done","state":"ok"' "the app is told the run finished"
   hasnt "$HOME_DIR/install-output.txt" "One thing is not finished" "and the screen claims nothing outstanding"
-  # (0.12.0) the folder is marked trusted in Claude's own state file, so the rules apply at once
+  # the wiki's folder is marked as the owner's own in Claude's state file, and
+  # (0.17.0) the installer says so plainly, with the button if Claude asks
   has   "$HOME_DIR/.claude.json" "hasTrustDialogAccepted" "the wiki's folder is marked trusted in Claude's state file"
-  has   "$HOME_DIR/.claude.json" "$(cd "$SBX" && pwd -P)" "under the wiki's own real path"
+  has   "$HOME_DIR/install-output.txt" "Moblee has told Claude that this wiki folder is your own" "and the owner is told so"
+  has   "$HOME_DIR/install-output.txt" "Yes, I trust this folder" "and which button to press if Claude asks"
+  # (0.17.0) sending asks, a named vault script does not, and no broad runtime is allowed
+  has   "$SBX/.claude/settings.local.json" '"Bash(curl:*)"' "sending asks"
+  has   "$SBX/.claude/settings.local.json" '"Bash(python3 scripts/log-append.py:*)"' "a named vault script runs without asking"
+  hasnt "$SBX/.claude/settings.local.json" '"Bash(python3:*)"' "the broad python3 rule is not written"
   hasnt "$SBX/.claude/settings.local.json" 'Write(' "no rule is written in the form Claude never reads"
+  # (0.17.0) a fresh install puts the code that runs on its own outside the wiki
+  outside_asserts "$SBX"
 }
 
 # --------------------------------------------------------------------------
@@ -269,24 +282,74 @@ app_engine_stub() {
 # commands the install path takes, and the folder they are taken against.
 mods_commands() {
   local calls="$1" vault="$2"
-  has "$calls" "plugin marketplace add $vault/scripts/claude-mods" \
-      "Claude was pointed at the wiki's own copy of the mods"
+  has "$calls" "plugin marketplace add $(runtime_of "$HOME_DIR")/claude-mods" \
+      "Claude was pointed at Moblee's own copy of the mods, outside the wiki"
+  hasnt "$calls" "$vault/scripts/claude-mods" "and never at a copy inside the wiki"
   has "$calls" "plugin install --scope user --yes cold-cache-warning@moblee-mods" \
       "and asked to install the band at user scope, without a prompt"
 }
 
-# The mods land in the wiki whatever Claude turns out to be, because the wiki is
-# where they live: an owner whose Claude catches up later needs them to be there.
+# runtime_of <home> — this version's runtime folder in that home (0.17.0).
+runtime_of() {
+  printf '%s' "$1/Library/Application Support/Moblee/runtime/$(cat "$PACKAGE_ROOT/VERSION")"
+}
+
+# (0.17.0) The mods are laid down whatever Claude turns out to be, in Moblee's
+# runtime folder outside the wiki, where Claude reads them and where they are
+# checked: an owner whose Claude catches up later needs them to be there.
 mods_in_wiki() {
-  local vault="$1"
-  isfile "$vault/scripts/claude-mods/.claude-plugin/marketplace.json" \
-         "the mods are in the wiki, as scripts/claude-mods/"
-  isfile "$vault/scripts/claude-mods/cold-cache-warning/.claude-plugin/plugin.json" \
+  local vault="$1" rt
+  rt="$(runtime_of "$HOME_DIR")"
+  isfile "$rt/claude-mods/.claude-plugin/marketplace.json" \
+         "the mods are in Moblee's own folder outside the wiki, as claude-mods/"
+  isfile "$rt/claude-mods/cold-cache-warning/.claude-plugin/plugin.json" \
          "with the band's own folder inside it"
-  ( cd "$vault" && HOME="$HOME_DIR" git ls-files -- scripts/claude-mods ) \
-    > "$HOME_DIR/mods-tracked.txt" 2>/dev/null
-  has "$HOME_DIR/mods-tracked.txt" "scripts/claude-mods/cold-cache-warning" \
-      "and they are in the wiki's history, not left untracked"
+  if [[ -e "$vault/scripts/claude-mods" ]]; then
+    bad "and no copy is laid into the wiki, where an edit made without asking would reach it"
+  else
+    ok "and no copy is laid into the wiki, where an edit made without asking would reach it"
+  fi
+}
+
+# (0.17.0) What runs on its own runs from outside the wiki: the hooks Claude
+# runs, and git's. The runtime folder matches its own list.
+outside_asserts() {
+  local vault="$1" rt settings="$HOME_DIR/.claude/settings.json"
+  local hooks_json="$HERE/../update-test/fixtures/read-hooks.py"
+  rt="$(runtime_of "$HOME_DIR")"
+  same "$(HOME="$HOME_DIR" git -C "$vault" config --path core.hooksPath)" "$rt/hooks" \
+       "git runs the commit gate from Moblee's own folder outside the wiki"
+  has  "$vault/.git/config" "~/Library/Application Support/Moblee/runtime/" \
+       "written from ~, so a second Mac with another account name finds its own copy"
+  if [[ -e "$vault/scripts/hooks" ]]; then bad "no git hooks are laid into the wiki"; else ok "no git hooks are laid into the wiki"; fi
+  if HOME="$HOME_DIR" python3 "$rt/moblee-run.py" --check >/dev/null 2>&1; then
+    ok "the runtime folder matches its own list"
+  else
+    bad "the runtime folder matches its own list"
+  fi
+  python3 "$hooks_json" "$settings" Stop > "$HOME_DIR/stop-hooks.txt" 2>/dev/null
+  has   "$HOME_DIR/stop-hooks.txt" "$rt/moblee-run.py" "Claude's end-of-reply save runs through the launcher outside the wiki"
+  has   "$HOME_DIR/stop-hooks.txt" "'$rt/moblee-run.py'" "with the launcher's path quoted, since Application Support holds a space"
+  has   "$HOME_DIR/stop-hooks.txt" "turn-end-commit.py" "naming the save by its script"
+  python3 "$hooks_json" "$settings" SessionStart > "$HOME_DIR/start-hooks.txt" 2>/dev/null
+  has   "$HOME_DIR/start-hooks.txt" "$rt/moblee-run.py" "and so does the first-week tour"
+  has   "$HOME_DIR/start-hooks.txt" "scripts/tutor.py" "and the tutor's weekly tip is entered beside it (0.17.0)"
+  isfile "$rt/tutor.py" "with Moblee's own copy of the tip in the runtime folder"
+  # The gate really runs from there: a page linking to a page that does not
+  # exist is refused (G6), and the same page without the link goes in.
+  printf '# A first page\n\nSee [[A page that is nowhere at all]].\n' > "$vault/wiki/A first page.md"
+  if ( cd "$vault" && HOME="$HOME_DIR" git add -A && HOME="$HOME_DIR" git commit -q -m "a first page" ) >/dev/null 2>"$HOME_DIR/first-commit.txt"; then
+    bad "the gate, run from outside the wiki, refuses a link to a page that does not exist"
+  else
+    has "$HOME_DIR/first-commit.txt" "G6" "the gate, run from outside the wiki, refuses a link to a page that does not exist"
+  fi
+  printf '# A first page\n\nWritten after the install.\n' > "$vault/wiki/A first page.md"
+  if ( cd "$vault" && HOME="$HOME_DIR" git add -A && HOME="$HOME_DIR" git commit -q -m "a first page" ) >/dev/null 2>"$HOME_DIR/first-commit.txt"; then
+    ok "and lets the owner's ordinary first commit through"
+  else
+    bad "and lets the owner's ordinary first commit through — $(head -3 "$HOME_DIR/first-commit.txt")"
+  fi
+  hasnt "$HOME_DIR/first-commit.txt" "check-up" "and the launcher found nothing changed"
 }
 
 # Branch one: a Claude new enough is on the owner's own PATH, which is the one

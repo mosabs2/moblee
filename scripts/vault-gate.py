@@ -3,15 +3,18 @@
 
 INSTALLATION
     This script runs as the git pre-commit hook of the vault's repository.
-    The tracked hook at scripts/hooks/pre-commit calls it; the Moblee
-    installer wires that folder in with
-
-        git config core.hooksPath scripts/hooks
-
-    To wire it by hand, run that command from the vault root (and make sure
-    scripts/hooks/pre-commit is executable). core.hooksPath is local git
-    configuration, so a vault synced to a second machine needs it set there
-    too. Do not also copy the gate into .git/hooks/, or it runs twice.
+    From 0.17.0 the hook lives in Moblee's own runtime folder outside the
+    wiki (~/Library/Application Support/Moblee/runtime/<version>/hooks/,
+    from scripts/runtime/hooks/ in the pack). It runs this script through
+    the launcher there, moblee-run.py, which checks Moblee's files before
+    anything runs. The Moblee installer and updater point git at that folder
+    (scripts/install-runtime.py sets core.hooksPath); there is no step to do
+    by hand, and the safety guard refuses setting core.hooksPath by a
+    command. A wiki whose git still runs the old copy in scripts/hooks/ has
+    not had the 0.17.0 update: the check-up says so, and the update puts it
+    right. core.hooksPath is local git configuration, so a vault synced to a
+    second machine needs the update run there too. Do not also copy the gate
+    into .git/hooks/, or it runs twice.
 
 WHAT IT DOES
     The periodic lint's detectors run days after an error lands; this gate

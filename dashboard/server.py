@@ -12,7 +12,9 @@ files work whichever assistant you use.
 
 Plain-files safe: reads the vault markdown in place. Anything Claude changes
 during an ask is recorded to outputs/dashboard-audit/ inside the vault, and
-git is the undo path.
+git is the undo path. (0.17.0) An ask may use only the tools named in
+run-settings.json beside this file; anything else is refused without asking,
+and every tool call is written to outputs/dashboard-runs.log in the vault.
 
 Binds to 127.0.0.1 only, and every request is checked for a loopback Host and
 a same-origin (or absent) Origin, plus an X-Requested-By header on
@@ -793,8 +795,9 @@ def audit_before():
     return _git("rev-parse", "HEAD")
 
 
-def audit_after(prompt, before_head, outcome):
-    """Append one entry recording what the run changed. Never raises."""
+def audit_after(prompt, before_head, outcome, tools=""):
+    """Append one entry recording what the run changed, and (0.17.0) the
+    short count of the tools it used. Never raises."""
     try:
         os.makedirs(AUDIT_DIR, exist_ok=True)
         after_head = _git("rev-parse", "HEAD")
@@ -833,6 +836,8 @@ def audit_after(prompt, before_head, outcome):
         body = [f"## {stamp} — \"{prompt[:200]}\"",
                 f"- Outcome: {outcome}",
                 f"- HEAD: {head_line}"]
+        if tools:
+            body.append(f"- Tools: {tools}")
         if deletions:
             body.append(f"- ⚠ {deletions} file(s) DELETED this run — review below")
         if rows:
@@ -852,6 +857,127 @@ def audit_after(prompt, before_head, outcome):
             f.write(header + "\n".join(body) + "\n")
     except Exception:
         pass
+
+
+# --- What a dashboard run may do, and the record of what it did (0.17.0) ----
+# A run used to inherit the wiki's whole allow list and showed nothing of the
+# tools it used. It now gets its own short list, run-settings.json beside this
+# file, and nothing else: the wiki's .claude/settings.local.json is left out
+# (Claude adds its allow list to any other rather than replacing it), the
+# owner's own settings stay (the delete guard is registered there), and the
+# wiki's CLAUDE.md still loads. dontAsk refuses anything the list does not
+# name, without asking. If the file is missing or damaged the run may only
+# read, never more.
+RUN_SETTINGS_FILE = os.path.join(HERE, "run-settings.json")
+RUN_SETTINGS_READ_ONLY = {"permissions": {"allow": ["Read(./**)"]}}
+RUN_SETTING_SOURCES = "user,project"
+RUN_PERMISSION_MODE = "dontAsk"
+RUN_LOG = os.path.join(VAULT, "outputs", "dashboard-runs.log")
+
+
+def run_settings_arg():
+    """The --settings value: the file's path when it reads as Claude settings
+    with a permissions block, else the read-only fallback as JSON text."""
+    try:
+        with open(RUN_SETTINGS_FILE, encoding="utf-8") as fh:
+            loaded = json.load(fh)
+        if isinstance(loaded, dict) and isinstance(loaded.get("permissions"), dict):
+            return RUN_SETTINGS_FILE
+    except (OSError, ValueError):
+        pass
+    return json.dumps(RUN_SETTINGS_READ_ONLY)
+
+
+def run_command(prompt, session_id=None):
+    """The claude command a dashboard run starts."""
+    cmd = ["claude", "-p", prompt, "--output-format", "stream-json", "--verbose",
+           "--setting-sources", RUN_SETTING_SOURCES,
+           "--settings", run_settings_arg(),
+           "--permission-mode", RUN_PERMISSION_MODE]
+    if session_id:
+        cmd += ["--resume", session_id]
+    return cmd
+
+
+def _first_line(value, limit=200):
+    s = "" if value is None else str(value)
+    s = s.strip().splitlines()[0] if s.strip() else ""
+    return s.replace("\t", " ")[:limit]
+
+
+def tool_input_line(name, inp):
+    """The first line of what a tool was asked to do: the command for Bash,
+    the file for the file tools, the pattern for a search."""
+    if not isinstance(inp, dict):
+        return _first_line(inp)
+    for key in ("command", "file_path", "notebook_path", "pattern", "skill", "url", "query", "path"):
+        if inp.get(key):
+            return _first_line(inp[key])
+    try:
+        return _first_line(json.dumps(inp, sort_keys=True))
+    except (TypeError, ValueError):
+        return ""
+
+
+def tool_calls(obj):
+    """[(tool, first line of input)] for every tool call in one stream-json
+    event, a helper's as well as the main conversation's."""
+    out = []
+    if not isinstance(obj, dict) or obj.get("type") != "assistant":
+        return out
+    msg = obj.get("message")
+    content = msg.get("content") if isinstance(msg, dict) else None
+    for blk in content if isinstance(content, list) else []:
+        if isinstance(blk, dict) and blk.get("type") == "tool_use":
+            name = str(blk.get("name") or "?")
+            out.append((name, tool_input_line(name, blk.get("input"))))
+    return out
+
+
+def refused_calls(obj):
+    """[(tool, first line of input)] for every call the run's final event
+    lists as refused."""
+    out = []
+    if not isinstance(obj, dict) or obj.get("type") != "result":
+        return out
+    for d in obj.get("permission_denials") or []:
+        if isinstance(d, dict):
+            name = str(d.get("tool_name") or "?")
+            out.append((name, tool_input_line(name, d.get("tool_input"))))
+    return out
+
+
+def log_tool_calls(rows, refused=False):
+    """Append one line per call to outputs/dashboard-runs.log in the wiki:
+    time, tool and the first line of its input, tab-separated. Never raises."""
+    if not rows:
+        return
+    try:
+        os.makedirs(os.path.dirname(RUN_LOG), exist_ok=True)
+        stamp = time.strftime("%Y-%m-%d %H:%M:%S")
+        with open(RUN_LOG, "a", encoding="utf-8") as fh:
+            for name, line in rows:
+                fh.write(f"{stamp}\t{'refused ' if refused else ''}{name}\t{line}\n")
+    except Exception:
+        pass
+
+
+def tools_summary(used, refused):
+    """The short line shown under a reply: how many tools ran, by name, and
+    how many were refused."""
+    if not used and not refused:
+        return "No tools used."
+    counts = Counter(name for name, _ in used)
+    parts = []
+    if used:
+        by_name = ", ".join(f"{n} {c}" for n, c in counts.most_common())
+        parts.append(f"{len(used)} tool{'s' if len(used) != 1 else ''} used ({by_name}).")
+    else:
+        parts.append("No tools used.")
+    if refused:
+        parts.append(f"{len(refused)} refused.")
+    parts.append("Each one is listed in outputs/dashboard-runs.log.")
+    return " ".join(parts)
 
 
 # --- HTTP --------------------------------------------------------------------
@@ -1101,16 +1227,16 @@ class Handler(BaseHTTPRequestHandler):
             self._send(400, {"error": "empty prompt"})
             return
 
-        cmd = ["claude", "-p", prompt, "--output-format", "stream-json", "--verbose"]
-        if session_id:
-            cmd += ["--resume", session_id]
+        cmd = run_command(prompt, session_id)
 
         proc, before_head, outcome = None, audit_before(), "ok"
         sid = session_id
         sent = False          # response headers sent yet?
+        used, refused = [], []   # (0.17.0) every tool call, and every refusal
 
         def parse(line):
-            """(session_id, text-to-emit) for one stream-json line."""
+            """(session_id, text-to-emit) for one stream-json line; tool calls
+            are logged as they arrive and counted for the line under the reply."""
             line = line.strip()
             if not line:
                 return None, ""
@@ -1118,13 +1244,22 @@ class Handler(BaseHTTPRequestHandler):
                 obj = json.loads(line)
             except Exception:
                 return None, ""
+            if not isinstance(obj, dict):
+                return None, ""
             text = ""
             if obj.get("type") == "assistant":
                 for blk in obj.get("message", {}).get("content", []):
                     if blk.get("type") == "text":
                         text += blk.get("text", "")
-                    # tool_use blocks are intentionally not surfaced in the
-                    # transcript — the spinner already signals activity.
+                    # tool_use blocks are not put into the reply itself; they
+                    # are logged here and counted under the reply at the end
+                calls = tool_calls(obj)
+                used.extend(calls)
+                log_tool_calls(calls)
+            elif obj.get("type") == "result":
+                denied = refused_calls(obj)
+                refused.extend(denied)
+                log_tool_calls(denied, refused=True)
             return obj.get("session_id"), text
 
         def start_headers():
@@ -1272,7 +1407,8 @@ class Handler(BaseHTTPRequestHandler):
                     while len(LASTRUN) > LASTRUN_MAX:
                         LASTRUN.pop(next(iter(LASTRUN)))
                 LASTRUN_GLOBAL["sid"], LASTRUN_GLOBAL["outcome"] = sid, outcome
-            audit_after(prompt, before_head, outcome)
+            summary = tools_summary(used, refused)
+            audit_after(prompt, before_head, outcome, summary)
             if proc:
                 with ACTIVE_LOCK:
                     ACTIVE.pop(proc, None)
@@ -1283,6 +1419,8 @@ class Handler(BaseHTTPRequestHandler):
                     chunk("_[no output]_")
                 except Exception:
                     pass
+            if sent:  # (0.17.0) the short count of tools under the reply
+                chunk(f"\n\n_[{summary}]_\n")
             try:
                 self.wfile.write(b"0\r\n\r\n")
                 self.wfile.flush()

@@ -83,6 +83,10 @@ def state_file() -> Path:
 
 
 def vault_path() -> Path:
+    # (0.17.0) The SessionStart hook runs the copy in Moblee's runtime folder
+    # outside the wiki, through its launcher, which sets MOBLEE_VAULT to the
+    # wiki the hook names; the folder above this one is the wiki only for the
+    # copy in the wiki, run by hand.
     env = os.environ.get("MOBLEE_VAULT", "").strip()
     if env:
         return Path(env).expanduser().resolve()

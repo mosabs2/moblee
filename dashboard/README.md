@@ -41,7 +41,10 @@ whichever assistant you use.
   vault and streams the reply, with optional read-aloud. Follow-up messages
   continue the same conversation. You can attach images by drag, paste, or
   the paper-clip button. Everything an ask changes on disk is recorded to
-  `outputs/dashboard-audit/` in the vault, and git is the undo path.
+  `outputs/dashboard-audit/` in the vault, and git is the undo path. From
+  0.17.0 an ask can use only the tools listed in `dashboard/run-settings.json`;
+  any other tool is refused without asking, and every tool call is written to
+  `outputs/dashboard-runs.log`, with the tools each answer used shown under it.
 - **Orient** — the vault's working state, read live from `wiki/_context.md`:
   active threads, open decisions, the watch list, and today's plan if you
   keep daily notes. Click any item for quick actions (summarise, trace, ask).

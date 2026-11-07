@@ -355,8 +355,24 @@ def registration():
         sys.argv = old
     data = json.loads(settings.read_text())
     cmds = [h.get("command", "") for g in data["hooks"]["SessionStart"] for h in g.get("hooks", [])]
-    check("register", "a wiki without the script gets no hook that would fail",
-          not any(str(bare) in c for c in cmds) and "not in the wiki yet" in out.getvalue())
+    # (0.17.0) What the hook runs is the copy in Moblee's runtime folder outside
+    # the wiki, so a wiki without its own copy still gets a hook that works.
+    runtime = HOME / "Library" / "Application Support" / "Moblee" / "runtime"
+    # (0.17.0) the tutor's weekly tip is a second SessionStart hook; this is the tour's
+    bare_cmds = [c for c in cmds if str(bare) in c and "first-days.py" in c]
+    check("register", "a wiki without its own copy gets a hook that runs Moblee's copy outside the wiki",
+          len(bare_cmds) == 1 and str(runtime) in bare_cmds[0] and "moblee-run.py" in bare_cmds[0]
+          and any((d / "first-days.py").is_file() for d in runtime.glob("*")), bare_cmds)
+    check("register", "and no hook runs a wiki's own copy of the tour",
+          all("moblee-run.py" in c for c in cmds if "first-days.py" in c), json.dumps(cmds)[:120])
+    # The tour, started through that hook as Claude starts it, runs Moblee's copy.
+    hook = bare_cmds[0] if bare_cmds else "false"
+    p = subprocess.run(hook, shell=True, cwd=str(bare), capture_output=True, text=True, timeout=60,
+                       input=json.dumps({"hook_event_name": "SessionStart", "source": "startup",
+                                         "cwd": str(bare)}),
+                       env=dict(os.environ, HOME=str(HOME)))
+    check("register", "and that hook, run as Claude runs it, starts the tour and exits 0",
+          p.returncode == 0 and "check-up" not in p.stderr, (p.stdout + p.stderr)[:120])
 
 
 def rules_file():

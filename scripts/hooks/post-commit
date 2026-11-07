@@ -1,9 +1,11 @@
 #!/bin/sh
 # Vault post-commit hook for a Moblee wiki vault.
 #
-# Live via the same wiring as the pre-commit gate (`git config core.hooksPath
-# scripts/hooks`). It runs after every successful commit and must never make
-# a commit fail, so it always exits 0.
+# As it ran until 0.16.1. From 0.17.0 the live copy is in Moblee's own runtime
+# folder outside the wiki (source: scripts/runtime/hooks/ in the pack), and git
+# is pointed there by the installer and the updater; this copy is left in the
+# wiki, unused. It ran after every successful commit and must never make a
+# commit fail, so it always exits 0.
 #
 # (0.12.0) When the owner has chosen memory search, the index is rebuilt in
 # the background after a commit that touched wiki/ or memory/, detached, so

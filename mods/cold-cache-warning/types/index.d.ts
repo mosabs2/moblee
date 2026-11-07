@@ -13,6 +13,12 @@ export type CommitNote = {
 /** The conversation as it stands once the cache has lapsed: how long since the last reply, its size, and its commit. */
 export type Cold = { idleMinutes: number; tokens: number; commit: CommitNote | null }
 
+/**
+ * The Front Desk's band (1.1.0): its own history in tokens, and whether the chat has just been
+ * cleared, so the band gives the owner the one line that brings its brief back.
+ */
+export type Desk = { history: number; cleared: boolean }
+
 declare module 'claude-code' {
   interface PluginState {
     'cold-cache-warning': {
@@ -27,6 +33,10 @@ declare module 'claude-code' {
        * minutes was found in ~/.config/moblee/cache-minutes when the session started.
        */
       cacheMinutes: number
+      /** The Front Desk's band, from about 30,000 tokens of its history or just after a clear; null otherwise. */
+      desk: Desk | null
+      /** The Front Desk's band was dismissed; cleared by the next reply. */
+      isDeskHidden: boolean
     }
   }
 }
