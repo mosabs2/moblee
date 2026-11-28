@@ -24,7 +24,7 @@ It also does the one tidying move that needs no judgement: the working-state fil
 
 ## The morning page
 
-The "Your morning page" item writes you a page each morning, at half past six or at the first wake after it (ask your assistant to move the hour): what is on today, in your own terms; what moved in the last week on what you follow; what is waiting (the inbox, a job that failed); and one thing worth doing today, with its reason, if the record suggests one. It reads your daily notes, the working-state file, the last week of the log, the inbox and your jobs' own records, and nothing else. If you have the Mac apps item and a mailbox named "Wiki", anything you have sent there from your phone is saved into the wiki first. With the Alerts item, your phone is told when the page is ready, with its path. Say "morning" to hear it.
+The "Your morning page" item writes you a page each morning, at half past six or at the first wake after it (ask your assistant to move the hour): what is on today, in your own terms; what moved in the last week on what you follow; what is waiting (the inbox, a job that failed); and one thing worth doing today, with its reason, if the record suggests one. It reads your daily notes, the working-state file, the last week of the log, the inbox and your jobs' own records, and nothing else. With the Alerts item, your phone is told when the job has finished, with the path of the job's answer file. Say "morning" to hear it.
 
 ## Alerts
 
@@ -40,4 +40,4 @@ The Saturday check, the copy and the index refresh cost nothing. The tidy and th
 
 ## What they never do
 
-Delete, move anything out of the wiki, rewrite history, or send anything but one line to your own phone. The tidy and the morning page wait when your laptop is on battery and low, and a failed run of either is recorded and alerted, never retried on its own. The Saturday check and the index refresh simply run again at their next time.
+Delete, move anything out of the wiki, rewrite history, or send anything but one line to your own phone. That line says the job finished or did not and names the file to read; it never carries anything Claude wrote. The tidy and the morning page read and write only inside your wiki, never change anything in the wiki's `hub/` folder, Moblee's scripts or a hidden folder, and run one plain command at a time from the wiki's folder: every step Claude takes in them is checked against that before it happens, whatever the job's own limits say. Jobs you switched on before version 0.17.1 are held to it as they are, with nothing to switch on again. Both wait when your laptop is on battery and low, and a failed run of either is recorded and alerted, never retried on its own. The Saturday check and the index refresh simply run again at their next time.

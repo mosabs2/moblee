@@ -32,14 +32,35 @@ no way to ask anybody anything, and stops it at the time limit. The wiki's own
 .claude/settings.local.json is left out of the run, because Claude adds its
 allow list to the fence rather than replacing it. It records the run as every
 job does, keeps the answer, and sends one line to the phone if the fence says
-so: the path of what was written, never its contents.
+so: that the job finished or did not, and the path of the file to read, never
+anything Claude wrote.
 
 Rules it keeps. It never deletes. The delete guard is registered in the
 owner's own Claude settings, which the run keeps, so it still checks every
 command when nobody is watching (tested with Claude Code 2.1). The fence does
-not lean on it: the fence is a list of what is allowed (the five file tools
-and a few plain commands), never a list of what is not, and anything else
-written into fence.json is dropped and named; the prompt is told the same.
+not lean on it: the fence is a list of what is allowed (reading and writing in
+the wiki, and a few plain commands), never a list of what is not, and anything
+else written into fence.json is dropped and named; the prompt is told the same.
+
+(After 0.17.0) The wiki's walls. A run reads, writes and runs commands only
+inside the wiki. A fence written before this (the bare Read, Grep, Glob, Edit
+and Write, which let a run read and write anywhere on the Mac) is read the new
+way at every run, so a job switched on before needs no change and keeps its
+pin: Read, Edit and Write become Read(./**) and Edit(./**), the wiki's own
+folder; cat, head, tail, wc and grep are dropped, since the file tools read
+the wiki and those commands could read any file; and nothing may be written
+into hub/, which the owner's next Hub send would carry. Rules alone cannot say
+"git commit, but not -F <a file anywhere>", nor tell the wiki's scripts/ from
+a scripts/ folder somewhere else, nor hold Grep and Glob to a folder, so
+every step also goes through fence-guard.py beside this file, a hook that
+refuses anything that leaves the wiki (see that file). Without the guard the
+run has no shell and no search. The run is told which wiki it is in
+(MOBLEE_FENCE_VAULT, which log-append.py also reads), its shell is kept in
+the wiki's folder between commands, it has no web tools and none of the
+owner's connections to other apps (--strict-mcp-config), and the first-week tour and the tutor's
+tip stay quiet (MOBLEE_NO_TOUR), since nobody is there and a job's run is not
+a day of the owner's use.
+
 It never retries a failed run on its own: a failed run is recorded and
 alerted, and the owner or the assistant looks. It runs once per start,
 however many scheduled hours were missed while the laptop slept.
@@ -52,6 +73,7 @@ import glob
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -60,9 +82,9 @@ from pathlib import Path
 HOME = Path(os.path.expanduser("~"))
 TOKEN_FILE = HOME / ".config" / "moblee" / "claude-token"
 DEFAULT_FENCE = {
-    "allowed_tools": ["Read", "Grep", "Glob", "Edit", "Write",
+    "allowed_tools": ["Read(./**)", "Grep", "Glob", "Edit(./**)",
                       "Bash(git add:*)", "Bash(git commit:*)", "Bash(git status:*)", "Bash(git log:*)",
-                      "Bash(ls:*)", "Bash(cat:*)", "Bash(date:*)", "Bash(python3 scripts/log-append.py:*)"],
+                      "Bash(ls:*)", "Bash(date:*)", "Bash(python3 scripts/log-append.py:*)"],
     "minutes": 20,
     "battery_floor": 30,
     "alert": True,
@@ -146,22 +168,33 @@ def read_fence(app: Path) -> dict:
     if not isinstance(tools, list) or not all(isinstance(t, str) for t in tools):
         tools = list(DEFAULT_FENCE["allowed_tools"])
     # The fence is a list of what is allowed, never a list of what is not: a
-    # tool is kept only if it is one of the five file tools, or a command rule
-    # of the exact form Bash(<prefix>:*) whose prefix is one this job may run.
+    # tool is kept only if it is one of the file tools, or a command rule of
+    # the exact form Bash(<prefix>:*) whose prefix is one this job may run.
     # Anything else written into the file, however spelt, is dropped and named.
-    kept, dropped = [], []
+    # (After 0.17.0) A file tool is kept as the rule for the wiki's own folder,
+    # whichever way the fence spells it, so a fence written before, with the
+    # bare names that reached the whole Mac, is read the new way at every run.
+    kept, dropped, retired = [], [], []
     for t in tools:
         t = t.strip()
         if t in PLAIN_TOOLS:
-            kept.append(t)
+            rule = PLAIN_TOOLS[t]
+            if rule not in kept:
+                kept.append(rule)
             continue
         m = re.fullmatch(r"Bash\(([^()*:]+):\*\)", t)
         if m and " ".join(m.group(1).split()) in BASH_PREFIXES:
-            kept.append("Bash(" + " ".join(m.group(1).split()) + ":*)")
+            rule = "Bash(" + " ".join(m.group(1).split()) + ":*)"
+            if rule not in kept:
+                kept.append(rule)
+            continue
+        if m and " ".join(m.group(1).split()) in RETIRED_PREFIXES:
+            retired.append(t)
             continue
         dropped.append(t)
     fence["allowed_tools"] = kept
     fence["dropped"] = dropped
+    fence["retired"] = retired
     try:
         fence["minutes"] = max(1, min(int(fence["minutes"]), 120))
     except (TypeError, ValueError):
@@ -179,7 +212,15 @@ def read_fence(app: Path) -> dict:
     return fence
 
 
-PLAIN_TOOLS = {"Read", "Grep", "Glob", "Edit", "Write"}
+# (After 0.17.0) Each file tool, and the rule it becomes. Read and Edit become
+# the rules for the wiki's own folder, the run's working folder (a bare name
+# let a run read or write any file on the Mac; Edit rules cover Write). Grep
+# and Glob are kept by name, since Claude offers no search tool the fence does
+# not name, and the guard holds every search to the wiki; with no guard they
+# are dropped with the shell.
+PLAIN_TOOLS = {"Read": "Read(./**)", "Read(./**)": "Read(./**)", "Grep": "Grep", "Glob": "Glob",
+               "Edit": "Edit(./**)", "Write": "Edit(./**)", "Edit(./**)": "Edit(./**)"}
+NEEDS_GUARD = ("Bash(", "Grep", "Glob")
 # (0.17.0) The settings Claude reads for a job: the owner's own and the
 # wiki's shared ones, never the wiki's local file, whose allow list would
 # otherwise be added to the fence.
@@ -188,11 +229,28 @@ NEVER_TOOLS = ["Edit(scripts/**)", "Write(scripts/**)", "Edit(apps/**/fence.json
                "Edit(apps/**/prompt.md)", "Write(apps/**/prompt.md)", "Edit(.claude/**)", "Write(.claude/**)",
                "Edit(.git/**)", "Write(.git/**)", "Edit(.gitignore)", "Write(.gitignore)",
                "Edit(**/*.py)", "Write(**/*.py)", "Edit(**/*.sh)", "Write(**/*.sh)",
-               "Bash(git commit --amend:*)", "Bash(git commit -a:*)"]
+               # (after 0.17.0) the Hub copy: the owner's next Hub send commits
+               # everything in it and pushes it to the group
+               "Edit(hub/**)", "Write(hub/**)",
+               "Bash(git commit --amend:*)", "Bash(git commit -a:*)",
+               # (after 0.17.0) and nothing fetched from or sent to the web,
+               # whatever the owner's own settings allow elsewhere
+               "WebFetch", "WebSearch"]
 BASH_PREFIXES = {"git add", "git commit", "git status", "git log", "git diff", "git show",
-                 "ls", "cat", "head", "tail", "wc", "grep", "date", "pwd",
-                 "python3 scripts/log-append.py", "python3 scripts/moblee-doctor.py", "python3 scripts/lint-v2.py",
+                 "ls", "date", "pwd",
+                 "python3 scripts/log-append.py", "python3 scripts/lint-v2.py",
                  "python3 scripts/compact-rotate.py", "python3 scripts/weekly-card.py"}
+# (After 0.17.0) Commands a fence written before may still name, dropped
+# quietly: each could read any file on the Mac, and the file tools read the wiki.
+# (After 0.17.1) The check-up too: its --card-file overwrites a file and its
+# --prove-saving starts a Claude run of its own, and no job Moblee ships uses it.
+RETIRED_PREFIXES = {"cat", "head", "tail", "wc", "grep", "python3 scripts/moblee-doctor.py"}
+# The hook every step of the run goes through (see fence-guard.py), and the
+# variables that tell it, and log-append.py, which wiki the run is in.
+GUARD = Path(os.path.realpath(__file__)).parent / "fence-guard.py"
+# Desktop-app markers a run started from the Claude app would otherwise pass
+# on to the job's own Claude, as the dashboard already strips them.
+STRIP_ENV = ("CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "__CFBundleIdentifier")
 
 
 def vault_of(app: Path) -> Path | None:
@@ -205,6 +263,18 @@ def vault_of(app: Path) -> Path | None:
     if (p / "wiki").is_dir() and any((p / f).is_file() for f in ("CLAUDE.md", "AGENTS.md")):
         return p
     return None
+
+
+def guard_settings() -> dict:
+    """The --settings that put fence-guard.py before every step of the run.
+    (After 0.17.1) Claude lets a step through when a hook ends any way but
+    exit 2, so the command turns every failure (a damaged guard, no Python
+    there after a macOS upgrade) into exit 2, as fence-guard.py's own
+    hook_command() does."""
+    command = shlex.quote("/usr/bin/python3") + " " + shlex.quote(str(GUARD)) + " || exit 2"
+    matcher = "Bash|Read|Grep|Glob|Edit|Write|MultiEdit|NotebookEdit"
+    return {"hooks": {"PreToolUse": [
+        {"matcher": matcher, "hooks": [{"type": "command", "command": command, "timeout": 20}]}]}}
 
 
 def notify(app: Path, title: str, line: str) -> None:
@@ -248,6 +318,14 @@ def main() -> int:
     fence = read_fence(app)
     for t in fence.get("dropped", []):
         print(f"not allowed by this job, and dropped from the fence: {t}")
+    if not GUARD.is_file():
+        # no guard, no shell and no search: the rules alone cannot keep a
+        # command or a search in the wiki
+        shell = [t for t in fence["allowed_tools"] if t.startswith(NEEDS_GUARD)]
+        fence["allowed_tools"] = [t for t in fence["allowed_tools"] if not t.startswith(NEEDS_GUARD)]
+        if shell:
+            print("Moblee's fence-guard.py is not beside think-job.py, so this run has no shell and no "
+                  f"search: {', '.join(shell)}")
     held, why = on_battery_below(fence["battery_floor"])
     if held:
         record(state, started, True, f"not run: {why}")
@@ -262,9 +340,10 @@ def main() -> int:
     prompt = (prompt.replace("__VAULT__", str(vault))
               .replace("__TODAY__", started.strftime("%-d %B %Y")))
     prompt = (prompt.rstrip() + "\n\nYou are running on a schedule with nobody watching. Never delete, move "
-              "out of the wiki or rewrite history; append or write new dated files. If something cannot be "
-              "done, say so in one line and stop.\n")
-    allowed = fence["allowed_tools"] or ["Read"]
+              "out of the wiki or rewrite history; append or write new dated files. Read and write only "
+              "inside the wiki, with the file tools; the shell runs one plain command at a time from the "
+              "wiki's folder. If something cannot be done, say so in one line and stop.\n")
+    allowed = fence["allowed_tools"] or ["Read(./**)"]
     # (0.17.0) The fence is the whole allow list. Claude adds the wiki's own
     # .claude/settings.local.json allow list to --allowedTools rather than
     # replacing it (tested with Claude Code 2.1), so the wiki's local settings
@@ -278,11 +357,26 @@ def main() -> int:
            # own scripts and hooks (a script written and then run is unbounded),
            # its own prompt and fence, Claude's settings, git's own folder, and
            # a commit that rewrites history
-           "--disallowedTools", ",".join(NEVER_TOOLS)]
+           "--disallowedTools", ",".join(NEVER_TOOLS),
+           # (after 0.17.0) no connections to other apps or services: the
+           # owner's own MCP servers are left out of a run nobody watches
+           "--strict-mcp-config"]
+    if GUARD.is_file():
+        # (after 0.17.0) every step checked against the wiki's walls first
+        cmd += ["--settings", json.dumps(guard_settings())]
     if fence["model"]:
         cmd += ["--model", fence["model"]]
     env = dict(os.environ)
-    env.pop("CLAUDECODE", None)
+    for k in STRIP_ENV:
+        env.pop(k, None)
+    # (after 0.17.0) which wiki the run is in, for the guard and log-append.py,
+    # and the shell kept in the wiki's folder between one command and the next
+    env.update(MOBLEE_FENCE_VAULT=str(vault), MOBLEE_VAULT=str(vault),
+               CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR="1",
+               # nobody is there to be shown the first-week tour or the tutor's
+               # tip, and a job's run is not a day of the owner's use
+               MOBLEE_NO_TOUR="1")
+    env.pop("MOBLEE_FENCE_READ", None)
     try:
         token = TOKEN_FILE.read_text(encoding="utf-8").strip()
         if token:
@@ -295,6 +389,7 @@ def main() -> int:
         print(" ", " ".join(shown))
         print("  time limit", fence["minutes"], "minutes; battery floor", fence["battery_floor"], "%; alert", fence["alert"])
         print("  sign-in:", "the long-lived token" if "CLAUDE_CODE_OAUTH_TOKEN" in env else "the Mac's own")
+        print("  every step checked by", GUARD if GUARD.is_file() else "nothing: fence-guard.py is missing, so no shell")
         return 0
     try:
         r = subprocess.run(cmd, cwd=str(vault), capture_output=True, text=True,
@@ -321,7 +416,8 @@ def main() -> int:
     first = (r.stdout.strip().splitlines() or ["finished"])[0][:160]
     record(state, started, True, first)
     if fence["alert"]:
-        notify(app, title, f"finished: {first} (answer at {state / 'last-answer.md'})")
+        # (after 0.17.0) the path only: what Claude wrote stays on the Mac
+        notify(app, title, f"finished; the answer is at {state / 'last-answer.md'}")
     print(first)
     return 0
 

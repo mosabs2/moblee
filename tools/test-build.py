@@ -665,8 +665,8 @@ def test_think_job(root: Path, vault: Path) -> None:
     r = subprocess.run(job, env=env_probe, capture_output=True, text=True, timeout=120)
     args = (root / "probe-args.txt").read_text().splitlines() if (root / "probe-args.txt").exists() else []
     tools_arg = args[args.index("--allowedTools") + 1] if "--allowedTools" in args else ""
-    check(r.returncode == 0 and tools_arg == "Read,Edit,Bash(git add:*),Bash(git commit:*)",
-          f"only the allowed tools reach the engine, in a tidy form ({tools_arg})")
+    check(r.returncode == 0 and tools_arg == "Read(./**),Edit(./**),Bash(git add:*),Bash(git commit:*)",
+          f"only the allowed tools reach the engine, in a tidy form, the file tools held to the wiki ({tools_arg})")
     check("--model" not in args, "a model name that is really a flag never reaches the engine")
     # (0.17.0) Claude adds the wiki's local allow list to --allowedTools rather
     # than replacing it, so the job leaves the local settings out, and refuses
@@ -683,7 +683,8 @@ def test_think_job(root: Path, vault: Path) -> None:
     r_empty = subprocess.run(job, env=env_probe, capture_output=True, text=True, timeout=120)
     check(r_empty.returncode == 0, "a fence with nothing allowed still runs")
     args2 = (root / "probe-args.txt").read_text().splitlines()
-    check(args2[args2.index("--allowedTools") + 1] == "Read", "a fence with nothing allowed in it leaves the job able only to read")
+    check(args2[args2.index("--allowedTools") + 1] == "Read(./**)",
+          "a fence with nothing allowed in it leaves the job able only to read the wiki")
     (app / "fence.json").write_text(json.dumps(fence3))
     check("dropped from the fence: Bash(*)" in r.stdout and "dropped from the fence: Bash(sh:*)" in r.stdout,
           "what was dropped is named")

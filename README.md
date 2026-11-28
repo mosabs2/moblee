@@ -12,6 +12,8 @@ The Karpathy pattern rests on four files, each with one job. `CLAUDE.md` is the 
 
 The templates come with opinionated defaults (British English, paragraph-first prose, no em dashes, dated absolute references, structured ingest workflows), and you can keep, change or strip any of them. `CLAUDE.md` is the source of truth for your conventions; once it is installed in your vault, you own it.
 
+**New in v0.17.1.** **A safety fix.** A job that asks Claude while you are away, and the dashboard's Ask box, now stay inside your wiki, and a job's phone alert only says where to look. There is nothing to switch on again; if the dashboard was open during the update, close it and open it again. Details in `CHANGELOG.md`.
+
 **New in v0.17.0.** **Safer, and a tutor.** Claude now asks before the usual ways of sending anything off your Mac, before installing software and before reading a saved password; Moblee's own background code lives outside your wiki and is checked before it runs; and the Hub changes only when you say yes. Say "show me what it can do" or "I've got an idea" and your assistant builds it with you, one explained step at a time. Also new in Add more: dictation with Handy, and a sidebar that sorts itself. Details in `CHANGELOG.md`.
 
 **New in v0.16.1.** Your dashboard shows every thread, open decision and watch-list item, however your wiki writes them, and the app no longer carries leftover folder names from the computer it was built on (nothing of yours). Details in `CHANGELOG.md`.

@@ -23,6 +23,13 @@ Vault detection, in order of precedence:
      vault path — the Moblee installer writes this);
   3. walking up from the current working directory looking for a
      directory that contains wiki/Index.md.
+
+A run with nobody watching (a scheduled job, the dashboard's Ask box) sets
+MOBLEE_FENCE_VAULT to its wiki. In such a run --body-file must name a file
+inside that wiki, after following links, and in no hidden folder, and the
+entry goes to that wiki's log, so the option cannot carry a file from
+elsewhere on the Mac into the log, the reply or a commit. In a conversation,
+with the variable unset, nothing changes.
 """
 from __future__ import annotations
 
@@ -86,6 +93,27 @@ def find_vault_root() -> Path:
     sys.exit(1)
 
 
+def fence_refusal(fenced: str, body_file: str | None) -> str | None:
+    """Why a run with nobody watching may not append this, or None. The run's
+    wiki must be the one this appends to, and a body file must be a plain
+    file inside it, in no hidden folder."""
+    wiki = os.path.realpath(fenced)
+    found = os.environ.get("MOBLEE_VAULT", "")
+    if not found or os.path.realpath(found) != wiki:
+        return "a run with nobody watching appends only to its own wiki's log (MOBLEE_VAULT is not that wiki)"
+    if not body_file:
+        return None
+    p = os.path.realpath(os.path.join(os.getcwd(), body_file))
+    if not p.startswith(wiki.rstrip(os.sep) + os.sep):
+        return "in a run with nobody watching, --body-file must be a file inside the wiki"
+    rel = os.path.relpath(p, wiki).split(os.sep)
+    if any(part.startswith(".") for part in rel):
+        return "in a run with nobody watching, --body-file cannot be a hidden file or in a hidden folder"
+    if not os.path.isfile(p):
+        return "in a run with nobody watching, --body-file must be a plain file"
+    return None
+
+
 def header_now(entry_type: str, title: str) -> str:
     now = datetime.datetime.now().astimezone()
     # The house form is the short one the vault's rules show: +0100 -> +01.
@@ -121,6 +149,12 @@ def main() -> int:
             return 1
         print(f"warning: {msg} — proceeding", file=sys.stderr)
 
+    fenced = os.environ.get("MOBLEE_FENCE_VAULT", "").strip()
+    if fenced:
+        why = fence_refusal(fenced, args.body_file)
+        if why:
+            print(f"error: {why}", file=sys.stderr)
+            return 1
     if args.body_file:
         try:
             body = Path(args.body_file).read_text(encoding="utf-8")

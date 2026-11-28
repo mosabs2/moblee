@@ -136,8 +136,51 @@ check("run", "a run leaves the wiki's local settings out",
       cmd[cmd.index("--setting-sources") + 1] == "user,project", repr(cmd))
 check("run", "a run refuses what its list does not name, without asking",
       cmd[cmd.index("--permission-mode") + 1] == "dontAsk", repr(cmd))
-check("run", "a run is given the dashboard's own settings file",
-      cmd[cmd.index("--settings") + 1] == str(SERVER.parent / "run-settings.json"), repr(cmd))
+# (after 0.17.0) the settings are given as text: the list in run-settings.json
+# and the hook that checks every step against the wiki's walls
+given = json.loads(cmd[cmd.index("--settings") + 1])
+check("run", "a run is given the dashboard's own list of tools",
+      given["permissions"] == json.loads((SERVER.parent / "run-settings.json").read_text())["permissions"],
+      repr(given)[:300])
+hook = given.get("hooks", {}).get("PreToolUse", [{}])[0]
+check("run", "and every step goes through the fence's guard beside the server first",
+      "Bash" in hook.get("matcher", "") and "Read" in hook.get("matcher", "") and "Write" in hook.get("matcher", "")
+      and str(SERVER.parent / "fence-guard.py") in hook["hooks"][0]["command"], repr(hook))
+check("run", "(after 0.17.1) an ask has none of the owner's own connections to other apps",
+      "--strict-mcp-config" in cmd and "--strict-mcp-config" in dash.run_command("hi"), repr(cmd))
+# (after 0.17.1) a hook that ends any way but exit 2 lets the step through:
+# the command, run exactly as written through a shell, must refuse when the
+# guard is damaged or the Python it names is missing
+import shutil
+import subprocess
+hook_dir = ROOT / "hook check"
+hook_dir.mkdir()
+(ROOT / ".git").mkdir(exist_ok=True)
+damaged = hook_dir / "fence-guard.py"
+damaged.write_text("this is not Python (\n", encoding="utf-8")
+kept_guard_path = dash.RUN_GUARD
+step = json.dumps({"tool_name": "Bash", "tool_input": {"command": "pwd"}, "cwd": str(ROOT)})
+
+
+def hook_exit(command):
+    env = dict(os.environ, MOBLEE_FENCE_VAULT=str(ROOT))
+    return subprocess.run(["/bin/sh", "-c", command], input=step, capture_output=True, text=True,
+                          env=env, cwd=str(ROOT), timeout=30).returncode
+
+
+def hook_line():
+    return json.loads(dash.run_settings_arg())["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
+
+
+healthy = hook_line()
+dash.RUN_GUARD = str(damaged)
+broken_line = hook_line()
+dash.RUN_GUARD = kept_guard_path
+check("run", "(after 0.17.1) the hook command lets an ordinary step through", hook_exit(healthy) == 0, healthy)
+check("run", "(after 0.17.1) and refuses every step when the guard is damaged", hook_exit(broken_line) == 2,
+      broken_line)
+check("run", "(after 0.17.1) and when its Python is missing",
+      hook_exit(healthy.replace("/usr/bin/python3", str(ROOT / "no-python" / "python3"), 1)) == 2, healthy)
 check("run", "a follow-up resumes its conversation",
       cmd[cmd.index("--resume") + 1] == "abc-123" and "--resume" not in dash.run_command("hi"))
 
@@ -165,7 +208,24 @@ dash.RUN_SETTINGS_FILE = str(broken)
 fallback2 = dash.run_settings_arg()
 dash.RUN_SETTINGS_FILE = kept_file
 check("run settings", "a missing or damaged list leaves a run able only to read",
-      json.loads(fallback) == {"permissions": {"allow": ["Read(./**)"]}} and fallback2 == fallback, fallback)
+      json.loads(fallback)["permissions"] == {"allow": ["Read(./**)"]} and fallback2 == fallback, fallback)
+kept_guard = dash.RUN_GUARD
+dash.RUN_GUARD = str(ROOT / "no-such-guard.py")
+no_guard = dash.run_settings_arg()
+dash.RUN_GUARD = kept_guard
+check("run settings", "(after 0.17.0) with no guard beside the server, a run may only read",
+      json.loads(no_guard) == {"permissions": {"allow": ["Read(./**)"]}}, no_guard)
+env = dash.run_env({"PATH": "/usr/bin", "TERM": "xterm", "CLAUDE_CODE_ENTRYPOINT": "claude-desktop",
+                    "__CFBundleIdentifier": "com.anthropic.claudefordesktop", "CLAUDECODE": "1"})
+check("run env", "(after 0.17.0) the child is told which wiki it is in and keeps its shell there",
+      env.get("MOBLEE_FENCE_VAULT") == dash.VAULT and env.get("MOBLEE_VAULT") == dash.VAULT
+      and env.get("CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR") == "1"
+      and env.get("MOBLEE_FENCE_READ", "").endswith("/.claude/skills"), repr(env))
+check("run env", "and gets none of the desktop app's markers or the terminal",
+      not any(k in env for k in ("TERM", "CLAUDE_CODE_ENTRYPOINT", "__CFBundleIdentifier", "CLAUDECODE")), repr(env))
+check("run settings", "(after 0.17.0) the guard beside the server is the build skill's own, word for word",
+      (SERVER.parent / "fence-guard.py").read_bytes()
+      == (PACK / "skills" / "build" / "parts" / "fence-guard.py").read_bytes())
 
 event = {"type": "assistant", "message": {"content": [
     {"type": "text", "text": "Looking."},

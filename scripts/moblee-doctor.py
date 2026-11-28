@@ -1837,6 +1837,11 @@ def run_quiet(cmd: list, timeout: int, cwd: Path | None = None,
     writes its record there, and never near the owner's own."""
     env = dict(os.environ)
     env["NUDGE_SILENT"] = "1"
+    # (after 0.17.0) a check-up started from the Claude app would otherwise
+    # hand the app's own markers to the agent it starts, as the dashboard and
+    # the scheduled jobs no longer do
+    for k in ("CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "__CFBundleIdentifier"):
+        env.pop(k, None)
     if env_extra:
         env.update({k: str(v) for k, v in env_extra.items()})
     # A session of its own, so that a run that overstays is ended together with

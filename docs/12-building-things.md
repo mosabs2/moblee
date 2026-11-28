@@ -47,7 +47,7 @@ Four things a build can do beyond this Mac, each your choice, from 0.12.0.
 
 **A job switched on from the app.** When a thing runs on a schedule, your assistant never switches it on. It asks Moblee to show you a tile, "Switch on <Title>", and you press it; the app does the rest. If your laptop was asleep at the job's hour, the job runs once at the next wake, however many days were missed. With the Alerts item (the free ntfy app on your phone, one code to type), a line reaches your phone when a job finishes or fails, naming the file to look at and never sending it.
 
-**A job that asks Claude.** Some jobs need Claude to think: a morning page written from your notes, a weekly tidy. These need the item "Jobs that ask Claude while you are away", which keeps a long-lived sign-in Claude makes for you once. Each run uses a little of your Claude allowance, and the thing's page says so. Such a job stays within a fence your assistant writes down with you (what it may read and write, a time limit) and waits when your laptop is on battery and low.
+**A job that asks Claude.** Some jobs need Claude to think: a morning page written from your notes, a weekly tidy. These need the item "Jobs that ask Claude while you are away", which keeps a long-lived sign-in Claude makes for you once. Each run uses a little of your Claude allowance, and the thing's page says so. Such a job stays within a fence your assistant writes down with you (what it may do, a time limit), never reads or writes outside your wiki whatever the fence says, and waits when your laptop is on battery and low.
 
 ## Sharing what you built
 

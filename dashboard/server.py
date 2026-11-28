@@ -37,6 +37,7 @@ import csv
 import json
 import os
 import re
+import shlex
 import signal
 import subprocess
 import sys
@@ -868,24 +869,55 @@ def audit_after(prompt, before_head, outcome, tools=""):
 # wiki's CLAUDE.md still loads. dontAsk refuses anything the list does not
 # name, without asking. If the file is missing or damaged the run may only
 # read, never more.
+# (After 0.17.0) A rule names a command by how it starts, so the list alone let
+# an ask read or write outside the wiki (git diff --no-index, git show
+# --output, mv raw/<file> to anywhere, a script reached by cd). Every step of a
+# run now goes through fence-guard.py beside this file, the same check a
+# scheduled job's steps go through, which keeps reads, writes and commands in
+# the wiki (and lets the installed skills be read). Without it the run may only
+# read.
 RUN_SETTINGS_FILE = os.path.join(HERE, "run-settings.json")
 RUN_SETTINGS_READ_ONLY = {"permissions": {"allow": ["Read(./**)"]}}
 RUN_SETTING_SOURCES = "user,project"
 RUN_PERMISSION_MODE = "dontAsk"
 RUN_LOG = os.path.join(VAULT, "outputs", "dashboard-runs.log")
+RUN_GUARD = os.path.join(HERE, "fence-guard.py")
+RUN_GUARD_MATCHER = "Bash|Read|Grep|Glob|Edit|Write|MultiEdit|NotebookEdit"
+# Desktop-app markers and the terminal, kept from the child (see run_env).
+RUN_STRIP_ENV = ("TERM", "CLAUDE_CODE_ENTRYPOINT", "__CFBundleIdentifier", "CLAUDECODE")
 
 
 def run_settings_arg():
-    """The --settings value: the file's path when it reads as Claude settings
-    with a permissions block, else the read-only fallback as JSON text."""
+    """The --settings value, as JSON text: the permissions in run-settings.json
+    when it reads as Claude settings with a permissions block, else the
+    read-only fallback, and the hook that checks every step. With no guard
+    beside this file, the read-only fallback alone."""
+    if not os.path.isfile(RUN_GUARD):
+        return json.dumps(RUN_SETTINGS_READ_ONLY)
+    settings = RUN_SETTINGS_READ_ONLY
     try:
         with open(RUN_SETTINGS_FILE, encoding="utf-8") as fh:
             loaded = json.load(fh)
         if isinstance(loaded, dict) and isinstance(loaded.get("permissions"), dict):
-            return RUN_SETTINGS_FILE
+            settings = {"permissions": loaded["permissions"]}
     except (OSError, ValueError):
         pass
-    return json.dumps(RUN_SETTINGS_READ_ONLY)
+    # (after 0.17.1) a hook that ends any way but exit 2 lets the step through,
+    # so every failure of the guard (damaged, or no Python there) becomes exit 2
+    command = shlex.quote("/usr/bin/python3") + " " + shlex.quote(RUN_GUARD) + " || exit 2"
+    return json.dumps(dict(settings, hooks={"PreToolUse": [
+        {"matcher": RUN_GUARD_MATCHER, "hooks": [{"type": "command", "command": command, "timeout": 20}]}]}))
+
+
+def run_env(base=None):
+    """The child's environment: the server's own, less the terminal and the
+    desktop-app markers, with the wiki named for the guard and log-append.py,
+    the installed skills readable, and the shell kept in the wiki's folder."""
+    env = {k: v for k, v in (os.environ if base is None else base).items() if k not in RUN_STRIP_ENV}
+    env.update(MOBLEE_FENCE_VAULT=VAULT, MOBLEE_VAULT=VAULT,
+               MOBLEE_FENCE_READ=os.path.join(os.path.expanduser("~"), ".claude", "skills"),
+               CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR="1")
+    return env
 
 
 def run_command(prompt, session_id=None):
@@ -893,7 +925,10 @@ def run_command(prompt, session_id=None):
     cmd = ["claude", "-p", prompt, "--output-format", "stream-json", "--verbose",
            "--setting-sources", RUN_SETTING_SOURCES,
            "--settings", run_settings_arg(),
-           "--permission-mode", RUN_PERMISSION_MODE]
+           "--permission-mode", RUN_PERMISSION_MODE,
+           # (after 0.17.1) none of the owner's own connections to other apps:
+           # an ask reads and writes the wiki, and a connection could send
+           "--strict-mcp-config"]
     if session_id:
         cmd += ["--resume", session_id]
     return cmd
@@ -1292,10 +1327,9 @@ class Handler(BaseHTTPRequestHandler):
             # Strip TERM and desktop-app markers so the child looks headless
             # to any user speech hooks — the browser autoread is the
             # dashboard's single voice, and an inherited marker can make a
-            # hook read every reply a second time.
-            child_env = {k: v for k, v in os.environ.items()
-                         if k not in ("TERM", "CLAUDE_CODE_ENTRYPOINT",
-                                      "__CFBundleIdentifier")}
+            # hook read every reply a second time. (After 0.17.0) The child is
+            # also told which wiki it is in, for the fence's guard.
+            child_env = run_env()
             # start_new_session: the child leads its own process group so a
             # stalled/cancelled run can be killed as a whole tree.
             #

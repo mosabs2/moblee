@@ -45,6 +45,13 @@ whichever assistant you use.
   0.17.0 an ask can use only the tools listed in `dashboard/run-settings.json`;
   any other tool is refused without asking, and every tool call is written to
   `outputs/dashboard-runs.log`, with the tools each answer used shown under it.
+  Every step an ask takes is checked first by `dashboard/fence-guard.py`,
+  which keeps its reads, writes and commands inside the wiki (the installed
+  skills may also be read); without that file an ask may only read. An ask
+  has none of your own connections to other apps. If an ask says Moblee's
+  fence refused a step, ask the same thing in a conversation with your
+  assistant instead, where you see each step it takes and Claude asks you
+  before the usual ways of sending anything off your Mac.
 - **Orient** — the vault's working state, read live from `wiki/_context.md`:
   active threads, open decisions, the watch list, and today's plan if you
   keep daily notes. Click any item for quick actions (summarise, trace, ask).
