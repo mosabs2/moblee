@@ -882,7 +882,16 @@ RUN_SETTING_SOURCES = "user,project"
 RUN_PERMISSION_MODE = "dontAsk"
 RUN_LOG = os.path.join(VAULT, "outputs", "dashboard-runs.log")
 RUN_GUARD = os.path.join(HERE, "fence-guard.py")
-RUN_GUARD_MATCHER = "Bash|Read|Grep|Glob|Edit|Write|MultiEdit|NotebookEdit"
+# (After 0.17.1) Deny by default. 0.17.1 put the guard on the shell and the
+# file tools by name, and another of Claude's tools ran a command the check
+# did not see. Now an ask is given only
+# the tools it needs (--tools), the guard sees every step of every tool and
+# refuses any tool it does not judge, no skill runs a command as it loads, and
+# run-settings.json's deny list names the tools that run a command, start a
+# helper, schedule or send. Without the guard an ask has Read and nothing else.
+RUN_GUARD_MATCHER = "*"
+RUN_TOOLS = "Bash,Read,Edit,Write,Glob,Grep,Skill"
+RUN_TOOLS_READ_ONLY = "Read"
 # Desktop-app markers and the terminal, kept from the child (see run_env).
 RUN_STRIP_ENV = ("TERM", "CLAUDE_CODE_ENTRYPOINT", "__CFBundleIdentifier", "CLAUDECODE")
 
@@ -905,7 +914,7 @@ def run_settings_arg():
     # (after 0.17.1) a hook that ends any way but exit 2 lets the step through,
     # so every failure of the guard (damaged, or no Python there) becomes exit 2
     command = shlex.quote("/usr/bin/python3") + " " + shlex.quote(RUN_GUARD) + " || exit 2"
-    return json.dumps(dict(settings, hooks={"PreToolUse": [
+    return json.dumps(dict(settings, disableSkillShellExecution=True, hooks={"PreToolUse": [
         {"matcher": RUN_GUARD_MATCHER, "hooks": [{"type": "command", "command": command, "timeout": 20}]}]}))
 
 
@@ -926,6 +935,8 @@ def run_command(prompt, session_id=None):
            "--setting-sources", RUN_SETTING_SOURCES,
            "--settings", run_settings_arg(),
            "--permission-mode", RUN_PERMISSION_MODE,
+           # (after 0.17.1) only the tools an ask needs exist for the run
+           "--tools", RUN_TOOLS if os.path.isfile(RUN_GUARD) else RUN_TOOLS_READ_ONLY,
            # (after 0.17.1) none of the owner's own connections to other apps:
            # an ask reads and writes the wiki, and a connection could send
            "--strict-mcp-config"]
@@ -1016,11 +1027,30 @@ def tools_summary(used, refused):
 
 
 # --- HTTP --------------------------------------------------------------------
+# (After 0.17.1) Nothing the dashboard shows may load from elsewhere by itself.
+# A wiki page or an ask's reply can hold a picture, a style or a frame with an
+# address on the web, and showing it would tell whoever runs that address what
+# the page says. The page takes those out before it shows them, and every
+# response also carries this policy, so the browser itself refuses any load,
+# fetch, frame or form that is not this dashboard's own. The page's own inline
+# script and style are allowed, and the charts' library needs eval.
+CSP = ("default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; "
+       "img-src 'self' data: blob:; media-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; "
+       "worker-src 'self' blob:; frame-src 'none'; child-src 'self' blob:; object-src 'none'; "
+       "form-action 'self'; base-uri 'none'; manifest-src 'self'")
+
+
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
     def log_message(self, *a):
         pass
+
+    def end_headers(self):
+        self.send_header("Content-Security-Policy", CSP)
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("X-DNS-Prefetch-Control", "off")
+        super().end_headers()
 
     def _send(self, code, body, ctype="application/json"):
         if isinstance(body, (dict, list)):

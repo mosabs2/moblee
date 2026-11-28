@@ -61,6 +61,14 @@ owner's connections to other apps (--strict-mcp-config), and the first-week tour
 tip stay quiet (MOBLEE_NO_TOUR), since nobody is there and a job's run is not
 a day of the owner's use.
 
+(After 0.17.1) Deny by default. 0.17.1 put the guard on the shell and the
+file tools by name, and another of Claude's tools ran a command the check did
+not see. Now the run is given only the
+tools its fence allows (--tools: the shell, Read, Edit and Write, Grep and
+Glob), so no other tool of Claude's exists for it; the guard sees every step
+of every tool and refuses any tool it does not judge; and the never list
+names the tools that run a command, start a helper, schedule or send.
+
 It never retries a failed run on its own: a failed run is recorded and
 alerted, and the owner or the assistant looks. It runs once per start,
 however many scheduled hours were missed while the laptop slept.
@@ -235,7 +243,37 @@ NEVER_TOOLS = ["Edit(scripts/**)", "Write(scripts/**)", "Edit(apps/**/fence.json
                "Bash(git commit --amend:*)", "Bash(git commit -a:*)",
                # (after 0.17.0) and nothing fetched from or sent to the web,
                # whatever the owner's own settings allow elsewhere
-               "WebFetch", "WebSearch"]
+               "WebFetch", "WebSearch"] + [
+               # (after 0.17.1) and none of Claude's other tools that run a
+               # command, start a helper, schedule, publish or send, by name,
+               # although --tools leaves them out already and the guard refuses
+               # any tool it does not judge
+               "Monitor", "PowerShell", "Agent", "Task", "Workflow", "Skill", "SlashCommand",
+               "CronCreate", "CronDelete", "ScheduleWakeup", "RemoteTrigger", "PushNotification",
+               "SendMessage", "DesignSync", "EnterWorktree", "ExitWorktree", "NotebookEdit",
+               # and never the wiki's rules, which every later run obeys
+               "Edit(**/CLAUDE.md)", "Write(**/CLAUDE.md)", "Edit(**/AGENTS.md)", "Write(**/AGENTS.md)",
+               "Edit(**/CLAUDE.local.md)", "Write(**/CLAUDE.local.md)",
+               # nor the files the updater owns
+               "Edit(VERSION)", "Write(VERSION)", "Edit(dashboard/**)", "Write(dashboard/**)"]
+# (After 0.17.1) The only tools the run is given at all (Claude's --tools):
+# what the fence allows, and nothing else of Claude's. A tool not named here
+# does not exist for the run, so a tool Claude adds later is not offered.
+RULE_TOOLS = (("Bash(", ("Bash",)), ("Read(", ("Read",)), ("Edit(", ("Edit", "Write")),
+              ("Grep", ("Grep",)), ("Glob", ("Glob",)))
+
+
+def run_tools(allowed: list) -> str:
+    """The --tools list for a fence's allow list: Bash for a command rule,
+    Read for Read(./**), Edit and Write for Edit(./**), Grep and Glob."""
+    names = []
+    for rule in allowed:
+        for start, tools in RULE_TOOLS:
+            if rule.startswith(start):
+                names += [t for t in tools if t not in names]
+    return ",".join(names or ["Read"])
+
+
 BASH_PREFIXES = {"git add", "git commit", "git status", "git log", "git diff", "git show",
                  "ls", "date", "pwd",
                  "python3 scripts/log-append.py", "python3 scripts/lint-v2.py",
@@ -270,11 +308,14 @@ def guard_settings() -> dict:
     (After 0.17.1) Claude lets a step through when a hook ends any way but
     exit 2, so the command turns every failure (a damaged guard, no Python
     there after a macOS upgrade) into exit 2, as fence-guard.py's own
-    hook_command() does."""
+    hook_command() does.
+    (After 0.17.1) For every tool ("*"), not only the shell and the file
+    tools: another of Claude's tools ran a command the check did not see, and
+    the guard now refuses any tool it does not judge. And no skill runs a command as it
+    loads, where Claude knows the setting."""
     command = shlex.quote("/usr/bin/python3") + " " + shlex.quote(str(GUARD)) + " || exit 2"
-    matcher = "Bash|Read|Grep|Glob|Edit|Write|MultiEdit|NotebookEdit"
-    return {"hooks": {"PreToolUse": [
-        {"matcher": matcher, "hooks": [{"type": "command", "command": command, "timeout": 20}]}]}}
+    return {"disableSkillShellExecution": True, "hooks": {"PreToolUse": [
+        {"matcher": "*", "hooks": [{"type": "command", "command": command, "timeout": 20}]}]}}
 
 
 def notify(app: Path, title: str, line: str) -> None:
@@ -352,6 +393,8 @@ def main() -> int:
     # anything the fence does not name, without asking anyone.
     cmd = [engine, "-p", prompt, "--setting-sources", FENCE_SETTING_SOURCES,
            "--permission-mode", "dontAsk", "--output-format", "text",
+           # (after 0.17.1) only the tools the fence allows exist for the run
+           "--tools", run_tools(allowed),
            "--allowedTools", ",".join(allowed),
            # what no job may ever write, whatever the fence allows: the wiki's
            # own scripts and hooks (a script written and then run is unbounded),

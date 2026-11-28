@@ -144,8 +144,21 @@ check("run", "a run is given the dashboard's own list of tools",
       repr(given)[:300])
 hook = given.get("hooks", {}).get("PreToolUse", [{}])[0]
 check("run", "and every step goes through the fence's guard beside the server first",
-      "Bash" in hook.get("matcher", "") and "Read" in hook.get("matcher", "") and "Write" in hook.get("matcher", "")
-      and str(SERVER.parent / "fence-guard.py") in hook["hooks"][0]["command"], repr(hook))
+      str(SERVER.parent / "fence-guard.py") in hook.get("hooks", [{}])[0].get("command", ""), repr(hook))
+# (after 0.17.1) every step of every tool, not only the shell and the file
+# tools: 0.17.1's matcher named those and let another way to run a command by
+check("run", "(after 0.17.1) the guard is installed for every tool, not a list of names",
+      hook.get("matcher") == "*", repr(hook))
+tools_given = cmd[cmd.index("--tools") + 1].split(",") if "--tools" in cmd else []
+check("run", "(after 0.17.1) an ask is given only the tools it needs, and none that runs a command another way",
+      sorted(tools_given) == sorted(["Bash", "Read", "Edit", "Write", "Glob", "Grep", "Skill"]), repr(tools_given))
+check("run", "(after 0.17.1) and no skill may run a command as it loads",
+      given.get("disableSkillShellExecution") is True, repr(given)[:200])
+denied = given["permissions"].get("deny", [])
+check("run", "(after 0.17.1) the deny list names the tools that run a command, start a helper, schedule or send",
+      all(t in denied for t in ("Monitor", "Agent", "Task", "Workflow", "CronCreate", "RemoteTrigger",
+                                "PushNotification", "SendMessage", "EnterWorktree", "WebFetch", "WebSearch")),
+      repr(denied))
 check("run", "(after 0.17.1) an ask has none of the owner's own connections to other apps",
       "--strict-mcp-config" in cmd and "--strict-mcp-config" in dash.run_command("hi"), repr(cmd))
 # (after 0.17.1) a hook that ends any way but exit 2 lets the step through:
@@ -212,7 +225,10 @@ check("run settings", "a missing or damaged list leaves a run able only to read"
 kept_guard = dash.RUN_GUARD
 dash.RUN_GUARD = str(ROOT / "no-such-guard.py")
 no_guard = dash.run_settings_arg()
+no_guard_cmd = dash.run_command("hi")
 dash.RUN_GUARD = kept_guard
+check("run settings", "(after 0.17.1) and is given Read and no other tool",
+      "--tools" in no_guard_cmd and no_guard_cmd[no_guard_cmd.index("--tools") + 1] == "Read", repr(no_guard_cmd))
 check("run settings", "(after 0.17.0) with no guard beside the server, a run may only read",
       json.loads(no_guard) == {"permissions": {"allow": ["Read(./**)"]}}, no_guard)
 env = dash.run_env({"PATH": "/usr/bin", "TERM": "xterm", "CLAUDE_CODE_ENTRYPOINT": "claude-desktop",
@@ -226,6 +242,23 @@ check("run env", "and gets none of the desktop app's markers or the terminal",
 check("run settings", "(after 0.17.0) the guard beside the server is the build skill's own, word for word",
       (SERVER.parent / "fence-guard.py").read_bytes()
       == (PACK / "skills" / "build" / "parts" / "fence-guard.py").read_bytes())
+
+# (after 0.17.1) nothing the dashboard shows loads from elsewhere by itself:
+# every response carries a policy that allows this dashboard's own address
+# only, and the page takes remote addresses out of what it renders
+csp = getattr(dash, "CSP", "")
+directives = dict((d.strip().split(" ", 1) + [""])[:2] for d in csp.split(";") if d.strip())
+check("no remote loads", "(after 0.17.1) every response carries a policy that loads from the dashboard only",
+      "Content-Security-Policy" in (SERVER.read_text(encoding="utf-8").split("def end_headers", 1)[-1][:300])
+      and '"X-DNS-Prefetch-Control", "off"' in (SERVER.read_text(encoding="utf-8").split("def end_headers", 1)[-1][:300])
+      and directives.get("default-src") == "'self'"
+      and all("http" not in directives.get(k, "x") and "*" not in directives.get(k, "x")
+              for k in ("img-src", "media-src", "font-src", "connect-src", "style-src", "script-src"))
+      and directives.get("frame-src") == "'none'" and directives.get("form-action") == "'self'", csp)
+page = (SERVER.parent / "dashboard.html").read_text(encoding="utf-8")
+check("no remote loads", "(after 0.17.1) the page loads nothing from the web and strips remote addresses it renders",
+      "fonts.googleapis" not in page and "addHook('afterSanitizeAttributes'" in page
+      and "DOMPurify.sanitize(html,PURIFY)" in page, "")
 
 event = {"type": "assistant", "message": {"content": [
     {"type": "text", "text": "Looking."},

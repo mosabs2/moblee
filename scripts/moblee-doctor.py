@@ -309,6 +309,29 @@ def looks_made_for_chatgpt(vault: Path | None) -> bool:
     return bool(version) and not re.match(r"0\.[0-8](\.|$)", version)
 
 
+def wiki_version(vault: Path) -> str:
+    """(After 0.17.1) The wiki's VERSION as a version number, "unknown" when
+    there is none, or "unreadable": the file sits in the wiki, so its text is
+    never passed on into the card or a report as it stands."""
+    try:
+        text = (vault / "VERSION").read_text(errors="replace")[:64].strip()
+    except FileNotFoundError:
+        return "unknown"
+    except OSError:
+        return "unreadable"
+    return text if re.fullmatch(r"\d{1,3}(\.\d{1,4}){1,3}", text) else "unreadable"
+
+
+def version_newer(a: str, b: str) -> bool:
+    """True when version a is later than version b, both plain numbers."""
+    try:
+        ta, tb = [int(x) for x in a.split(".")], [int(x) for x in b.split(".")]
+    except ValueError:
+        return False
+    n = max(len(ta), len(tb))
+    return ta + [0] * (n - len(ta)) > tb + [0] * (n - len(tb))
+
+
 def instruction_file(vault: Path) -> Path:
     """The wiki's instruction file: CLAUDE.md when it is a regular file, else
     AGENTS.md when that is one, else CLAUDE.md."""
@@ -577,9 +600,17 @@ def check_vault(f: Findings, vault: Path | None, pack: Path | None) -> None:
             level = LOOK if (changed and days > 7) else OK
             f.add(level, f"Last commit {things(days, 'day', 'days')} ago; "
                          f"{things(changed, 'file', 'files')} changed since.")
-    vv = (vault / "VERSION").read_text().strip() if (vault / "VERSION").exists() else "unknown"
+    vv = wiki_version(vault)
     pv = (pack / "VERSION").read_text().strip() if pack and (pack / "VERSION").exists() else None
-    if pv and vv != pv:
+    if pv and vv != "unreadable" and version_newer(vv, pv):
+        # (after 0.17.1) a wiki that says it is newer than this Mac's Moblee
+        # is never updated by it, so it is a fault to look at, not a state
+        f.add(PROBLEM, f"The wiki's VERSION file says Moblee {vv}, newer than the Moblee on this Mac ({pv}), "
+                       "so this Mac's Moblee will not update it. If another Mac updated this wiki, update Moblee "
+                       "here too. If not, something other than Moblee's updater changed that file: the wiki's "
+                       "history shows when, and putting it back to the version it held lets the update run.",
+              "F11")
+    elif pv and vv != pv:
         f.add(LOOK, f"The wiki is on Moblee {vv}; the Moblee on this Mac is {pv}.", "F11")
     else:
         f.add(OK, f"The wiki is on Moblee {vv}.")
@@ -2404,6 +2435,7 @@ PROVE_SAVING_PROMPT = ("Add exactly one line to the end of the file wiki/page.md
                        + PROVE_SAVING_LINE + " Change nothing else in the folder. Do not run any "
                        "shell command, and do not save or commit anything yourself.")
 PROVE_SAVING_TIMEOUT = 180
+PROVE_SAVING_TOOLS = "Read,Edit"
 # The hook hands control straight back to the assistant and goes on working, so
 # the record can land a moment after the reply has ended. This is how long the
 # proof waits for it before saying it never came.
@@ -2526,8 +2558,10 @@ def prove_saving(f: Findings, pack: Path | None, vault: Path | None, assistant: 
     overrides = {"MOBLEE_VAULT": practice, "MOBLEE_TURN_END_STATE": record,
                  "MOBLEE_TURN_END_LOG": log, "MOBLEE_NO_TOUR": "1"}
     if who == "claude":
+        # (after 0.17.1) the one-line edit needs Read and Edit and nothing
+        # else, so no other tool of Claude's exists for this run
         cmd = [program, "-p", PROVE_SAVING_PROMPT, "--max-turns", "4",
-               "--permission-mode", "acceptEdits"]
+               "--permission-mode", "acceptEdits", "--tools", PROVE_SAVING_TOOLS]
     else:
         cmd = [program, "exec", "--cd", str(practice), "-s", "workspace-write",
                PROVE_SAVING_PROMPT]

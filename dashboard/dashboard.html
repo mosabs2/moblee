@@ -4,7 +4,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Moblee Dashboard</title>
-<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+<!-- (after 0.17.1) Nothing is loaded from the web: the server's
+     Content-Security-Policy allows this Mac's own address only, so the page
+     uses Inter where the Mac has it and the system font otherwise. -->
 <!-- Version-pinned libs served locally from ./vendor (no floating CDN dependency;
      DOMPurify is load-bearing for XSS defence, so it must not silently change). -->
 <script src="/vendor/marked.min.js"></script>
@@ -561,9 +563,27 @@ function mdToHtml(md){
     // POST same-origin to /api/run, unsanitised HTML here is an XSS->RCE step, so
     // scrub before it ever reaches innerHTML. If DOMPurify failed to load, fall
     // back to escaped text (degraded but safe) rather than raw HTML.
-    return window.DOMPurify ? DOMPurify.sanitize(html,{ADD_ATTR:['target']}) : esc(md);
+    return window.DOMPurify ? DOMPurify.sanitize(html,PURIFY) : esc(md);
   }catch(e){return esc(md);}
 }
+// (after 0.17.1) Nothing a page or a reply holds may load from elsewhere by
+// itself when it is shown: a picture, a sound, a frame, a style or a form with
+// an address that is not this dashboard's own is taken out here, and the
+// server's Content-Security-Policy refuses it again in the browser. A link
+// stays a link, which opens only when it is clicked.
+var PURIFY={ADD_ATTR:['target'],FORBID_TAGS:['style','link','meta','base','form','button','iframe',
+  'frame','frameset','object','embed','applet','video','audio','source','track','picture','svg','math'],
+  FORBID_ATTR:['style','srcset','background','poster','action','formaction','ping','lowsrc','dynsrc','longdesc']};
+function ownAddress(v){
+  const s=String(v||'').replace(/[\u0000- \u007f- ]/g,'');
+  if(!s||s[0]==='#')return true;
+  if(/^data:image\/(png|gif|jpe?g|webp);/i.test(s))return true;
+  try{const u=new URL(s,location.href);return u.origin===location.origin;}catch(e){return false;}
+}
+if(window.DOMPurify){DOMPurify.addHook('afterSanitizeAttributes',function(node){
+  for(const a of ['src','data','xlink:href']){if(node.hasAttribute&&node.hasAttribute(a)&&!ownAddress(node.getAttribute(a)))node.removeAttribute(a);}
+  if(node.hasAttribute&&node.hasAttribute('href')&&node.tagName!=='A'&&!ownAddress(node.getAttribute('href')))node.removeAttribute('href');
+});}
 var CONVO=null; // current conversation session id (null = fresh chat)
 function setConvoInd(on){const ci=document.getElementById('convoind'); if(ci)ci.textContent=on?'● conversation active':'';}
 function newChat(){CONVO=null; setConvoInd(false); const c=document.getElementById('convo'); if(c)c.innerHTML=''; const a=document.getElementById('ask'); if(a)a.focus();}

@@ -39,7 +39,32 @@
       "Bash(git commit --amend:*)",
       "Bash(git push:*)",
       "WebFetch",
-      "WebSearch"
+      "WebSearch",
+      "Monitor",
+      "PowerShell",
+      "Agent",
+      "Task",
+      "Workflow",
+      "SlashCommand",
+      "CronCreate",
+      "CronDelete",
+      "ScheduleWakeup",
+      "RemoteTrigger",
+      "PushNotification",
+      "SendMessage",
+      "DesignSync",
+      "EnterWorktree",
+      "ExitWorktree",
+      "NotebookEdit",
+      "Edit(**/CLAUDE.md)",
+      "Edit(**/AGENTS.md)",
+      "Edit(**/CLAUDE.local.md)",
+      "Edit(**/*.js)",
+      "Edit(**/*.command)",
+      "Edit(VERSION)",
+      "Edit(dashboard/settings.json)",
+      "Edit(dashboard/README.md)",
+      "Edit(**/_TEMPLATE.md)"
     ]
   }
 }

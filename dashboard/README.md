@@ -47,7 +47,18 @@ whichever assistant you use.
   `outputs/dashboard-runs.log`, with the tools each answer used shown under it.
   Every step an ask takes is checked first by `dashboard/fence-guard.py`,
   which keeps its reads, writes and commands inside the wiki (the installed
-  skills may also be read); without that file an ask may only read. An ask
+  skills may also be read); without that file an ask may only read. From
+  0.17.2 every step of every tool in an ask goes through that check (0.17.1
+  checked only some of Claude's tools), an ask is given only the tools for
+  reading, writing and searching the wiki, the one-command-at-a-time
+  window and your installed skills, the check refuses any other tool, and a
+  skill that runs a command as it loads is refused. An ask never changes
+  Moblee's own files (it may add to `dashboard-charts.json`) or your wiki's
+  rules, and moves single files only; it can change any other page,
+  including pages your assistant reads as instructions. The dashboard itself loads
+  nothing from the web: it takes remote addresses out of every page and
+  reply it shows, and its Content-Security-Policy tells the browser to
+  refuse them anyway. An ask
   has none of your own connections to other apps. If an ask says Moblee's
   fence refused a step, ask the same thing in a conversation with your
   assistant instead, where you see each step it takes and Claude asks you

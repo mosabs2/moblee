@@ -154,9 +154,9 @@ fi
 # than a list of its own; a later version puts both appearances and both
 # directions on one page from the same switch.
 "$BIN" --rtl --home "$WORK/home-draw" --snapshot "$WORK/screens-rtl" > "$WORK/draw-rtl.txt" 2>&1
-[[ "$(ls "$WORK/screens-rtl" 2>/dev/null | grep -c '\.png$')" == "119" ]] && ok "and all hundred and nineteen again laid out right to left ($WORK/screens-rtl)" || bad "a hundred and nineteen mirrored screens drawn (see $WORK/draw-rtl.txt)"
+[[ "$(ls "$WORK/screens-rtl" 2>/dev/null | grep -c '\.png$')" == "121" ]] && ok "and all hundred and twenty-one again laid out right to left ($WORK/screens-rtl)" || bad "a hundred and twenty-one mirrored screens drawn (see $WORK/draw-rtl.txt)"
 "$BIN" --rtl --dark --home "$WORK/home-draw" --snapshot "$WORK/screens-rtl-dark" > "$WORK/draw-rtl-dark.txt" 2>&1
-[[ "$(ls "$WORK/screens-rtl-dark" 2>/dev/null | grep -c '\.png$')" == "119" ]] && ok "  and in dark mode too ($WORK/screens-rtl-dark)" || bad "a hundred and nineteen mirrored dark screens drawn (see $WORK/draw-rtl-dark.txt)"
+[[ "$(ls "$WORK/screens-rtl-dark" 2>/dev/null | grep -c '\.png$')" == "121" ]] && ok "  and in dark mode too ($WORK/screens-rtl-dark)" || bad "a hundred and twenty-one mirrored dark screens drawn (see $WORK/draw-rtl-dark.txt)"
 # A switch that drew the same picture twice would pass every count above, so
 # the key screens are required to have really come out different. These are the
 # ones the eye was put on: the welcome picture, the check-up, the name with an
@@ -230,7 +230,7 @@ grep -q "^logic: ok: the hand-off for ChatGPT has the owner open the wiki folder
 # (v0.9.4) The Code tab is not on the free plan. docs/02-install.md has said so
 # since the app route was written; an owner on the free plan was sent to click
 # Code and found nothing there, with nothing on the screen to explain it.
-grep -q "^logic: ok: the hand-off says the Code tab needs a paid Claude plan, to an owner of Claude and to an owner of both" "$WORK/logic.txt" && grep -q "^logic: ok: and says nothing of plans to an owner of ChatGPT alone, who never opens Claude" "$WORK/logic.txt" && ok "  the hand-off says the Code tab needs a paid Claude plan, and says it only where Claude is used" || bad "  the paid-plan line at the hand-off"
+grep -q "^logic: ok: the hand-off says the Code tab needs a paid Claude plan .*to an owner of Claude and to an owner of both" "$WORK/logic.txt" && grep -q "^logic: ok: and says nothing of plans to an owner of ChatGPT alone, who never opens Claude" "$WORK/logic.txt" && ok "  the hand-off says the Code tab needs a paid Claude plan, and says it only where Claude is used" || bad "  the paid-plan line at the hand-off"
 # And the app says it in the very words the document does.
 grep -qF "The Code tab in Claude's app needs a paid Claude plan." "$here/../../docs/02-install.md" && grep -qF 'static let paidPlan = "The Code tab in Claude'"'"'s app needs a paid Claude plan."' "$here/../Sources/Moblee/HandoffScreen.swift" && ok "  in the same words as docs/02-install.md" || bad "  the app and the document say the same words"
 grep -q "^logic: ok: with no choice on record and a wiki laid down for ChatGPT alone, the choice is read as ChatGPT" "$WORK/logic.txt" && grep -q "^logic: ok: a choice on record is believed over the shape of the files" "$WORK/logic.txt" && ok "  a lost choice file is made good from the wiki's rules files, and a kept one is believed over them" || bad "  a lost choice file"

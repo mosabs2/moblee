@@ -1377,7 +1377,26 @@ def thing_status(name: str) -> dict:
         return {}
 
 
-def install_thinking_thing(name: str, title: str, prompt_file: Path, when: list, what: str) -> bool:
+def add_fence_rules(fence_file: Path, rules: list) -> None:
+    """(After 0.17.1) Add rules a thing's own prompt needs to its fence, when
+    the fence is still the one the scaffold laid down (the owner has not made
+    it their own). The job is switched on again straight after, which pins the
+    fence as it now is."""
+    parts_fence = PACKAGE_ROOT / "skills" / "build" / "parts" / "fence.json"
+    try:
+        fence = json.loads(fence_file.read_text(encoding="utf-8"))
+        start = json.loads(parts_fence.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return
+    tools = fence.get("allowed_tools") if isinstance(fence, dict) else None
+    if not isinstance(tools, list) or [t for t in tools if t not in rules] != start.get("allowed_tools"):
+        return
+    fence["allowed_tools"] = start["allowed_tools"] + [r for r in rules]
+    fence_file.write_text(json.dumps(fence, indent=2) + "\n", encoding="utf-8")
+
+
+def install_thinking_thing(name: str, title: str, prompt_file: Path, when: list, what: str,
+                           rules: list | None = None) -> bool:
     """Lay the thing down with the build skill's scaffold, give it Moblee's own
     prompt, and switch its job on: the owner pressed this item, which is their
     hand on the switch."""
@@ -1403,6 +1422,8 @@ def install_thinking_thing(name: str, title: str, prompt_file: Path, when: list,
     if not current or "The assistant replaces this paragraph" in current:
         # Moblee's own words go in only where the owner has not written their own
         prompt.write_text(prompt_file.read_text(encoding="utf-8"), encoding="utf-8")
+    if rules:
+        add_fence_rules(v / "apps" / name / "fence.json", rules)
     code, out = run(["python3", str(PACKAGE_ROOT / "scripts" / "job-switch.py"), "--vault", str(v),
                      "--name", name, "--on", "--json"], timeout=60)
     try:
@@ -1433,7 +1454,10 @@ def install_tidy():
     say("  lists the rest for you on one short page. One run a week of your allowance.")
     return install_thinking_thing("moblee-tidy", "Weekly tidy", PACKAGE_ROOT / "scripts" / "cadence" / "tidy-prompt.md",
                                   ["--weekday", "6", "--hour", "9", "--minute", "30"],
-                                  "The weekly tidy: what the Saturday check found, put right where it safely can be, and the rest listed for the owner.")
+                                  "The weekly tidy: what the Saturday check found, put right where it safely can be, and the rest listed for the owner.",
+                                  # (after 0.17.1) its prompt's step that moves old notes into the
+                                  # archive runs this script, which the starting fence did not allow
+                                  rules=["Bash(python3 scripts/compact-rotate.py:*)"])
 
 
 def check_morning():

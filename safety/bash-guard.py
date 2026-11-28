@@ -167,7 +167,7 @@ MAX_FILES_PER_CALL = 6
 
 # --- KNOWN_SAFE begin ---
 KNOWN_SAFE_SHA256 = {
-    "1a3ab0671d30a34ced64ec91df89e1929988a8e0c6a096236b1895b4cf789d53": "dashboard/server.py",
+    "d647d54a31c80c23209a5dd7bbdaecf6372610124eb9139cffe186b4e0803e06": "dashboard/server.py",
     "eaeb66d6d49dd061399f203945b330dd7ba88d86b61385592fff92473a46c57d": "extras/recall/install-recall.py",
     "58d03e41cc158f36d736871c1e6b740c7706a748fbcb8f6b60f3856dcc73e1f2": "extras/recall/rebuild-index.sh",
     "0da0d35e4131214cac6564771278bf44f726ac30f672fdf6d5882e8cc720be9a": "extras/recall/recall-inject.py",
@@ -189,8 +189,8 @@ KNOWN_SAFE_SHA256 = {
     "1d3ea315d1875f755473a05dcb094965c9f5697b4a3b414bac7fe1bc45c21caa": "scripts/job-switch.py",
     "aea04e2f4b23d1fe669649f7b7847fec941de0dfa8ed54a799739c72b8dcdc73": "scripts/lint-v2.py",
     "95e795c54a8f39cb8a3ba3b4c6993ea6072e45731028dc98cd566a733f4edf29": "scripts/log-append.py",
-    "eba932f107c627d72ae291c95644193d035c9b7a9c9f652b842adc3e71eba9ad": "scripts/moblee-doctor.py",
-    "8fc0ca499b54c7b7dfdf381b98bec14200c57e71eb955e3e1f1414efc8abef2f": "scripts/moblee-setup.py",
+    "be1fb5cb945e912e32b5573ff9dd559875ef3cc5598322ea74871b7c124a118c": "scripts/moblee-doctor.py",
+    "b5db4208543dc86e8c62bd6e75ec968703eecae1a962cacdf686a2b3e7a59438": "scripts/moblee-setup.py",
     "82173181e80719f2ff0311d0cefa7f592f12b7ec2439688eb9a624040459cda9": "scripts/patch-claude-md.py",
     "8d1c998cdd9208de0909e6c4b4d68b5ac667466ce2acb3c1a9ba81fbef3febda": "scripts/seed-memory.py",
     "a9adc180414697c74b671809222155e048cac776dda5dd5f165fdf7d382f2a24": "scripts/test-patch-claude-md.py",
@@ -206,7 +206,7 @@ KNOWN_SAFE_SHA256 = {
     "a6131913e86fdb8c67dbc9251fed721ec670905e944e8c5e5a1aff72b77ec741": "skills/build/parts/scaffold.py",
     "cdb0f9618e0f1afefaf6c4f3dde676f1c42997662fb02100181e8df4629c8b71": "skills/build/parts/share.py",
     "90584cbb4c1f48899470712aa96f459dd2d927bd90f4143210d59077b6e341e0": "skills/build/parts/sweep.py",
-    "57326ccd8710ec53fee312d4bc1e4d2505df7678552b598717868e7523a77efc": "skills/build/parts/think-job.py",
+    "ddcb365bcc8b42f97c2f70770c6a50c1c1d73c6175e88edb4587d0bd093f2e54": "skills/build/parts/think-job.py",
     "addfd66b47891d237fb392309b19d1aa33d5b4c90eb2beece4475acb4d5ffbf4": "skills/wiki-to-pdf/render.py",
     "619ed7e6d4a89a5d84bc095a22cc5437d30d901e72caa66f90426ab1724ea762": "tools/test-build.py",
     "f646bbc2029f01cce0edbca5a93dc0404519aac869c916b3d78b02ea135695fe": "voice/install-voice.py",

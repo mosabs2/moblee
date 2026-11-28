@@ -14,21 +14,44 @@ but not --output=<a file anywhere>"; and a rule such as
 Bash(python3 scripts/log-append.py:*) matches that script in any folder the
 shell has moved into. Both were shown on a live run of a 0.17.0 job.
 
+(After 0.17.1) Every tool, not only the ones it knows. The hook is installed
+for every tool ("*"), and a tool it does not judge below, or name as
+harmless, is refused, so a tool added to Claude later is refused before
+anyone has heard of it. The run is also started with only the tools honest work needs
+(--tools) and the rest on its never list, so this file is one of three walls.
+
 What it lets through.
+
+  A skill (the Ask box only: a scheduled job has no skills) when it is one
+  installed in a folder named in MOBLEE_FENCE_READ or the wiki's own
+  .claude/skills, by a plain name, and nothing in its folder asks Claude to
+  run a command as the skill loads (!`...` or a ```! block), since that
+  command would not come through this hook. A skill built into Claude or
+  from a plugin is refused. The run's settings also switch that kind of
+  command off, where Claude knows the setting.
+
+  TodoWrite and ToolSearch, which touch no file and run nothing (a tool that
+  ToolSearch loads is judged here when it is used).
 
   The file tools (Read, Grep, Glob, Edit, Write, MultiEdit, NotebookEdit) may
   name only paths inside the wiki, after following links, or inside a folder
   named in MOBLEE_FENCE_READ for reading. Reading anything inside the wiki is
   allowed, hub/, scripts/ and hidden files included. A write never goes into a
-  hidden file or folder, scripts/, hub/, the dashboard's own page, code and
-  settings, a thing's fence, prompt or app.json, the dashboard's record of its
-  runs, or a program or scheduler file. A Mac's disk does not tell SCRIPTS
-  from scripts, nor an s from the long s (U+017F), so every name is compared
-  as the disk names it where it exists, and otherwise folded (NFKC and case
-  folding); a write to a folder or file that is a protected one under another
-  name (the same device and inode) is refused too.
+  hidden file or folder, scripts/, hub/, the dashboard's own files (its
+  charts list apart), a thing's fence, prompt or app.json, the dashboard's
+  record of its runs, a program or scheduler file (scripts, JavaScript,
+  anything inside an .app or .workflow), a web page (.html, .svg), the
+  wiki's VERSION or a template (_TEMPLATE.md), or the wiki's rules
+  (CLAUDE.md, AGENTS.md, CLAUDE.local.md, at any depth). Any other page in
+  the wiki may be written, those the assistant reads as instructions
+  included. What a page holds is not judged. A Mac's disk does not tell SCRIPTS from scripts, nor an s from
+  the long s (U+017F), so every name is compared as the disk names it where
+  it exists, and otherwise folded (NFKC and case folding); a write to a
+  folder or file that is a protected one under another name (the same device
+  and inode) is refused too.
 
-  The shell runs one plain command at a time, in the wiki's own folder: no
+  The shell runs one plain command at a time, of at most 64 words and 4,000
+  characters, in the wiki's own folder: no
   chains, pipes, redirections, $, backticks, wildcards, cd or zsh's =word.
   Only these shapes pass, each with paths inside the wiki:
     date with a format, an adjustment such as -v-1d, and pwd;
@@ -37,6 +60,9 @@ What it lets through.
     wiki with its own .git folder;
     ls, and mkdir -p;
     mv from raw/ or Clippings/ to raw/ or Clippings/;
+    a move (mv or git mv) of plain files only: never a folder or a link,
+    never onto a file that is there, each end held to the write walls by
+    the path it ends at; and no script is given a folder but the wiki's own;
     python3 scripts/<name>.py, the copy in the wiki's own scripts/ folder:
       log-append.py with --type, --title and --body as text and --body-file
         a file inside the wiki with no hidden part;
@@ -58,6 +84,8 @@ What it lets through.
     fence-guard.py --settings    the --settings JSON that installs it
 
 Exit 2 refuses the step, with the reason on stderr, which Claude is shown.
+A step not judged within DEADLINE seconds is refused, and every slow path in
+this file is bounded.
 Anything unexpected refuses too, since a hook that fails any other way would
 let the step through; and the command that installs it ends "|| exit 2", so a
 damaged copy of this file, or no Python where the command names it, refuses
@@ -70,6 +98,7 @@ import json
 import os
 import re
 import shlex
+import signal
 import stat
 import sys
 import unicodedata
@@ -77,9 +106,32 @@ import unicodedata
 HERE = os.path.dirname(os.path.realpath(__file__))
 FILE_TOOLS = ("Read", "Grep", "Glob", "Edit", "Write", "MultiEdit", "NotebookEdit")
 WRITE_TOOLS = ("Edit", "Write", "MultiEdit", "NotebookEdit")
-MATCHER = "|".join(("Bash",) + FILE_TOOLS)
+# (After 0.17.1) The hook is installed for every tool, and verdict() refuses
+# any tool it does not judge or name here.
+MATCHER = "*"
+HARMLESS_TOOLS = ("TodoWrite", "ToolSearch")
+# Settings that go with the hook: a skill may not run a command as it loads
+# (Claude Code 2.1 and later know this setting; an older one ignores it, and
+# this file refuses such a skill anyway).
+EXTRA_SETTINGS = {"disableSkillShellExecution": True}
 # Program files a write may never make or change, whatever the letter case.
-PROGRAM_SUFFIXES = (".py", ".pyc", ".sh", ".bash", ".zsh", ".command", ".applescript", ".scpt", ".plist")
+PROGRAM_SUFFIXES = (".py", ".pyc", ".sh", ".bash", ".zsh", ".command", ".applescript", ".scpt", ".plist",
+                    ".js", ".mjs", ".cjs", ".terminal", ".tool")
+# Folders whose contents the Mac runs as a program when they are opened.
+BUNDLE_SUFFIXES = (".app", ".workflow")
+# Pages a browser runs code in when they are opened (the dashboard serves the
+# Wiki Galaxy's, and a thing's server its own).
+PAGE_SUFFIXES = (".html", ".htm", ".xhtml", ".svg")
+# The wiki's rules, which every later run and conversation reads and obeys.
+RULE_FILES = ("claude.md", "agents.md", "claude.local.md")
+# (After 0.17.1) Files the updater owns (scripts/update.sh) that no honest
+# run writes: the wiki's VERSION, and in dashboard/ everything but the charts
+# list the dashboard's README invites an ask to add to.
+DASHBOARD_WRITABLE = ("dashboard-charts.json",)
+# Seconds a step may take to judge; the settings give the hook 20.
+DEADLINE = 8
+# The longest shell command judged, in words and in characters.
+MAX_WORDS, MAX_COMMAND = 64, 4000
 # A thing's own files under apps/<name>/ that say what its job does.
 JOB_FILES = ("fence.json", "prompt.md", "app.json")
 # Characters a word may hold outside quotes. Everything else outside quotes
@@ -98,8 +150,8 @@ def hook_command(guard: str, python: str = "/usr/bin/python3") -> str:
 def settings(guard: str | None = None) -> dict:
     """The settings that install this hook, for Claude's --settings."""
     command = hook_command(guard or os.path.join(HERE, "fence-guard.py"))
-    return {"hooks": {"PreToolUse": [
-        {"matcher": MATCHER, "hooks": [{"type": "command", "command": command, "timeout": 20}]}]}}
+    return dict(EXTRA_SETTINGS, hooks={"PreToolUse": [
+        {"matcher": MATCHER, "hooks": [{"type": "command", "command": command, "timeout": 20}]}]})
 
 
 def real(path: str) -> str:
@@ -122,17 +174,30 @@ def fold(name: str) -> str:
     return unicodedata.normalize("NFKC", unicodedata.normalize("NFKC", name).casefold())
 
 
+_LISTED: dict = {}
+
+
+def listed(parent: str) -> tuple:
+    """(names, folded names) of a folder, read once per step."""
+    if parent not in _LISTED:
+        names = os.listdir(parent)
+        _LISTED[parent] = (names, [fold(n) for n in names])
+    return _LISTED[parent]
+
+
 def entry_name(parent: str, part: str) -> str:
     """The name the disk itself gives the entry `part` reaches in `parent`."""
     try:
-        names = os.listdir(parent)
+        names, folded = listed(parent)
         if part in names:
             return part
         want = os.lstat(os.path.join(parent, part))
     except OSError:
         return part
     f = fold(part)
-    for n in sorted(names, key=lambda n: fold(n) != f):
+    alike = [n for n, g in zip(names, folded) if g == f]
+    # (after 0.17.1) every other name is tried only in a small folder
+    for n in alike + ([n for n in names if n not in alike] if len(names) <= 2000 else []):
         try:
             s = os.lstat(os.path.join(parent, n))
         except OSError:
@@ -208,11 +273,16 @@ def write_refusal(path: str, vault: str) -> str | None:
         return "a run with nobody watching never writes a hidden file or folder"
     if low[0] in ("scripts", "hub"):
         return f"a run with nobody watching never writes into {low[0]}/"
-    if low[-1].endswith(PROGRAM_SUFFIXES):
+    if low[-1].endswith(PROGRAM_SUFFIXES) or any(p.endswith(BUNDLE_SUFFIXES) for p in low):
         return "a run with nobody watching never writes a program file"
-    if low[0] == "dashboard" and (low[-1] == "run-settings.json" or "vendor" in low
-                                  or low[-1].endswith((".html", ".htm", ".js"))):
-        return "a run with nobody watching never changes the dashboard's own files"
+    if low[-1].endswith(PAGE_SUFFIXES):
+        return "a run with nobody watching never writes a web page, which could run code when it is opened"
+    if low[-1] in RULE_FILES or low[-1] == "_template.md":
+        return "a run with nobody watching never changes the wiki's rules or templates"
+    if low == ["version"]:
+        return "a run with nobody watching never changes the wiki's VERSION, which Moblee's updater keeps"
+    if low[0] == "dashboard" and not (len(low) == 2 and low[1] in DASHBOARD_WRITABLE):
+        return "a run with nobody watching never changes the dashboard's own files, its charts list apart"
     if low[0] == "apps" and len(low) == 3 and low[2] in JOB_FILES:
         return "a run with nobody watching never changes what a thing's job does"
     if low[0] == "outputs" and len(low) >= 2 and (low[1] == "dashboard-runs.log" or low[1] == "dashboard-audit"):
@@ -325,6 +395,42 @@ def paths_ok(words: list, cwd: str, vault: str, write: bool = False, hidden_ok: 
     return None
 
 
+def move_refusal(srcs: list, dest: str, cwd: str, vault: str) -> str | None:
+    """(After 0.17.1) A move (mv or git mv) moves plain files only, never a
+    folder or a link, and never onto a file that is there already. Each file
+    it takes away and each file it makes is held to the walls a write is held
+    to, by the path it ends at, since the walls name paths."""
+    if not srcs:
+        return "a move here names the files and where they go"
+    targets = []
+    d = os.path.abspath(os.path.join(cwd, dest))
+    into = os.path.isdir(d) and not os.path.islink(d)
+    if not into and len(srcs) > 1:
+        return "a move of several files goes into a folder that is there already"
+    if not into and os.path.lexists(d):
+        return f"{dest} is there already, and a move never replaces a file"
+    for w in srcs:
+        s = os.path.abspath(os.path.join(cwd, w))
+        try:
+            st = os.lstat(s)
+        except OSError:
+            return f"{w} is not there to move"
+        if not stat.S_ISREG(st.st_mode):
+            return f"{w} is not a plain file, and a move here moves plain files only, never a folder or a link"
+        t = os.path.join(real(d), os.path.basename(s)) if into else real(d)
+        if into and os.path.lexists(t):
+            return f"{os.path.basename(s)} is in {dest} already, and a move never replaces a file"
+        targets.append((w, real(s)))
+        targets.append((dest, t))
+    for w, p in targets:
+        if not within(p, vault):
+            return f"{w} is outside the wiki"
+        why = write_refusal(p, vault)
+        if why:
+            return f"{w}: {why}"
+    return None
+
+
 # git: for each subcommand, the options it may take, exactly or by how they
 # start. Anything else beginning with - is refused, so --output, --no-index,
 # -F, --file, --amend, --no-verify, --pathspec-from-file and the rest never pass.
@@ -394,8 +500,10 @@ def git_refusal(words: list, cwd: str, vault: str) -> str | None:
         else:
             return f"git {sub} {w} is not an option a run with nobody watching may use"
         i += 1
-    if sub in ("add", "mv"):
-        return paths_ok(plain, cwd, vault, write=(sub == "mv"))
+    if sub == "mv":
+        return move_refusal(plain[:-1], plain[-1] if plain else "", cwd, vault)
+    if sub == "add":
+        return paths_ok(plain, cwd, vault)
     # a revision (HEAD~2, a commit, HEAD:wiki/page.md) or a path in the wiki
     for w in plain:
         if ":" in w:
@@ -410,7 +518,11 @@ def bash(command: str, cwd: str, vault: str) -> str | None:
         return "no command"
     if real(cwd or "") != vault:
         return "the shell is not in the wiki's own folder"
+    if len(command) > MAX_COMMAND:
+        return f"a command here is at most {MAX_COMMAND} characters"
     words = words_of(command)
+    if words is not None and len(words) > MAX_WORDS:
+        return f"a command here is at most {MAX_WORDS} words; do the work in smaller steps"
     if words is None:
         return ("one plain command at a time: no chains, pipes, redirections, $, backticks, "
                 "wildcards, cd or a word that starts with =")
@@ -438,7 +550,7 @@ def bash(command: str, cwd: str, vault: str) -> str | None:
         rest = words[1:]
         if len(rest) < 2 or any(w.startswith("-") for w in rest):
             return "mv takes the files and where they go, and no options"
-        why = paths_ok(rest, cwd, vault, write=True)
+        why = move_refusal(rest[:-1], rest[-1], cwd, vault)
         if why:
             return why
         for w in rest:
@@ -542,6 +654,9 @@ def write_arg_refusal(value: str, cwd: str, vault: str, under: str | None = None
         return f"{value} is outside the wiki"
     if under and (folded_parts(p, vault) or [""])[0] != under:
         return f"{value}: a script's output here goes only inside {under}/"
+    if os.path.isdir(os.path.join(cwd, value)):
+        # (after 0.17.1) a script never gets a folder to move or replace
+        return f"{value} is a folder, and a script here is given files only"
     why = write_refusal(p, vault)
     return f"{value}: {why}" if why else None
 
@@ -618,13 +733,65 @@ def verdict(event: dict) -> str | None:
         return bash(inp.get("command"), cwd, vault)
     if tool in FILE_TOOLS:
         return file_tool(tool, inp, cwd, vault, reads)
-    return None
+    if tool == "Skill":
+        return skill_refusal(inp, vault, reads)
+    if tool in HARMLESS_TOOLS:
+        return None
+    # (after 0.17.1) every other tool, known today or added to Claude later:
+    # another way to run a command, to schedule, to start a helper or to send
+    return f"the {str(tool)[:60]} tool is not one a run with nobody watching may use"
+
+
+# A command a skill asks Claude to run as it loads: !`...` in a line, or a
+# fenced block opened with ```!. Claude runs it before any hook sees it.
+SKILL_SHELL = re.compile(r"!`|^\s*(```|~~~)\s*!", re.MULTILINE)
+
+
+def skill_refusal(inp: dict, vault: str, reads: list) -> str | None:
+    """A skill installed in a folder this run may read (the Ask box names the
+    installed skills) or in the wiki's own .claude/skills, by a plain name,
+    whose files ask Claude to run no command as it loads. Nothing else: not a
+    skill built into Claude, nor a plugin's, which this file cannot read."""
+    name = inp.get("skill")
+    if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}", name) or ".." in name:
+        return "a skill here is one of the owner's installed skills, named plainly"
+    for folder in reads + [os.path.join(vault, ".claude", "skills")]:
+        home = real(os.path.join(folder, name))
+        if not within(home, real(folder)) or not os.path.isfile(os.path.join(home, "SKILL.md")):
+            continue
+        seen = 0
+        for top, dirs, files in os.walk(home):
+            for f in files:
+                if not f.lower().endswith(".md"):
+                    continue
+                seen += 1
+                if seen > 200:
+                    return f"the {name} skill holds too many pages to be checked"
+                try:
+                    with open(os.path.join(top, f), encoding="utf-8", errors="replace") as fh:
+                        text = fh.read(2_000_000)
+                except OSError:
+                    return f"the {name} skill could not be read to be checked"
+                if SKILL_SHELL.search(text):
+                    return (f"the {name} skill runs a command as it loads, which a run with nobody watching "
+                            "never does")
+        return None
+    return (f"{name} is not one of the owner's installed skills; a skill built into Claude or from a plugin "
+            "is not one a run with nobody watching may use")
 
 
 def main() -> int:
     if sys.argv[1:] == ["--settings"]:
         print(json.dumps(settings()))
         return 0
+    def out_of_time(*_):
+        # (after 0.17.1) a step not judged in time is refused
+        sys.stderr.write("Refused by Moblee's fence: the step took too long to check. Do it in smaller steps "
+                         "inside the wiki, or say in one line what could not be done.\n")
+        sys.stderr.flush()
+        os._exit(2)
+    signal.signal(signal.SIGALRM, out_of_time)
+    signal.alarm(DEADLINE)
     try:
         event = json.loads(sys.stdin.read() or "{}")
         why = verdict(event if isinstance(event, dict) else {})

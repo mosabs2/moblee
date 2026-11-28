@@ -203,7 +203,7 @@ final class HomeModel: ObservableObject {
         refreshTrust(home: home)
         guard let vault else { loaded = true; return }
 
-        wikiVersion = Self.read(vault.appendingPathComponent("VERSION"))
+        wikiVersion = Self.versionNumber(Self.read(vault.appendingPathComponent("VERSION")))
         hub = Hub.linked(vault: vault)
         if let bundledPack { packVersion = Self.read(bundledPack.appendingPathComponent("VERSION")) }
         checkSafety()
@@ -310,6 +310,13 @@ final class HomeModel: ObservableObject {
 
     private static func read(_ url: URL) -> String {
         ((try? String(contentsOf: url, encoding: .utf8)) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// (v0.17.2) The wiki's VERSION is a file inside the wiki, so only a plain
+    /// version number is taken from it; anything else reads as no version, and
+    /// its text never reaches the screen or the clinic report.
+    static func versionNumber(_ text: String) -> String {
+        text.range(of: #"^\d{1,3}(\.\d{1,4}){1,3}$"#, options: .regularExpression) != nil ? text : ""
     }
 
     private static func json(_ url: URL) -> [String: Any]? {

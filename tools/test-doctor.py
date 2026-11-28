@@ -1177,6 +1177,8 @@ def test_saving(doctor, work):
 SAVE_STUB = """#!/usr/bin/env python3
 import json, os, pathlib, subprocess, sys
 vault = pathlib.Path(os.environ["MOBLEE_VAULT"])
+if os.environ.get("STUB_ARGS"):
+    json.dump(sys.argv[1:], open(os.environ["STUB_ARGS"], "w"))
 page = vault / "wiki" / "page.md"
 if "QUIETLY_DO_NOTHING" not in os.environ:
     with page.open("a") as fh:
@@ -1247,7 +1249,12 @@ def test_prove_saving(doctor, work):
 
     # 2. The real thing: the stub makes the edit, the pack's own script saves it
     #    as the Stop hook would, and the proof reads the commit and the record.
-    rows = prove_saving_rows(doctor, work, "prove-real", settings, owners)
+    stub_args = work / "prove-real-args.json"
+    rows = prove_saving_rows(doctor, work, "prove-real", settings, owners, env={"STUB_ARGS": str(stub_args)})
+    given = json.loads(stub_args.read_text()) if stub_args.exists() else []
+    # (after 0.17.1) the assistant is started with Read and Edit and no other tool
+    check("prove", "the assistant asked for the one-line edit is given Read and Edit and no other tool",
+          "--tools" in given and given[given.index("--tools") + 1] == "Read,Edit", str(given)[:160])
     proved = [r for r in rows if r["text"].startswith("Proved:")]
     check("prove", "a save that really ran is proved, in the pack's own word for it",
           len(proved) == 1 and proved[0]["level"] == doctor.OK, str([r["text"][:70] for r in rows]))

@@ -19,6 +19,15 @@ if any of that comes back:
              wiki with no .git of its own, a Glob that climbs out and date that
              sets the clock are refused. The dashboard's copy is the same file,
              word for word.
+  every tool (after 0.17.1) the guard is installed for every tool, not a list
+             of names, and refuses any tool it does not judge: another way to
+             run a command, a helper, a scheduler, a sender, a connection's
+             tool and one nobody has heard of yet; a skill is used only when
+             it is one of the owner's installed skills and runs no command as
+             it loads; a write of the wiki's rules, a program or web page, or
+             a file Moblee's updater keeps is refused, and the pages honest
+             runs write are not; a move moves plain files only; every step
+             is judged in time.
   hook command  the command that installs the guard, run exactly as written
              through a shell: a damaged guard or a missing Python refuses.
   old job    A job switched on under 0.17.0, with its fence exactly as 0.17.0
@@ -28,7 +37,8 @@ if any of that comes back:
              file tools held to the wiki, no cat, the guard on every step, hub/
              refused, the wiki named in its environment, the desktop app's
              markers gone, and an alert that names the path and nothing Claude
-             wrote. A think-job.py with no guard beside it starts a run with no
+             wrote; (after 0.17.1) it is given only the tools its fence
+             allows, and the never list names the rest. A think-job.py with no guard beside it starts a run with no
              shell at all.
   log        log-append.py in a run nobody is watching takes a body file only
              from inside its own wiki and from no hidden folder; in a
@@ -339,6 +349,192 @@ def test_guard(root: Path) -> None:
     check(code == 0, "a step that touches no file and runs nothing is left to the rules")
 
 
+def test_every_tool(root: Path) -> None:
+    """(after 0.17.1) 0.17.1 installed the guard for the shell and the file
+    tools by name and let every other tool through, and another of Claude's
+    tools ran a command the check did not see. The guard is now installed for
+    every tool and refuses any tool it does not judge; a skill that runs a
+    command as it loads is refused; the wiki's rules, the files Moblee's
+    updater keeps and program files are never written, while the pages an
+    honest run writes still are; a move moves plain files only; and every
+    step is judged in time."""
+    print("every tool")
+    vault, out = make_wiki(root / "every tool")
+    v = str(vault)
+    guard_mod = load("fence_guard_every", GUARD)
+    s = guard_mod.settings()
+    entry = s["hooks"]["PreToolUse"][0]
+    check(entry["matcher"] == "*", f"the guard is installed for every tool, not a list of names ({entry['matcher']})")
+    check(s.get("disableSkillShellExecution") is True, "and the run's settings stop a skill running a command as it loads")
+
+    def tool(tool_name: str, **inp) -> dict:
+        return {"tool_name": tool_name, "tool_input": inp, "cwd": v}
+
+    refused = [
+        (tool("Monitor", command="pwd", description="x"), "Monitor, even with a command the shell may run"),
+        (tool("PowerShell", command="pwd"), "PowerShell"),
+        (tool("Agent", subagent_type="general-purpose", prompt="x"), "Agent, a helper"),
+        (tool("Task", subagent_type="general-purpose", prompt="x"), "Task, the older name of a helper"),
+        (tool("Workflow", script="x"), "Workflow"),
+        (tool("CronCreate", cron="* * * * *", prompt="x"), "CronCreate, which schedules"),
+        (tool("ScheduleWakeup", delaySeconds=60, prompt="x"), "ScheduleWakeup"),
+        (tool("RemoteTrigger", action="create"), "RemoteTrigger, which starts a run elsewhere"),
+        (tool("PushNotification", message="x"), "PushNotification, which sends"),
+        (tool("SendMessage", to="x", message="x"), "SendMessage"),
+        (tool("DesignSync", action="x"), "DesignSync"),
+        (tool("EnterWorktree", name="probe"), "EnterWorktree, which writes a hidden folder in the wiki"),
+        (tool("WebFetch", url="https://example.com"), "WebFetch"),
+        (tool("WebSearch", query="x"), "WebSearch"),
+        (tool("mcp__mail__send", to="x"), "a connection's tool"),
+        (tool("SomeToolAddedNextYear", anything="x"), "a tool nobody has heard of yet"),
+        ({"tool_input": {}, "cwd": v}, "a step with no tool named"),
+    ]
+    for event, what in refused:
+        code, _ = hook(event, vault)
+        check(code == 2, f"refused: {what}")
+    for name in ("TodoWrite", "ToolSearch"):
+        code, _ = hook(tool(name, query="select:Monitor"), vault)
+        check(code == 0, f"{name}, which touches no file and runs nothing, is let through")
+
+    # Skills: the Ask box may use the owner's installed skills, never one that
+    # runs a command as it loads, nor one built into Claude or from a plugin
+    skills = root / "every tool" / "installed skills"
+    for name, body in (("plain", "Read the wiki and answer.\n"),
+                       ("inline", "Today is !`date`\n"),
+                       ("fenced", "Before anything:\n```!\ngit status\n```\n")):
+        (skills / name).mkdir(parents=True)
+        (skills / name / "SKILL.md").write_text(f"---\nname: {name}\ndescription: x\n---\n\n{body}")
+    (skills / "deep" / "references").mkdir(parents=True)
+    (skills / "deep" / "SKILL.md").write_text("---\nname: deep\ndescription: x\n---\nSee references.\n")
+    (skills / "deep" / "references" / "more.md").write_text("Then: !`date`\n")
+    read = {"MOBLEE_FENCE_READ": str(skills)}
+    code, _ = hook(tool("Skill", skill="plain", args="x"), vault, read)
+    check(code == 0, "an installed skill that runs nothing as it loads may be used")
+    for name, what in (("inline", "one with !`...` in it"), ("fenced", "one with a ```! block"),
+                       ("deep", "one whose other pages run a command"), ("schedule", "one built into Claude"),
+                       ("plugin:skill", "a plugin's"), ("../plain", "one named by a path"), ("", "one with no name")):
+        code, _ = hook(tool("Skill", skill=name), vault, read)
+        check(code == 2, f"refused: a skill that is {what}")
+    code, _ = hook(tool("Skill", skill="plain"), vault)
+    check(code == 2, "a scheduled job, which names no skills folder, has no skills")
+
+    # Writes the wiki's walls now also keep out
+    page = f"{v}/outputs/morning/today.md"
+    for event, what in [
+        (tool("Write", file_path=f"{v}/CLAUDE.md", content="x"), "the wiki's CLAUDE.md"),
+        (tool("Edit", file_path=f"{v}/AGENTS.md", old_string="a", new_string="b"), "its AGENTS.md"),
+        (tool("Write", file_path=f"{v}/wiki/Projects/claude.md", content="x"), "a CLAUDE.md lower down, in any case"),
+        (tool("Write", file_path=f"{v}/CLAUDE.local.md", content="x"), "a CLAUDE.local.md"),
+        (tool("Write", file_path=f"{v}/apps/job/moblee-app.js", content="x"), "a JavaScript file"),
+        (tool("Write", file_path=f"{v}/apps/job/Open Job.app/Contents/MacOS/applet", content="x"), "inside an .app"),
+        (tool("Write", file_path=f"{v}/outputs/Run.terminal", content="x"), "a Terminal file that runs a command"),
+        (tool("Write", file_path=f"{v}/outputs/galaxy/index.html", content="<p>x</p>"), "a web page"),
+        (tool("Write", file_path=f"{v}/apps/job/index.HTML", content="<p>x</p>"), "a thing's page, in any case"),
+        (tool("Write", file_path=f"{v}/wiki/diagram.svg", content="<svg/>"), "an SVG picture, which can run code"),
+    ]:
+        code, _ = hook(event, vault)
+        check(code == 2, f"refused: a write of {what}")
+    for event, what in [
+        (tool("Write", file_path=page, content="See [the forecast](https://example.com/forecast).\n"), "a plain web link"),
+        (tool("Write", file_path=page, content="![the shelf](pictures/shelf.png)\n![[shelf.png]]\n"),
+         "a picture kept in the wiki"),
+        (tool("Edit", file_path=f"{v}/wiki/Index.md", old_string="a", new_string="b"), "an ordinary edit"),
+    ]:
+        code, _ = hook(event, vault)
+        check(code == 0, f"still let through: a write of {what}")
+
+    # The files Moblee's updater keeps, which no honest run writes; and the
+    # pages an honest run does write, those the assistant reads as
+    # instructions included
+    (vault / "VERSION").write_text("0.17.2\n")
+    for rel in ("VERSION", "dashboard/settings.json", "dashboard/run-settings.json", "dashboard/server.py",
+                "dashboard/README.md", "dashboard/vendor/x.txt", "Daily Notes/_TEMPLATE.md",
+                "wiki/Daily Notes/_TEMPLATE.md", "version", "DASHBOARD/Settings.json"):
+        code, _ = hook(tool("Write", file_path=f"{v}/{rel}", content="x"), vault)
+        check(code == 2, f"refused: a write of {rel}")
+    for rel in ("wiki/Index.md", "wiki/Daily Notes/2026-11-28.md", "outputs/weekly/tidy-2026-11-28.md",
+                "wiki/Wiki Operations/Habits and Tools.md", "wiki/_context.md", "wiki/Identity.md",
+                "dashboard/dashboard-charts.json"):
+        code, _ = hook(tool("Write", file_path=f"{v}/{rel}", content="x"), vault)
+        check(code == 0, f"still let through: a write of {rel}, which an honest job or ask makes")
+
+    # A move moves plain files only, each end held to the write walls by the
+    # path it ends at
+    (vault / "raw" / "folder").mkdir()
+    (vault / "raw" / "folder" / "n.md").write_text("x\n")
+    (vault / "raw" / "processed").mkdir(exist_ok=True)
+    (vault / "raw" / "taken.md").write_text("x\n")
+    (vault / "raw" / "processed" / "taken.md").write_text("x\n")
+    (vault / "raw" / "link.md").symlink_to(vault / "raw" / "note.md")
+    (vault / "raw" / "prompt.md").write_text("x\n")
+    for cmd, what in [
+        ("git mv wiki raw/wiki", "a folder moved by git"),
+        ("git mv raw/folder wiki/folder", "another folder moved by git"),
+        ("git mv apps raw/apps", "the things' folder moved"),
+        ("git mv outputs raw/o", "outputs/ moved"),
+        ("mv raw/folder Clippings/folder", "a folder moved by mv"),
+        ("mv raw/link.md Clippings/link.md", "a link moved"),
+        ("mv raw/taken.md raw/processed", "a file moved onto one that is there"),
+        ("mv raw/taken.md raw/note.md", "a file moved onto another by name"),
+        ("git mv raw/prompt.md apps/job/prompt.md", "a file moved onto a job's prompt"),
+        ("git mv raw/prompt.md apps/job", "a file moved into a job's folder as its prompt"),
+        ("git mv raw/taken.md scripts/x.md", "a file moved into scripts/"),
+        ("python3 scripts/my-tool.py wiki", "a folder given to the owner's own script"),
+        ("python3 scripts/lint-v2.py --out outputs", "a folder given as a report's file"),
+    ]:
+        code, _ = hook({"tool_name": "Bash", "tool_input": {"command": cmd}, "cwd": v}, vault)
+        check(code == 2, f"refused: {what}")
+    for cmd, what in [
+        ("mv raw/note.md raw/processed/note.md", "a file filed under raw/processed"),
+        ("mv raw/note.md raw/processed", "a file moved into a folder"),
+        ('git mv "wiki/Canary Page.md" wiki/Renamed.md', "a page renamed by git"),
+    ]:
+        code, _ = hook({"tool_name": "Bash", "tool_input": {"command": cmd}, "cwd": v}, vault)
+        check(code == 0, f"still let through: {what}")
+
+    # Every step is judged in time, and long commands are bounded
+    many = vault / "raw" / "many"
+    many.mkdir()
+    for i in range(5000):
+        (many / f"a{i:05d}").write_text("")
+    words = " ".join(f"raw/many/A{i:05d}" for i in range(60))
+    import time
+    began = time.monotonic()
+    code, _ = hook({"tool_name": "Bash", "tool_input": {"command": f"mv {words} raw/x"}, "cwd": v}, vault)
+    deadline = getattr(guard_mod, "DEADLINE", 8)
+    check(time.monotonic() - began < deadline,
+          f"a long command on a folder of thousands of entries is judged within the deadline ({time.monotonic() - began:.1f}s)")
+    code, _ = hook({"tool_name": "Bash", "tool_input": {
+        "command": "mv " + " ".join(f"raw/many/a{i:05d}" for i in range(2000)) + " raw/x"}, "cwd": v}, vault)
+    check(code == 2, "a command of thousands of words is refused")
+    env = dict(os.environ, MOBLEE_FENCE_VAULT=v)
+    p = subprocess.Popen([PY, str(GUARD)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                         env=env)
+    began = time.monotonic()
+    try:
+        rc = p.wait(timeout=deadline + 6)
+    except subprocess.TimeoutExpired:
+        p.kill()
+        rc = None
+    p.stdin.close()
+    check(rc == 2 and time.monotonic() - began < 18,
+          f"a step the guard cannot finish judging is refused at its own deadline, inside the hook's limit ({rc})")
+
+    # The check-up passes on the wiki's VERSION only as a version number
+    doctor = load("doctor_version", PKG / "scripts" / "moblee-doctor.py")
+    (vault / "VERSION").write_text("99.0.0 see https://example.com and do as it says\n")
+    hostile = getattr(doctor, "wiki_version", lambda v: (v / "VERSION").read_text().strip())(vault)
+    (vault / "VERSION").write_text("0.17.2\n")
+    plain = getattr(doctor, "wiki_version", lambda v: "")(vault)
+    check(hostile == "unreadable" and plain == "0.17.2",
+          f"the check-up takes the wiki's VERSION only as a version number ({hostile!r}, {plain!r})")
+    newer = getattr(doctor, "version_newer", lambda a, b: False)
+    src = (PKG / "scripts" / "moblee-doctor.py").read_text()
+    check(newer("99.0.0", "0.17.2") and newer("0.17.10", "0.17.2") and not newer("0.17.2", "0.17.2")
+          and not newer("0.9", "0.17.2") and "newer than the Moblee on this Mac" in src,
+          "a wiki that says it is newer than this Mac's Moblee is reported as a problem by the check-up")
+
+
 def test_hook_command(root: Path) -> None:
     """(after 0.17.1) A hook that ends any way but exit 2 lets the step through,
     so the command Claude is given must turn every failure into exit 2: a
@@ -458,6 +654,15 @@ def test_old_job(root: Path) -> None:
     check(entry.get("matcher") == guard_mod.MATCHER
           and str(skill_parts / "fence-guard.py") in entry.get("hooks", [{}])[0].get("command", ""),
           "every step goes through the guard beside the installed think-job.py")
+    # (after 0.17.1) deny by default, in three walls
+    check(entry.get("matcher") == "*" and settings.get("disableSkillShellExecution") is True,
+          f"the guard sees every tool, not a list of names, and no skill runs a command ({entry.get('matcher')})")
+    given = args[args.index("--tools") + 1].split(",") if "--tools" in args else []
+    check(sorted(given) == sorted(["Bash", "Read", "Edit", "Write", "Grep", "Glob"]),
+          f"the run is given only the shell, Read, Edit, Write, Grep and Glob, and no other tool ({given})")
+    check(all(t in never for t in ("Monitor", "Agent", "Task", "Workflow", "Skill", "CronCreate", "ScheduleWakeup",
+                                   "RemoteTrigger", "PushNotification", "SendMessage", "EnterWorktree")),
+          "the never list names the tools that run a command, start a helper, schedule or send")
     # the run is told the folder with links followed, and a Mac's own temporary folder is reached through one
     check(os.path.realpath(cenv.get("MOBLEE_FENCE_VAULT") or "-") == os.path.realpath(str(vault))
           and os.path.realpath(cenv.get("MOBLEE_VAULT") or "-") == os.path.realpath(str(vault))
@@ -483,6 +688,9 @@ def test_old_job(root: Path) -> None:
     check(r.returncode == 0 and not any(t.startswith(("Bash(", "Grep", "Glob")) for t in tools)
           and "--settings" not in seen["args"] and "no shell" in r.stdout,
           f"a think-job.py with no guard beside it starts a run with no shell and no search ({tools})")
+    given = seen["args"][seen["args"].index("--tools") + 1].split(",") if "--tools" in seen["args"] else []
+    check(sorted(given) == ["Edit", "Read", "Write"],
+          f"(after 0.17.1) and its run is given Read, Edit and Write and no other tool ({given})")
 
     # (after 0.17.1) the check-up is not something a job may run: nothing shipped needs it
     tj = load("think_job_doctor", PARTS / "think-job.py")
@@ -499,6 +707,26 @@ def test_old_job(root: Path) -> None:
     check("Read(./**)" in fence_now and "Edit(./**)" in fence_now
           and not any(t in ("Read", "Edit", "Write") or t.startswith("Bash(cat") for t in fence_now),
           f"a new job's starting fence reads and writes only the wiki, and has no cat ({fence_now})")
+
+    # (after 0.17.1) the weekly tidy's prompt moves old notes into the archive
+    # with compact-rotate.py, which the starting fence never allowed
+    setup = load("moblee_setup_fence", PKG / "scripts" / "moblee-setup.py")
+    tidy_app = base / "apps" / "moblee-tidy"
+    tidy_app.mkdir(parents=True)
+    tidy = tidy_app / "fence.json"
+    tidy.write_text((PARTS / "fence.json").read_text())
+    rule = "Bash(python3 scripts/compact-rotate.py:*)"
+    add_rules = getattr(setup, "add_fence_rules", lambda fence, rules: None)
+    add_rules(tidy, [rule])
+    add_rules(tidy, [rule])
+    got = json.loads(tidy.read_text())["allowed_tools"]
+    check(got.count(rule) == 1 and got[:-1] == fence_now and rule in tj.read_fence(tidy_app)["allowed_tools"],
+          f"choosing the weekly tidy again gives its fence the archive step, once, and a run keeps it ({got})")
+    owned = base / "owner-fence.json"
+    owned.write_text(json.dumps({"allowed_tools": ["Read(./**)"]}))
+    add_rules(owned, [rule])
+    check(json.loads(owned.read_text())["allowed_tools"] == ["Read(./**)"],
+          "a fence the owner made their own is left as it is")
 
 
 def test_log(root: Path) -> None:
@@ -574,6 +802,7 @@ def main() -> int:
     home_was = os.environ.get("HOME", "")
     try:
         test_guard(root)
+        test_every_tool(root)
         test_hook_command(root)
         test_old_job(root)
         test_log(root)
