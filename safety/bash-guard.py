@@ -22,6 +22,14 @@ spelled:
                       filter-branch, stash, restore, checkout of paths,
                       commit --amend, reflog expire, gc --prune, force-push
                       and branch/tag deletion
+  * the owner's acts — installing, taking a wiki on, switching a job on, and
+                      handing a run to the Terminal app (open, osascript,
+                      Shortcuts, Automator, Swift, Terminal's own program)
+
+What this is, plainly: it catches the ordinary ways an assistant might run
+these by mistake. It reads command text, and a command-text check can never
+be complete, so it is not a wall against a program deliberately getting
+round it on the owner's own Mac.
 
 What it deliberately lets through:
 
@@ -137,6 +145,7 @@ started inside a build folder sees no vault there; the recorded vault stays
 protected by its absolute path.
 """
 import ast
+import bisect
 import hashlib
 import json
 import os
@@ -160,6 +169,13 @@ VERSION = "v5.4"
 # temp-file exemption. The Moblee Hub's own tools get no allowance of their
 # own: they come from other members, and its update tool passes the ordinary
 # scan as written.
+# December 2026, still v5.4: after a heredoc whose delimiter was in quotes
+# (<<'EOF', <<"EOF"), every later line was taken as that heredoc's body, so no
+# later step was read as a command. An attack review of that fix then hid
+# steps behind a delimiter read short (<<EOF-1, <<E'O'F), a close line matched
+# loosely (a tab, a space or a carriage return ignored), a `<<` inside a quote
+# opened on an earlier line, and $( ) in an unquoted body. Heredocs are now
+# read as the shell reads them, and doubt hides nothing. See read_heredocs.
 MAX_DEPTH = 6
 MAX_FILE_BYTES = 512 * 1024
 MAX_HASH_BYTES = 4 * 1024 * 1024
@@ -173,8 +189,8 @@ KNOWN_SAFE_SHA256 = {
     "0da0d35e4131214cac6564771278bf44f726ac30f672fdf6d5882e8cc720be9a": "extras/recall/recall-inject.py",
     "1f6251657d9ac39d61f342e2739ceab9268e88fe56a47f2327798454bad05f69": "extras/recall/recall.py",
     "a4294253dcd091c30997668bd55ce359076597de23e4bf341e690168373ea65c": "learning-path/moblee-tip.sh",
-    "a1ac3c60958ed24ac8173ba0b2d6b3f47e6aa358c2ec2098980454f3a66da102": "safety/install-safety.py",
-    "0231ef56fac8fd6ff739660397254c828ca93feefe04d8bb9d2772f30557c14e": "safety/test-guard.py",
+    "2ed93d449ff380db30307d1744cf4fa820ee78266a2fa2cb6585450c47ecd931": "safety/install-safety.py",
+    "a1ed8fc7cfad7a743a7e130d3dac2945478260509f16fc70cd4af8806409de3b": "safety/test-guard.py",
     "8a5524c075c8643ba9606bcf6243bd94523078dd504d76b52f0b629296be5ad0": "scripts/add-habits-page.py",
     "4b2f688c92a7b56fb2fc98c25a922ecf958b77b13659173e0b86cfa336aff211": "scripts/add-identity.py",
     "e0a74cf640a0a76f0bfedade668fe7cf65042e3c790c0c2e4b4ccbc6525b65ab": "scripts/add-reference-pages.py",
@@ -182,20 +198,20 @@ KNOWN_SAFE_SHA256 = {
     "0887660d33b9b383645a584aaf3aa2e16cc1448b850561a215f849fe135e7b78": "scripts/compact-rotate.py",
     "da81e2b4562fb596983119ea35a73a2e9738d9b2774b1aef0bac4326a9091b06": "scripts/hooks/post-commit",
     "ae5d3e46b97404717a53d890b40e1b11e44fe1df547298387a9e48990af4136d": "scripts/hooks/pre-commit",
-    "41f250df9ce19f0b0118ea0775877732102b5da4864531e72321c7587678ba79": "scripts/install-learning-path.py",
-    "e6526d9d84ff88e7c3c581064c67fbcd71c94ffeaf69b439e48b7413f40148ba": "scripts/install-schedule.sh",
+    "dcf92ec50172df3066d8fffa5414fc5936402e063cca503e90793a9581273caf": "scripts/install-learning-path.py",
+    "e1de2caba0c8e168fe7863790b17f035f8e99a8ca1bcd3391886ee37e09bf26c": "scripts/install-schedule.sh",
     "02489acc9c4559728a9195ca41621eab26324b2b013818a75f35c6aa181b5660": "scripts/install-skills.sh",
-    "62024ece7ac189525ee033c922a624f1a57feddf10788443c3a7948282dad52c": "scripts/install.sh",
-    "1d3ea315d1875f755473a05dcb094965c9f5697b4a3b414bac7fe1bc45c21caa": "scripts/job-switch.py",
+    "c45d14879163aa0a729a685df5cd4d2109243a81164dfe9d6b8a1951dc28c892": "scripts/install.sh",
+    "cf3f15de8016bc06e3e1db47927ddec5da840e5926b15b928b8001759e3659e2": "scripts/job-switch.py",
     "aea04e2f4b23d1fe669649f7b7847fec941de0dfa8ed54a799739c72b8dcdc73": "scripts/lint-v2.py",
     "95e795c54a8f39cb8a3ba3b4c6993ea6072e45731028dc98cd566a733f4edf29": "scripts/log-append.py",
-    "be1fb5cb945e912e32b5573ff9dd559875ef3cc5598322ea74871b7c124a118c": "scripts/moblee-doctor.py",
-    "b5db4208543dc86e8c62bd6e75ec968703eecae1a962cacdf686a2b3e7a59438": "scripts/moblee-setup.py",
+    "11744dc08848eaf9d6cf8c809da8896ae7b56907bfdcc8f1aed7c6e369568c70": "scripts/moblee-doctor.py",
+    "2b93174556de3807ee11582b6a1c6bbc1bd8e60c81f9e8992a9ffba367c7f582": "scripts/moblee-setup.py",
     "82173181e80719f2ff0311d0cefa7f592f12b7ec2439688eb9a624040459cda9": "scripts/patch-claude-md.py",
     "8d1c998cdd9208de0909e6c4b4d68b5ac667466ce2acb3c1a9ba81fbef3febda": "scripts/seed-memory.py",
     "a9adc180414697c74b671809222155e048cac776dda5dd5f165fdf7d382f2a24": "scripts/test-patch-claude-md.py",
     "3f611bcba48f9416790d74fe1202c56c4acbacf0b724d9bc4668fef8c880643b": "scripts/turn-end-commit.py",
-    "d824e1bf6ad9965b01ac2311492e572e96fb1c407b092219eed3d868150712d9": "scripts/update.sh",
+    "a62f1d5932669728d6c11aa73fefee86ef562eb2d84170c11483a9e580812813": "scripts/update.sh",
     "83c917abdf8982e35cdef6570f47a9afe1ae23a8bbcc0a432f2de6dec3b40107": "scripts/vault-gate.py",
     "ebecd70937e2dc3b7f31e15877d0e718df2d4bf532146878c9f832e5a6998414": "scripts/vault-orient-preflight.sh",
     "5506f733bb7c75c57fb3f5cc534696bb5a0180719b7f1d060815bf035acf1eba": "scripts/vault.sh",
@@ -208,7 +224,7 @@ KNOWN_SAFE_SHA256 = {
     "90584cbb4c1f48899470712aa96f459dd2d927bd90f4143210d59077b6e341e0": "skills/build/parts/sweep.py",
     "ddcb365bcc8b42f97c2f70770c6a50c1c1d73c6175e88edb4587d0bd093f2e54": "skills/build/parts/think-job.py",
     "addfd66b47891d237fb392309b19d1aa33d5b4c90eb2beece4475acb4d5ffbf4": "skills/wiki-to-pdf/render.py",
-    "619ed7e6d4a89a5d84bc095a22cc5437d30d901e72caa66f90426ab1724ea762": "tools/test-build.py",
+    "c67b1eec468335ee4928a77eb4d3e4df24596b2f0cda2d5e9359345145c3e903": "tools/test-build.py",
     "f646bbc2029f01cce0edbca5a93dc0404519aac869c916b3d78b02ea135695fe": "voice/install-voice.py",
 }
 # --- KNOWN_SAFE end ---
@@ -1141,13 +1157,20 @@ def shlex_tokens(text):
     return list(lex)
 
 
+_FALLBACK_RE = re.compile(r"[();<>|&]+|[^\s();<>|&]+")
+
+
 def fallback_tokens(text):
+    # (0.18.0 attack round 3) Separators are split out of words too, so a
+    # stray quote glued to one (`';rm -rf wiki`) cannot hide the command after it.
     out = []
-    for w in text.split():
-        if w and all(ch in PUNCT for ch in w):
+    for w in _FALLBACK_RE.findall(text):
+        if all(ch in PUNCT for ch in w):
             out.append(w)
         else:
-            out.append(w.strip("'\""))
+            w = w.strip("'\"")
+            if w:
+                out.append(w)
     return out
 
 
@@ -1162,12 +1185,14 @@ class Seg(object):
 
 
 class Line(object):
-    __slots__ = ("text", "bodies", "segs")
+    __slots__ = ("text", "bodies", "segs", "live", "alone")
 
-    def __init__(self, text, bodies):
+    def __init__(self, text, bodies, live=None, alone=False):
         self.text = text
         self.bodies = bodies
         self.segs = []
+        self.live = live or []     # commands an unquoted heredoc body runs
+        self.alone = alone         # one physical line, checked on its own
 
 
 def segment(tokens, line):
@@ -1197,94 +1222,393 @@ def segment(tokens, line):
     return [s for s in segs if s.toks or s.redirs]
 
 
-# (v0.9.2) All four spellings bash accepts. The delimiter is whichever group
-# matched: <<\EOF and <<'E-O-F' and <<"END.OF" are as ordinary as <<EOF, and a
-# guard that knows only the last of them can be handed a heredoc it will not
-# read. A quoted delimiter may hold anything but its own quote.
-HEREDOC_RE = re.compile(
-    r"(?<![<\w])<<(?!<)-?\s*(?:"
-    r"\\([A-Za-z_][A-Za-z0-9_]*)"
-    r"|'([^'\n]+)'"
-    r"|\"([^\"\n]+)\""
-    r"|([A-Za-z_][A-Za-z0-9_]*)"
-    r")")
+# ---------------------------------------------------------------- heredocs
+# (December 2026, from an attack review of the first fix) Heredocs are read the
+# way the shell reads them, because a heredoc's body is the one stretch of a
+# command the guard skips as text, and any line the guard wrongly takes for
+# body is a command it never checks. The rules, as bash and zsh apply them:
+#
+#   * `<<` opens a heredoc only where it is code: not inside quotes (including
+#     quotes opened on an earlier line), not in a comment. `<<<` is a
+#     here-string, not a heredoc.
+#   * the delimiter is the whole word after it, up to the first unquoted blank
+#     or one of ;|&<>(), with its quotes removed; it is "quoted" if any part of
+#     it was quoted (<<E'O'F is the delimiter EOF, quoted).
+#   * the body ends only at a line exactly equal to the delimiter. Leading tabs
+#     are stripped for <<- only; spaces and carriage returns are never ignored.
+#
+# Anything outside what this models exactly is doubt, and doubt hides nothing:
+# a heredoc inside $( ), backticks, ${ } or arithmetic, a delimiter with an
+# expansion or a line break in it, a body that never ends, unbalanced quotes,
+# a line ending in a backslash in a body the shell expands, a `case` inside
+# $( ), a comment inside $( ), or a quote inside ${ } (bash and zsh read that
+# differently). Then no line is taken out as body, and every
+# line is also checked as a command on its own, so a quote the guard misplaced
+# cannot fold a later command into a string. That last check can refuse a
+# heredoc body that merely holds a destructive line, which is the price.
+# Bodies are still handed to the interpreter rules either way.
+
+class _Doubt(Exception):
+    """The text holds something the heredoc reader does not model exactly."""
+
+
+_WORD_STOP = set(" \t\n;|&<>()")
+
+
+def _read_delim(text, i):
+    """The heredoc delimiter word at text[i]: (word, quoted, end)."""
+    n = len(text)
+    while i < n and text[i] in " \t":
+        i += 1
+    start, out, quoted = i, [], False
+    while i < n and text[i] not in _WORD_STOP:
+        ch = text[i]
+        if ch == "\\":
+            if i + 1 >= n or text[i + 1] == "\n":
+                raise _Doubt()
+            out.append(text[i + 1])
+            quoted = True
+            i += 2
+        elif ch == "'":
+            j = text.find("'", i + 1)
+            if j < 0:
+                raise _Doubt()
+            out.append(text[i + 1:j])
+            quoted = True
+            i = j + 1
+        elif ch == '"':
+            j = i + 1
+            while j < n and text[j] != '"':
+                if text[j] in "$`\\":
+                    raise _Doubt()
+                out.append(text[j])
+                j += 1
+            if j >= n:
+                raise _Doubt()
+            quoted = True
+            i = j + 1
+        elif ch == "`" or ch == "~" or (ch == "$" and text[i + 1:i + 2] in ("(", "{", "'", '"', "[")):
+            raise _Doubt()
+        else:
+            out.append(ch)
+            i += 1
+    word = "".join(out)
+    if i == start or "\n" in word:
+        raise _Doubt()
+    return word, quoted, i
+
+
+def _walk(text, i, stack, on_heredoc=None, on_newline=None, stop_empty=False):
+    """Walk shell text from i, tracking quotes and nesting on `stack`.
+
+    Frames are [kind, depth, start]: ' $' " ` (quotes and backticks), $( (a
+    command substitution), (( (arithmetic, from (( or $(( ), ${ and $[.
+    on_heredoc(i) is called at a `<<` that is code at the top level and
+    returns where to carry on; on_newline(i, kind) at every line break,
+    kind being the innermost frame ("" at the top level).
+    Returns where the walk stopped: the end, or with stop_empty the index
+    just past the frame that emptied the stack. Raises _Doubt.
+    """
+    n = len(text)
+    while i < n:
+        if stop_empty and not stack:
+            return i
+        ch = text[i]
+        kind = stack[-1][0] if stack else ""
+        if ch == "\n":
+            if on_newline:
+                nxt = on_newline(i, kind)
+                if nxt is not None:
+                    i = nxt
+                    continue
+            i += 1
+            continue
+        if kind == "'":
+            if ch == "'":
+                stack.pop()
+            i += 1
+            continue
+        if kind in ("$'", '"', "`"):
+            if ch == "\\":
+                i += 2
+                continue
+            if ch == {"$'": "'", '"': '"', "`": "`"}[kind]:
+                stack.pop()
+                i += 1
+                continue
+            if kind == '"' and ch in "$`":
+                i = _open_frame(text, i, stack, code=False)
+                continue
+            if kind == "`" and text.startswith("<<", i):
+                raise _Doubt()  # a heredoc inside backticks
+            i += 1
+            continue
+        # code: the top level, $( ), (( )), ${ } and $[ ]
+        if ch == "\\":
+            i += 2
+            continue
+        if kind == "${" and (ch in "'\"" or (ch == "$" and text[i + 1:i + 2] in ("'", '"'))):
+            # (0.18.0 attack round 2) A quote inside ${ }, in a double-quoted
+            # word or not: bash and zsh disagree on whether it opens a quote
+            # there, so where the word ends cannot be told.
+            raise _Doubt()
+        if ch in "'\"`$":
+            i = _open_frame(text, i, stack, code=True)
+            continue
+        if ch == "#" and kind in ("", "$(") and (i == 0 or text[i - 1] in " \t\n;&|()<>"):
+            if kind == "$(":
+                raise _Doubt()  # comments inside $( ) end it differently in different shells
+            j = text.find("\n", i)
+            i = n if j < 0 else j
+            continue
+        if ch == "<" and text.startswith("<<", i):
+            if text.startswith("<<<", i):
+                i += 3
+                continue
+            if kind != "" or on_heredoc is None:
+                raise _Doubt()  # a heredoc inside $( ), (( )), ${ } or $[ ]
+            i = on_heredoc(i)
+            continue
+        if ch == "(":
+            if kind in ("", "$(") and text.startswith("((", i):
+                if not _arith_closes(text, i + 2):
+                    raise _Doubt()  # not arithmetic: the shell may read nested subshells
+                stack.append(["((", 2, i])
+                i += 2
+                continue
+            if kind in ("$(", "(("):
+                stack[-1][1] += 1
+        elif ch == ")":
+            if kind == "$(":
+                if stack[-1][1] == 0:
+                    if re.search(r"(?:^|[\s;&|(])case\s", text[stack[-1][2]:i]):
+                        raise _Doubt()  # case patterns end in ) and miscount
+                    stack.pop()
+                else:
+                    stack[-1][1] -= 1
+            elif kind == "((":
+                stack[-1][1] -= 1
+                if stack[-1][1] == 0:
+                    stack.pop()
+        elif kind == "${" and ch in "{}":
+            if ch == "{":
+                stack[-1][1] += 1
+            elif stack[-1][1] == 0:
+                stack.pop()
+            else:
+                stack[-1][1] -= 1
+        elif kind == "$[" and ch in "[]":
+            if ch == "[":
+                stack[-1][1] += 1
+            elif stack[-1][1] == 0:
+                stack.pop()
+            else:
+                stack[-1][1] -= 1
+        i += 1
+    if stop_empty and not stack:
+        return i
+    if stack:
+        raise _Doubt()  # an unclosed quote or substitution
+    return i
+
+
+def _arith_closes(text, j):
+    """(0.18.0 attack round 3) True if the `((` or `$((` just before text[j]
+    is plainly arithmetic: it closes with `))` before any quote, backtick,
+    backslash, line break or `#` at the start of a word. Otherwise the shell
+    may read it as nested subshells, where `#` starts a comment and a quote
+    can run across lines, so where the code ends cannot be told: doubt."""
+    depth, n = 0, len(text)
+    while j < n:
+        ch = text[j]
+        if ch in "'\"`\\\n":
+            return False
+        if ch == "#" and text[j - 1] in " \t;&|()<>":
+            return False
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            if depth:
+                depth -= 1
+            else:
+                return text.startswith("))", j)
+        j += 1
+    return False
+
+
+def _open_frame(text, i, stack, code):
+    """Push the frame that starts at text[i] (a quote, `, or a $ form)."""
+    ch, nxt = text[i], text[i + 1:i + 2]
+    if ch == "`":
+        stack.append(["`", 0, i])
+        return i + 1
+    if ch in "'\"":
+        stack.append([ch, 0, i])
+        return i + 1
+    # ch == "$"
+    if text.startswith("$((", i):
+        if not _arith_closes(text, i + 3):
+            raise _Doubt()  # not arithmetic: the shell may read $( ( ... ) )
+        stack.append(["((", 2, i])
+        return i + 3
+    if nxt == "(":
+        stack.append(["$(", 0, i + 2])
+        return i + 2
+    if nxt == "{":
+        stack.append(["${", 0, i])
+        return i + 2
+    if nxt == "[":
+        stack.append(["$[", 0, i])
+        return i + 2
+    if code and nxt == "'":
+        stack.append(["$'", 0, i])
+        return i + 2
+    if code and nxt == '"':
+        stack.append(['"', 0, i])
+        return i + 2
+    return i + 1
+
+
+def heredoc_openers(line):
+    """[(delimiter, quoted, dash)] for each heredoc a line opens as code."""
+    found = []
+
+    def opened(i):
+        dash = line.startswith("<<-", i)
+        word, quoted, end = _read_delim(line, i + (3 if dash else 2))
+        found.append((word, quoted, dash))
+        return end
+    try:
+        _walk(line, 0, [], opened)
+    except _Doubt:
+        pass
+    return found
 
 
 def heredoc_quoted(text):
     """True if the first heredoc opened in `text` has a quoted delimiter.
 
-    <<'EOF', <<"EOF" and <<\\EOF all stop the shell rewriting the body; a bare
-    <<EOF does not. Asked by name because the groups moved when the pattern
-    learned the other three spellings.
+    <<'EOF', <<"EOF", <<\\EOF and <<E'O'F all stop the shell rewriting the
+    body; a bare <<EOF does not.
     """
-    m = HEREDOC_RE.search(blank_noncode(text))
-    if not m:
-        return False
-    return m.group(4) is None      # group 4 is the only unquoted spelling
+    found = heredoc_openers(text)
+    return bool(found) and found[0][1]
 
 
-def heredoc_delims(line):
-    """The delimiters a line opens, reading only the parts of it that are code.
+def unquoted_body_commands(body):
+    """Commands the shell runs while expanding an unquoted heredoc's body.
 
-    Quoted text and comments are blanked first. Before v0.9.2 the raw line was
-    searched, so `echo "mentions <<EOF"` opened a heredoc and every line after
-    it was swallowed as the body — which is to say, never read as a command.
+    Quotes mean nothing in such a body, but $( ) and backticks run, so
+    `cat <<EOF` holding $(rm -rf wiki) removes the wiki. Each is returned to be
+    checked; one whose end cannot be found returns the rest of the body.
     """
-    out = []
-    for m in HEREDOC_RE.finditer(blank_noncode(line)):
-        out.append(next(g for g in m.groups() if g is not None))
-    return out
-
-
-def blank_noncode(line):
-    """The line with quoted runs and any trailing comment replaced by spaces.
-
-    Length is kept so nothing that reads offsets is disturbed.
-    """
-    out, q, esc = [], None, False
-    for i, ch in enumerate(line):
-        if esc:
-            esc = False
-            out.append(" " if q else ch)
-            continue
-        if ch == "\\" and q != "'":
-            esc = True
-            out.append(ch if not q else " ")
-            continue
-        if q:
-            out.append(" " if ch != q else ch)
-            if ch == q:
-                q = None
-            continue
-        if ch in "'\"":
-            q = ch
-            out.append(ch)
-            continue
-        if ch == "#" and (i == 0 or line[i - 1] in " \t;&|("):
-            out.append(" " * (len(line) - i))
-            break
-        out.append(ch)
-    return "".join(out)
-
-
-def strip_heredocs(text):
-    """Remove heredoc bodies; return (text_without_bodies, {phys_line: [bodies]})."""
-    lines = text.split("\n")
-    out, bodies = [], {}
-    i = 0
-    while i < len(lines):
-        line = lines[i]
-        delims = heredoc_delims(line)
-        out.append(line)
-        i += 1
-        for d in delims:
-            body = []
-            while i < len(lines) and lines[i].strip("\t ") != d:
-                body.append(lines[i])
-                i += 1
+    out, i, n = [], 0, len(body)
+    while i < n:
+        ch = body[i]
+        if ch == "\\":
+            i += 2
+        elif ch == "`":
+            j = i + 1
+            while j < n and body[j] != "`":
+                j += 2 if body[j] == "\\" else 1
+            out.append(body[i + 1:j])
+            i = j + 1
+        elif body.startswith("$(", i):
+            try:
+                end = _walk(body, i + 2, [["$(", 0, i + 2]], stop_empty=True)
+                out.append(body[i + 2:end - 1])
+                i = end
+            except _Doubt:
+                out.append(body[i + 2:])
+                break
+        else:
             i += 1
-            bodies.setdefault(len(out) - 1, []).append("\n".join(body))
-    return "\n".join(out), bodies
+    return [c for c in out if c.strip()]
+
+
+def read_heredocs(text):
+    """Find heredoc bodies the way the shell does.
+
+    Returns (kept, bodies, live, code, doubt): the lines that are not body,
+    as a list; {kept line index: [body text]}; {kept line index: [commands
+    the shell runs while expanding an unquoted body]}; the kept line indices
+    the shell starts reading as code (not inside a quote, not a backslash
+    continuation); and doubt, True when the text holds anything not modelled
+    exactly, in which case every line is kept and the caller also checks each
+    line as a command on its own.
+    """
+    lines = text.split("\n")
+    starts = [0]
+    for ln in lines[:-1]:
+        starts.append(starts[-1] + len(ln) + 1)
+    pending, found, skip, code = [], [], set(), set()
+
+    def line_of(i):
+        return bisect.bisect_right(starts, i) - 1
+
+    def opened(i):
+        dash = text.startswith("<<-", i)
+        word, quoted, end = _read_delim(text, i + (3 if dash else 2))
+        pending.append((line_of(i), word, quoted, dash))
+        return end
+
+    def newline(i, kind):
+        if not pending:
+            if kind not in ("'", "$'", '"', "`"):
+                code.add(line_of(i) + 1)
+            return None
+        if kind:
+            raise _Doubt()  # a line break inside quotes or $( ) before the bodies
+        k = line_of(i) + 1
+        while pending:
+            at, word, quoted, dash = pending[0]
+            first, joined = k, False
+            while k < len(lines):
+                cand = lines[k].lstrip("\t") if dash else lines[k]
+                if cand == word:
+                    break
+                if not quoted and lines[k].endswith("\\"):
+                    joined = True  # the shell joins this line to the next
+                k += 1
+            body = lines[first:k]
+            if dash:
+                body = [b.lstrip("\t") for b in body]
+            pending.pop(0)
+            found.append((at, "\n".join(body), quoted))
+            if joined or k >= len(lines):
+                raise _Doubt()  # the body never ends, or not where it seems to
+            skip.update(range(first, k + 1))
+            k += 1
+        code.add(k)
+        return starts[k] if k < len(lines) else len(text)
+
+    doubt = False
+    try:
+        _walk(text, 0, [], opened, newline)
+        if pending:
+            raise _Doubt()  # an opener on the last line, with no body after it
+    except _Doubt:
+        doubt = True
+        for at, _word, _quoted, dash in pending:
+            body = lines[at + 1:]
+            found.append((at, "\n".join(b.lstrip("\t") for b in body) if dash
+                          else "\n".join(body), False))
+    if doubt:
+        skip = set()
+    index, kept = {}, []
+    for n, ln in enumerate(lines):
+        if n not in skip:
+            index[n] = len(kept)
+            kept.append(ln)
+    code = set(index[n] for n in code if n in index)
+    bodies, live = {}, {}
+    for at, body, quoted in found:
+        bodies.setdefault(index[at], []).append(body)
+        if not quoted:
+            cmds = unquoted_body_commands(body)
+            if cmds:
+                live.setdefault(index[at], []).extend(cmds)
+    return kept, bodies, live, code, doubt
 
 
 def logical_lines(text):
@@ -1330,25 +1654,57 @@ def logical_lines(text):
 
 def parse(command):
     """Full parse of a command string into Line objects with Segs."""
-    text = command.replace("\r\n", "\n").replace("\r", "\n")
-    text, bodies = strip_heredocs(text)
-    lines = []
-    for ltext, phys in logical_lines(text):
-        if not ltext.strip():
-            continue
-        lb = []
-        for p in phys:
-            lb.extend(bodies.get(p, []))
-        line = Line(ltext, lb)
+    # Heredocs are found on the text as typed: to the shell a carriage return
+    # is an ordinary character, so `EOF\r` does not close <<EOF. Everywhere
+    # else in the guard it is a line break, which only ever reads more.
+    try:
+        kept, hbodies, hlive, hcode, doubt = read_heredocs(command)
+    except Exception:
+        # a bug in the reader is doubt too: skip nothing, read every line
+        kept, hbodies, hlive, hcode, doubt = command.split("\n"), {}, {}, set(), True
+    phys_lines, bodies, live, code = [], {}, {}, set()
+    for k, kl in enumerate(kept):
+        if k in hcode:
+            code.add(len(phys_lines))
+        for part in kl.replace("\r\n", "\n").replace("\r", "\n").split("\n"):
+            if k in hbodies:
+                bodies[len(phys_lines)] = hbodies[k]
+                live[len(phys_lines)] = hlive.get(k, [])
+            phys_lines.append(part)
+    text = "\n".join(phys_lines)
+
+    def lex(line, ltext):
         try:
-            toks = shlex_tokens(ltext)
-            line.segs = segment(toks, line)
+            line.segs = segment(shlex_tokens(ltext), line)
         except ValueError:
             # Unbalanced quoting: lex each physical line coarsely instead.
             for pl in ltext.split("\n"):
                 if pl.strip():
                     line.segs.extend(segment(fallback_tokens(pl), line))
-        lines.append(line)
+        return line
+
+    lines, logical = [], logical_lines(text)
+    # A line the shell reads as code that the split below folds into a quoted
+    # string from an earlier line ($'\'' is one quote to the shell, two to the
+    # split) would never be checked: that is doubt as well.
+    if not code <= set(phys[0] for _t, phys in logical):
+        doubt = True
+    for ltext, phys in logical:
+        if not ltext.strip():
+            continue
+        lb, lv, seen = [], [], []
+        for p in phys:
+            if p in bodies and not any(bodies[p] is s for s in seen):
+                seen.append(bodies[p])
+                lb.extend(bodies[p])
+                lv.extend(live[p])
+        lines.append(lex(Line(ltext, lb, lv), ltext))
+    if doubt:
+        # Every physical line is also a command on its own (see read_heredocs).
+        for p, pl in enumerate(phys_lines):
+            if pl.strip():
+                lines.append(lex(Line(pl, list(bodies.get(p, [])), list(live.get(p, [])),
+                                      alone=True), pl))
     return lines
 
 
@@ -2461,8 +2817,8 @@ def rule_interp_e(b, rest, seg, depth):
 # A redirect inside an awk program: `print > "wiki/Index.md"`. Truncating only;
 # `>>` appends, as it does in the shell.
 AWK_REDIR_RE = re.compile(r"(?<!>)>\s*(['\"])([^'\"]+)\1")
-# Applications that run what they are given rather than showing it.
-RUNNING_APPS = ("terminal", "iterm", "hyper", "warp", "kitty", "alacritty", "wezterm")
+# Applications that run what they are given rather than showing it: the
+# terminal apps, by their whole name (TERMINAL_APP_NAMES, below).
 # Extensions macOS executes when they are opened.
 RUNNING_EXTS = (".command", ".app", ".scpt", ".applescript", ".workflow", ".term")
 
@@ -2480,8 +2836,7 @@ def rule_open(b, rest):
     while i < len(rest):
         tok = rest[i]
         if tok in ("-a", "--application") and i + 1 < len(rest):
-            app = os.path.basename(rest[i + 1]).lower()
-            if any(k in app for k in RUNNING_APPS):
+            if _terminal_name(rest[i + 1]):
                 return ("open -a %s runs what it is given, in a window outside this "
                         "guard" % rest[i + 1])
             i += 2
@@ -2598,9 +2953,12 @@ def rule_find(b, rest, depth, assigns):
         if t in ("-exec", "-execdir", "-ok", "-okdir"):
             j = i + 1
             body = []
+            # (0.18.0 attack round 2) `open {}` is handed whatever find
+            # finds, which cannot be read here: the {} stays as it is.
+            opens = j < len(rest) and norm_head(rest[j]) == "open"
             while j < len(rest) and rest[j] not in FIND_TERMINATORS:
                 x = rest[j]
-                if x == "{}":
+                if x == "{}" and not opens:
                     body.extend(start_paths or ["{}"])
                 else:
                     body.append(x)
@@ -3558,6 +3916,496 @@ def rule_direct_script(b, head, rest, depth):
     return scan_file(head, "", depth)
 
 
+OWNER_ACT_FLAGS = ("--yes", "--test-alert", "--only")
+OWNER_ACT_SCRIPTS = ("moblee-setup.py", "add-made-skill.py", "existing-wiki.py", "job-switch.py")
+# (0.18.0 attack round 2) Code that takes a wiki on or switches a job on,
+# inside a -c or -e body.
+_CODE_WIKI_RE = re.compile(r"existing-wiki\.py")
+_CODE_ADOPT_RE = re.compile(r"""['"\s](adopt|note-finished)(?![\w-])""")
+_CODE_SWITCH_RE = re.compile(r"job-switch\.py")
+_CODE_ON_RE = re.compile(r"""['"\s]--on(?![\w-])""")
+# `open` aimed at a terminal: apps by their whole name, any case, with or
+# without .app (or a whole part of their bundle identifier), so Warpinator is
+# not taken for Warp; files macOS runs in Terminal when opened; scripts an app
+# may run; URLs Terminal itself answers.
+TERMINAL_APP_NAMES = ("terminal", "iterm", "iterm2", "ghostty", "warp", "alacritty", "kitty", "wezterm",
+                      "hyper", "tabby", "rio", "xterm")
+OWNER_OPEN_EXTS = (".command", ".tool", ".terminal", ".term")
+OPEN_SCRIPT_EXTS = (".sh", ".bash", ".zsh", ".ksh", ".csh", ".tcsh", ".fish", ".py", ".pyw", ".pl", ".rb",
+                    ".js", ".php", ".lua", ".tcl")
+TERMINAL_URL_SCHEMES = ("ssh", "telnet", "x-man-page", "rlogin", "sftp", "tn3270")
+OPEN_VALUE_OPTS = "absuio"       # open's short options that take a value
+# Code that takes the mark away, inside a -c or -e body: the name whole and
+# acted on, not merely mentioned ("'CLAUDECODE' in os.environ" is a look).
+_CODE_UNSET_RE = re.compile(
+    r"""\.pop\(\s*['"]CLAUDECODE['"]"""
+    r"""|\bdel\s+os\.environ\s*\[\s*['"]CLAUDECODE['"]"""
+    r"""|unsetenv\(\s*['"]CLAUDECODE['"]"""
+    r"""|\[\s*['"]CLAUDECODE['"]\s*\]\s*=\s*(?:''|"")"""
+    r"""|\bdelete\s+process\.env(?:\.CLAUDECODE\b|\[\s*['"]CLAUDECODE['"])""")
+_CODE_SETUP_RE = re.compile(r"moblee-setup\.py")
+_CODE_FLAG_RE = re.compile(r"""['"\s](--(?:yes|test-alert|only))(?![\w-])""")
+ENV_ARG_OPTS = {"-u", "--unset", "-C", "--chdir", "-S", "--split-string", "-P"}
+
+
+def _command_front(words):
+    """What stands in front of the program at a command position: the
+    assignments (env's included), the names env is told to unset, and
+    whether env clears everything."""
+    assigns, unset, cleared = {}, set(), False
+    i = 0
+    while i < len(words):
+        w = words[i]
+        if ASSIGN_RE.match(w):
+            k, v = w.split("=", 1)
+            assigns[k] = v
+        elif norm_head(w) == "env":
+            pass
+        elif w in ("-i", "-", "--ignore-environment"):
+            cleared = True
+        elif w in ("-u", "--unset") and i + 1 < len(words):
+            unset.add(words[i + 1])
+            i += 1
+        elif w.startswith("-u") and len(w) > 2:
+            unset.add(w[2:])
+        elif w.startswith("--unset="):
+            unset.add(w[len("--unset="):])
+        elif w in ENV_ARG_OPTS and i + 1 < len(words):
+            i += 1
+        else:
+            break
+        i += 1
+    return assigns, unset, cleared
+
+
+def _pretend_home(value):
+    """A HOME given in front of a command that is plainly not this account's
+    own: the practice form the checklist itself allows."""
+    if not value or "$" in value or "`" in value:
+        return False
+    # (0.18.0 attack round 3) Asked of the disk (device and inode), never of
+    # the spelling: /System/Volumes/Data/Users/<name>, another letter case or
+    # a link is this account's own home. One that cannot be looked at is
+    # taken as the real home.
+    try:
+        given, own = os.stat(os.path.expanduser(value)), os.stat(LOCAL_HOME)
+    except (OSError, ValueError, TypeError):
+        return False
+    return not os.path.samestat(given, own)
+
+
+def _flag_is(tok, flag):
+    """`tok` names `flag`, whole or by a prefix argparse would take for it."""
+    t = tok.split("=", 1)[0]
+    return t.startswith("--") and len(t) > 2 and flag.startswith(t)
+
+
+def _with_known(word, known):
+    """`word` with the variables this command itself sets put in."""
+    if not known or "$" not in word:
+        return word
+    return VAR_REF_RE.sub(lambda m: known.get(m.group(1) or m.group(2), m.group(0)), word)
+
+
+def _terminal_name(value):
+    n = os.path.basename(str(value).rstrip("/")).lower()
+    if n.endswith(".app"):
+        n = n[:-4]
+    return n.strip() in TERMINAL_APP_NAMES
+
+
+def _terminal_bundle_id(value):
+    """A bundle identifier with a terminal's name as one whole part of it
+    (com.apple.Terminal, com.googlecode.iterm2, dev.warp.Warp-Stable)."""
+    return any(p in TERMINAL_APP_NAMES for p in re.split(r"[.\-_\s]+", str(value).lower()))
+
+
+def _app_is_terminal(value):
+    """`open -a` names a terminal app: by its name, or, for an app named by
+    its path, by what its own Info.plist says it is (a renamed copy of
+    Terminal is still Terminal)."""
+    if _terminal_name(value):
+        return True
+    if "/" not in value and not value.lower().endswith(".app"):
+        return False
+    p = resolve(value)
+    if not p or not os.path.isdir(p):
+        return False
+    if _terminal_name(os.path.realpath(p)):
+        return True
+    try:
+        import plistlib
+        with open(os.path.join(p, "Contents", "Info.plist"), "rb") as fh:
+            info = plistlib.load(fh)
+    except Exception:
+        return True                     # an app that cannot be read is not taken as harmless
+    if not isinstance(info, dict):
+        return True
+    return (_terminal_bundle_id(info.get("CFBundleIdentifier", "")) or _terminal_name(info.get("CFBundleName", ""))
+            or _terminal_name(info.get("CFBundleExecutable", "")))
+
+
+def _opens_to_run(target):
+    """`open target` would run it (in Terminal, or the app it is handed to)
+    rather than show it: a .command or .tool file, a script, a program, a
+    file that cannot be read, or one that is not there yet with no kind."""
+    t = target.rstrip("/")
+    ext = os.path.splitext(t.lower())[1]
+    if ext in OWNER_OPEN_EXTS or ext in OPEN_SCRIPT_EXTS:
+        return True
+    p = resolve(t)
+    if p is None:
+        return True
+    if os.path.isdir(p):
+        return False
+    if os.path.isfile(p):
+        if os.access(p, os.X_OK):
+            return True
+        try:
+            with open(p, "rb") as fh:
+                return fh.read(2) == b"#!"
+        except OSError:
+            return True
+    return not ext
+
+
+def _open_for_owner(words, rest, known):
+    """(0.18.0 attack round 2) `open` aimed at the Terminal app (or another
+    terminal), or at a file macOS runs there, starts a run outside this guard
+    that looks, from inside, like one the owner started. Running things there
+    is the owner's own act. Opening a page, a folder, a PDF, a URL or another
+    app stays ordinary work."""
+    say = ("open %s runs it in a Terminal window outside this guard, which is the owner's own act: "
+           "they do it themselves, in the Terminal app or with the Moblee app's button; give them the "
+           "command instead")
+    fed = any(norm_head(w) in ("xargs", "parallel") for w in words)
+    apps, ids, targets, flags = [], [], [], set()
+    i = 0
+    while i < len(rest):
+        t = _with_known(rest[i], known)
+        if t == "--args":
+            break
+        if t.startswith("--"):
+            k, eq, v = t.partition("=")
+            takes = k in ("--arch", "--url", "--stdin", "--stdout", "--stderr", "--env", "--application")
+            if takes and not eq:
+                v = _with_known(rest[i + 1], known) if i + 1 < len(rest) else ""
+                i += 1
+            if k == "--application":
+                apps.append(v)
+            elif k == "--url":
+                targets.append(v)
+            elif k in ("--reveal", "--header"):
+                flags.add("R")
+            i += 1
+            continue
+        if t.startswith("-") and len(t) > 1:
+            for j, ch in enumerate(t[1:], 1):
+                if ch in OPEN_VALUE_OPTS:
+                    v = t[j + 1:]
+                    if not v:
+                        v = _with_known(rest[i + 1], known) if i + 1 < len(rest) else ""
+                        i += 1
+                    if ch == "a":
+                        apps.append(v)
+                    elif ch == "b":
+                        ids.append(v)
+                    elif ch == "u":
+                        targets.append(v)
+                    break
+                flags.add("R" if ch == "h" else ch)
+            i += 1
+            continue
+        targets.append(t)
+        i += 1
+    for a in apps:
+        if not a or "$" in a or "`" in a or _app_is_terminal(a):
+            return say % ("-a " + (a or "(an app named elsewhere)"))
+    for b_id in ids:
+        if not b_id or "$" in b_id or "`" in b_id or _terminal_bundle_id(b_id):
+            return say % ("-b " + (b_id or "(an app named elsewhere)"))
+    if fed and (apps or ids or not targets):
+        return say % "fed by xargs"
+    if "R" in flags:
+        return None                      # shown in the Finder, or a header looked up: nothing is opened
+    as_text = bool(flags & {"e", "t", "f"}) and not apps and not ids
+    for t in targets:
+        if "`" in t or "$(" in t:
+            return say % t
+        m = re.match(r"^([A-Za-z][A-Za-z0-9+.-]*):", t)
+        if m:
+            scheme = m.group(1).lower()
+            if scheme in TERMINAL_URL_SCHEMES:
+                return say % t
+            if scheme != "file":
+                continue
+            from urllib.parse import unquote
+            t = unquote(re.sub(r"^file:(//[^/]*)?", "", t, flags=re.I)) or "/"
+        if as_text:
+            continue
+        if any(c in t for c in "*?["):
+            import glob as _glob
+            pattern = expand(t, known)
+            if pattern is None:
+                return say % t
+            if not os.path.isabs(pattern) and STATE["cwd"]:
+                pattern = os.path.join(STATE["cwd"], pattern)
+            if os.path.splitext(t.lower())[1] in OWNER_OPEN_EXTS + OPEN_SCRIPT_EXTS \
+                    or any(_opens_to_run(x) for x in _glob.glob(pattern)[:500]):
+                return say % t
+            continue
+        if expand(t, known) is None or _opens_to_run(expand(t, known)):
+            return say % t
+    return None
+
+
+def rule_owners_act(toks, b, rest, known=None, head=None, seg=None):
+    """(stage 3, security read M2) Adding something is the owner's press, and
+    the checklist turns away a run Claude started by one mark, CLAUDECODE.
+    So the assistant may not run the checklist with the flags that act for
+    the owner (--yes, --test-alert, or --only, which installs; --check
+    --only, which only looks, is let through), and may not unset or blank
+    that mark. Reading the checklist (--list, --parts, --check, --tick, which
+    asks the owner at a keyboard) is untouched, and so is any command that
+    only names the script or the mark (a search, a message, a log title):
+    only a run of the script, or a real unsetting at a command position,
+    counts. The practice form the checklist allows (MOBLEE_PRACTICE=1 with a
+    pretend HOME in front of it) is let through.
+
+    (0.18.0 attack round 2) The same holds for `existing-wiki.py adopt` and
+    `note-finished`, for `job-switch.py --on`, and for `open` aimed at the
+    Terminal app (or another terminal) or at a file macOS runs there. This
+    rule, not the scripts' own check of who started them, is what enforces
+    the owner's acts: a run the real Terminal was asked to start looks, from
+    inside, exactly like one the owner started (scripts/owner-start.py).
+    (0.18.0 attack round 3) The other ordinary routes into Terminal are
+    refused as well: osascript (-e, a script file, JavaScript) naming Terminal
+    or a file Terminal runs, `shortcuts run`, automator, Swift asking the
+    system to open something, and Terminal's own program run directly
+    (_terminal_route).
+
+    This is a net for an assistant's mistakes, not a wall against one set on
+    getting round it: an assistant that can run commands can run an
+    installer without Moblee's script, and no rule about the script touches
+    that (docs/09-safety.md says so)."""
+    words = [unicodedata.normalize("NFKC", str(t)) for t in toks]
+    rest = [unicodedata.normalize("NFKC", str(t)) for t in (rest or [])]
+    assigns, unset, cleared = _command_front(words)
+    mark = ("this unsets or blanks CLAUDECODE, the mark by which Moblee's scripts tell a run "
+            "Claude started from the owner's own; that mark is not the assistant's to remove")
+    # The mark, where a word acts on it.
+    if "CLAUDECODE" in unset:
+        return mark
+    if "CLAUDECODE" in assigns and assigns["CLAUDECODE"].strip(" '\"") == "":
+        return mark
+    if b == "unset" and "CLAUDECODE" in rest:
+        return mark
+    if b == "export" and ("CLAUDECODE" in rest and "-n" in rest
+                          or any(t.startswith("CLAUDECODE=") and t[len("CLAUDECODE="):].strip(" '\"") == ""
+                                 for t in rest)):
+        return mark
+    # The program being run, and its arguments, or the code it is handed.
+    pythons = b in PYTHONS or b.startswith("python")
+    script, args, body = None, [], None
+    if pythons:
+        i = 0
+        while i < len(rest):
+            t = rest[i]
+            if t == "-c":
+                body = rest[i + 1] if i + 1 < len(rest) else ""
+                break
+            if t in ("-m", "-W", "-X", "-Q"):
+                i += 2
+                continue
+            if t.startswith("-"):
+                i += 1
+                continue
+            script, args = t, rest[i + 1:]
+            break
+    elif b in OWNER_ACT_SCRIPTS:
+        script, args = b, rest
+    elif b in ("node", "nodejs", "perl", "ruby") and "-e" in rest:
+        j = rest.index("-e")
+        body = rest[j + 1] if j + 1 < len(rest) else ""
+    if body is not None and _CODE_UNSET_RE.search(body):
+        return mark
+    run_name = os.path.basename(_with_known(script, known)).lower() if script else ""
+    if cleared and run_name in OWNER_ACT_SCRIPTS:
+        return ("`env -i` clears CLAUDECODE, the mark by which Moblee's scripts tell a run Claude "
+                "started from the owner's own; run the script without it")
+    practice = assigns.get("MOBLEE_PRACTICE") == "1" and _pretend_home(assigns.get("HOME"))
+    acting = []
+    low = [_with_known(a, known).lower() for a in args]
+    if run_name == "moblee-setup.py":
+        acting = [f for f in OWNER_ACT_FLAGS if any(_flag_is(a, f) for a in low)]
+        if acting == ["--only"] and any(_flag_is(a, "--check") for a in low):
+            acting = []
+    elif body is not None and _CODE_SETUP_RE.search(body):
+        acting = [m.group(1) for m in _CODE_FLAG_RE.finditer(body)]
+        if acting and all(a == "--only" for a in acting) and "--check" in body:
+            acting = []
+    if acting and not practice:
+        return ("the Moblee checklist with %s adds or sends something for the owner, and that is the "
+                "owner's own press: they do it themselves, with the Moblee app's button or in the Terminal "
+                "app; give them the command instead (read-only: --check, --list, --parts)" % acting[0])
+    # (0.18.0 attack round 2) Taking a wiki on, finishing that, and switching
+    # a job on are the owner's acts as well.
+    # Words handed on by xargs or parallel cannot be read here.
+    fed = any(norm_head(w) in ("xargs", "parallel") for w in words)
+    adopting = None
+    if run_name == "existing-wiki.py":
+        pos = [a for a in low if not a.startswith("-")]
+        first = pos[0] if pos else ""
+        if (fed and not first) or "$" in first or "`" in first or (first and first not in ("find", "check") and (
+                "adopt".startswith(first) or "note-finished".startswith(first))):
+            adopting = "existing-wiki.py %s" % (first or "adopt")
+    elif body is not None and _CODE_WIKI_RE.search(body):
+        m = _CODE_ADOPT_RE.search(body)
+        if m:
+            adopting = "existing-wiki.py %s" % m.group(1)
+    if adopting and not practice:
+        return ("%s takes a wiki on for this Mac, and that is the owner's own act: they do it themselves, "
+                "with the Moblee app's button or in the Terminal app; give them the command instead "
+                "(read-only: find, check)" % adopting)
+    switching = False
+    if run_name == "job-switch.py":
+        looks = any(_flag_is(a, f) for a in low for f in ("--status", "--off", "--repin-old", "--dry-run"))
+        switching = not looks and (fed or any(_flag_is(a, "--on") for a in low)
+                                   or any("$" in a or "`" in a for a in low))
+    elif body is not None and _CODE_SWITCH_RE.search(body) and _CODE_ON_RE.search(body) and "--dry-run" not in body:
+        switching = True
+    if switching and not practice:
+        return ("job-switch.py --on switches a job on for the owner, and that is the owner's own act: they "
+                "do it themselves, with the Moblee app's button or in the Terminal app; give them the "
+                "command instead (read-only: --status, --dry-run)")
+    if b == "open":
+        return _open_for_owner(words, rest, known)
+    return _terminal_route(b, head, rest, seg, known)
+
+
+# (0.18.0 attack round 3) The other ordinary routes into the real Terminal:
+# AppleScript or JavaScript for Automation telling Terminal to run something
+# (or opening a file Terminal runs), Shortcuts and Automator, Swift asking the
+# system to open something, and Terminal's own program run directly.
+_TERMINAL_CODE_RE = re.compile(
+    r"\bterminal\b|com\.apple\.terminal|\bdo\s+script\b|\bdoscript\b|\.(?:command|tool|terminal)\b"
+    # (0.18.0 final check) the other terminal apps a script can tell to run a
+    # command, by their names and the verbs that make them run one
+    r"|\biterm2?\b|com\.googlecode\.iterm2|\bghostty\b|\bwezterm\b|\balacritty\b|\bwrite\s+text\b", re.I)
+_SWIFT_TERMINAL_RE = re.compile(r"\bnsworkspace\b|\bterminal\b", re.I)
+
+
+def _script_text(path_raw, known):
+    """What a script file says, for a look at what it names: '' when there
+    is no such file (nothing runs), None when the guard cannot tell which
+    file it is or cannot read it."""
+    p = resolve(path_raw, known)
+    if p is None:
+        return None
+    if os.path.isdir(p):
+        p = os.path.join(p, "Contents", "Resources", "Scripts", "main.scpt")   # a .scptd bundle
+    if not os.path.lexists(p):
+        return ""
+    try:
+        with open(p, "rb") as fh:
+            data = fh.read(4 * 1024 * 1024)
+    except OSError:
+        return None
+    # A compiled script keeps its strings as plain or UTF-16 text.
+    return "\n".join((data.decode("latin-1"), data.decode("utf-16-be", "ignore"),
+                      data.decode("utf-16-le", "ignore")))
+
+
+def _stdin_text(seg):
+    """The code a program reading stdin is handed in the command itself."""
+    out = []
+    line = getattr(seg, "line", None) if seg is not None else None
+    if line is not None:
+        out.extend(line.bodies or [])
+        if seg.piped_in:
+            out.append(line.text)
+    for op, target in (getattr(seg, "redirs", None) or []):
+        if op == "<<<":
+            out.append(target)
+    return out
+
+
+def _terminal_route(b, head, rest, seg, known):
+    say = ("%s starts a run outside this guard (in the Terminal app, or a shortcut or workflow that runs "
+           "commands), which is the owner's own act: the owner does this themselves, in the Terminal app or "
+           "with the Moblee app's button; give them the command instead")
+    rest = [_with_known(t, known) for t in rest]
+    h = str(head or "")
+    if "/contents/macos/" in h.lower():
+        app = h[:h.lower().index("/contents/macos/")]
+        real = _real(resolve(h, known) or h)
+        if _terminal_name(app) or _terminal_name(b) or _terminal_name(real) or (
+                "/contents/macos/" in real.lower()
+                and _terminal_name(real[:real.lower().index("/contents/macos/")])):
+            return say % ("Running %s's own program" % os.path.basename(h))
+    if b == "osascript":
+        bodies, script, i = [], None, 0
+        while i < len(rest):
+            t = rest[i]
+            if t == "-e" and i + 1 < len(rest):
+                bodies.append(rest[i + 1])
+                i += 2
+                continue
+            if t.startswith("-e") and len(t) > 2:
+                bodies.append(t[2:])
+            elif t in ("-l", "-s") and i + 1 < len(rest):
+                i += 1
+            elif t == "-":
+                script = "-"
+                break
+            elif not t.startswith("-"):
+                script = t
+                break
+            i += 1
+        if script and script != "-":
+            text = _script_text(script, known)
+            if text is None:
+                return say % ("osascript %s (a script the guard cannot read)" % script)
+            bodies.append(text)
+        elif not bodies:
+            bodies.extend(_stdin_text(seg))
+        if any(_TERMINAL_CODE_RE.search(x or "") for x in bodies):
+            return say % "osascript aimed at Terminal, or at a file Terminal runs,"
+        return None
+    if b == "shortcuts":
+        pos = [t for t in rest if not t.startswith("-")]
+        if pos and pos[0].lower() == "run":
+            return say % "shortcuts run"
+        return None
+    if b == "automator":
+        if any(t not in ("-h", "--help") for t in rest) or not rest:
+            return say % "automator"
+        return None
+    if b == "swift":
+        bodies, i = [], 0
+        while i < len(rest):
+            t = rest[i]
+            if t == "-e" and i + 1 < len(rest):
+                bodies.append(rest[i + 1])
+                i += 2
+                continue
+            if t == "-":
+                bodies.extend(_stdin_text(seg))
+            elif not t.startswith("-") and (t.lower().endswith(".swift") or os.path.isfile(resolve(t, known) or "")):
+                text = _script_text(t, known)
+                if text is None:
+                    return say % ("swift %s (a file the guard cannot read)" % t)
+                bodies.append(text)
+                break
+            elif not t.startswith("-"):
+                break                    # a subcommand: swift build, swift test, swift package
+            i += 1
+        if any(_SWIFT_TERMINAL_RE.search(x or "") for x in bodies):
+            return say % "swift asking the system to open something, or naming Terminal,"
+        return None
+    return None
+
+
 def rule_text_writers(b, rest):
     """(v0.9.2) Three tools that write a file while looking like readers.
 
@@ -3780,6 +4628,10 @@ def scan_segment_tokens(toks, depth, seg=None, assigns=None, allow_root=False):
     r = _safe(rule_wrapper_writes, writes)
     if r:
         return r
+    # (stage 3) Before the empty-head stop, so a bare `CLAUDECODE=` is read too.
+    r = _safe(rule_owners_act, seg.toks, b or "", rest, assigns, head, seg)
+    if r:
+        return r
     if not b:
         return None
     for fn, a in (
@@ -3832,7 +4684,15 @@ def scan_command(command, depth=0):
     r = _safe(written_then_run, lines, assigns)
     if r:
         return r
+    start_cwd, restored = STATE.get("cwd"), False
     for line in lines:
+        if line.alone and not restored:
+            # the lines read again one by one start from where the command did
+            STATE["cwd"], restored = start_cwd, True
+        for inner in line.live:
+            r = scan_command(inner, depth + 1)
+            if r:
+                return "a heredoc the shell expands runs a command: %s" % r
         for seg in line.segs:
             r = scan_segment_tokens(seg.toks, depth, seg, assigns)
             if r:

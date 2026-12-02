@@ -18,7 +18,9 @@ A small Mac that stays on at home becomes the place where work happens, and your
 
 ## How it fits Moblee
 
-Install Moblee on the always-on Mac exactly as on a laptop. Then, in conversation, move the jobs you want running all the time: you switch a built thing's job on there, by pressing its tile in the Moblee app on that Mac, and your assistant takes it off the laptop's schedule for you and says when it has. One rule holds: only one Mac edits the wiki at a time; the other leaves notes in `raw/`. Obsidian Sync carries pages and scripts between them, but not Claude's settings, the delete guard or the scheduled jobs themselves, which the Moblee app on each Mac keeps.
+The always-on Mac uses the wiki you already have; it does not make a new one. The wiki reaches it first, by sync, and then Moblee on that Mac takes it on: open the Moblee app there and press **Use my wiki** on its first screen. It finds the wiki (or you choose its folder), checks that every file has arrived, gives the wiki a history of its own on that Mac, and sets that Mac up for it. Then, in conversation, move the jobs you want running all the time: you switch a built thing's job on there, by pressing its tile in the Moblee app on that Mac, and your assistant takes it off the laptop's schedule for you and says when it has. One rule holds: only one Mac edits the wiki at a time; the other leaves notes in `raw/`.
+
+**What sync carries, and what each Mac keeps for itself.** Obsidian Sync carries the pages, and, once "Sync all other types" is switched on, the scripts and the version file too. It does not carry Claude's settings, the delete guard, the scheduled jobs or the wiki's history (the hidden `.git` folder), so each Mac has its own of each, and Moblee on each Mac keeps them.
 
 ## What it costs
 
@@ -27,9 +29,13 @@ A machine to look after. The things that go wrong are quiet: a job that stops wi
 ## A setup order
 
 1. On the laptop first, free of charge: get the wiki out of the Desktop, Documents and Downloads folders if it is in one (iCloud can hold those folders' files back from a job running on its own), and choose the Alerts item, so that the jobs you already have tell you when they fail.
-2. The Mac itself: first boot with a screen, the three settings and the FileVault decision, Tailscale (or your own network), Claude, Obsidian, and Moblee.
-3. The wiki on both: Obsidian Sync with all file types switched on, and the one-writer rule.
-4. Move the jobs, one at a time, each with its alert, and watch each run once before moving the next.
-5. The extras, when you want them: the Memory search item, Time Machine to an external drive, and spoken briefings of your own.
+2. On the laptop, update Moblee to the newest version, so the wiki it syncs is the newest too.
+3. The Mac itself: first boot with a screen, the three settings and the FileVault decision, Tailscale (or your own network), Claude and Obsidian. Not Moblee yet.
+4. The wiki on both, before Moblee on the new Mac: in Obsidian on **every** Mac, open Settings, then Sync, and switch on "Sync all other types" (without it the scripts and the version file never arrive). Let the wiki sync to the new Mac and wait until Obsidian says it has finished.
+5. Now install the Moblee app on the always-on Mac and press **Use my wiki**. Choose the synced wiki and the same assistant as on the laptop. Moblee lists only wikis in the `Wiki` folder in your home folder and the vaults Obsidian knows about; it never looks in Desktop, Documents, Downloads or your Library folder, so a wiki in Desktop, Documents or Downloads is picked with "Choose a folder…". A wiki in iCloud Drive or another cloud-storage folder is not taken on: those copy the wiki's history between Macs, and two Macs saving into one copied history damage it. Use Obsidian Sync with the wiki in the `Wiki` folder in your home folder instead. If the app says some of the wiki's files are not there yet, sync has not finished or "Sync all other types" is off on one of the Macs. Keep the one-writer rule from here on.
+6. Move the jobs, one at a time, each with its alert, and watch each run once before moving the next.
+7. The extras, when you want them: the Memory search item, Time Machine to an external drive, and spoken briefings of your own.
+
+**If Moblee on that Mac already made a second wiki** (a folder called "Sam Wiki 2", say, beside the synced "Sam Wiki"), open the Moblee app there, open the More menu at the top of its home screen, choose **Settings…**, then press **Switch wiki…**. Choose the synced wiki. The app says it will stop using the second one, deletes nothing in it, and offers to switch off that wiki's automatic saves and tips too; that choice is already on when the second wiki was never used. The second wiki's folder stays where it is, for you to remove yourself once you are sure.
 
 Nothing in this document installs or changes anything by itself; it is a plan to talk through with your assistant, a step at a time, with your yes before each.

@@ -23,7 +23,9 @@ Where each fact comes from (Handy 0.10.0, read 7 November 2026):
     owner picks one (settings.rs; onboarding_completed follows it).
   - Its releases are signed with a Developer ID and notarised. The team is
     UWFLB4GC25 (codesign -dv and spctl on a copy installed from the project's
-    own release). The checklist checks every copy against it.
+    own release). The checklist, the check-up and the app check every copy
+    against it as a requirement codesign must prove (MAKER_REQUIREMENT), and
+    with Gatekeeper.
 
 Which other apps start on the same keys, and the source for each:
 
@@ -55,6 +57,11 @@ from pathlib import Path
 
 BUNDLE_ID = "com.pais.handy"
 TEAM_ID = "UWFLB4GC25"
+# (0.18.0 review) What a copy must prove to codesign to count as the maker's:
+# signed through Apple, by a certificate issued to that team. Checked with
+# `codesign --verify --strict -R=<this>`, never read from `codesign -dv`'s
+# lines, which a copy signed by anyone can fill with its own words.
+MAKER_REQUIREMENT = 'anchor apple generic and certificate leaf[subject.OU] = "' + TEAM_ID + '"'
 APP_NAME = "Handy.app"
 PROGRAM = "Contents/MacOS/handy"
 FIRST_KEYS = "option+space"

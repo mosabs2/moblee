@@ -4,11 +4,14 @@ import SwiftUI
 struct MobleeApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
     @StateObject private var flow = Flow()
-    @ObservedObject private var shape = WindowShape.shared
     @ObservedObject private var textSize = TextSize.shared
 
     init() {
         MainActor.assumeIsolated {
+            // (0.18.0, stage 2) `--rtl` lays the whole window out right to
+            // left, its title bar and the order of its toolbar too, as a Mac
+            // set to Arabic does. See `mirrorTheWholeWindowIfAsked`.
+            Self.mirrorTheWholeWindowIfAsked()
             // A practice switch without the practice environment is refused
             // before anything at all is looked at or touched.
             if !Practice.on, let used = CommandLine.arguments.first(where: { Practice.switches.contains($0) }) {
@@ -31,18 +34,51 @@ struct MobleeApp: App {
             // single word is drawn. `--text-scale <0, 1 or 2>` draws a screen
             // at a size nobody asked for, without touching what is kept.
             _ = TextSize.shared
+            // (0.18.0) 0, 1 and 2 mean what they always have (normal, a quarter
+            // bigger, half as big again), so every script that draws at them
+            // still draws the same; any of the five steps can also be named by
+            // its size: 1.12, 1.25, 1.5 or 1.75.
             if let v = Flow.value(after: "--text-scale", in: args) {
-                guard let n = Int(v), let step = TextSize.Step(rawValue: n) else {
-                    print("--text-scale takes 0 (normal), 1 (bigger) or 2 (biggest); nothing was done.")
+                let step: TextSize.Step?
+                if let n = Int(v) { step = TextSize.Step.fromKept(n) }
+                else if let d = Double(v) { step = TextSize.Step.fromKept(Int((d * 100).rounded())) }
+                else { step = nil }
+                guard let step else {
+                    print("--text-scale takes 0 (normal), 1 (bigger), 2 (much bigger), or a size: 1.12, 1.25, 1.5 or 1.75; nothing was done.")
                     exit(2)
                 }
                 TextSize.shared.drawAt(step)
             }
+            // (0.18.0) `--rtl` mirrors the screens, and (stage 2) the window's
+            // own title bar and the order of its toolbar too, as a Mac set to
+            // Arabic does: see `mirrorTheWholeWindowIfAsked`, at the top.
             // Asks for the latest release exactly as a returning owner's app
             // does, prints what came back and how long it took, and stops.
             if args.contains("--ask-release") { NewerRelease.askAndReport() }
             Snapshots.runIfAsked()
+            // (0.18.0, stage 2a) The self-drive walk, in a window of its own
+            // off screen, before SwiftUI makes the owner's window at all.
+            SelfDrive.runIfAsked()
         }
+    }
+
+    /// The two settings a Mac read right to left has, which lay out a window's
+    /// title bar and toolbar from the other side. Put, in a practice run with
+    /// `--rtl` only, among this run's own switches (the argument domain, as
+    /// `-AppleTextDirection YES` on the command line would), before any window
+    /// is made; nothing is written to the owner's settings, and they go with
+    /// the run. Registering them as defaults was tried in stage 1 and changed
+    /// nothing, because a default is the lowest of the places they are read
+    /// from.
+    static let rightToLeftSettings: [String: Any] = ["AppleTextDirection": true,
+                                                       "NSForceRightToLeftWritingDirection": true]
+
+    static func mirrorTheWholeWindowIfAsked() {
+        guard Practice.on, CommandLine.arguments.contains("--rtl") else { return }
+        let defaults = UserDefaults.standard
+        var switches = defaults.volatileDomain(forName: UserDefaults.argumentDomain)
+        switches.merge(rightToLeftSettings) { _, new in new }
+        defaults.setVolatileDomain(switches, forName: UserDefaults.argumentDomain)
     }
 
     /// (v0.9.4) The window is no longer nailed to 720 by 520. It is that size
@@ -59,24 +95,48 @@ struct MobleeApp: App {
     /// `WindowLeastSize` below: the owner drags the window, the window says
     /// how big it now is, and the screens are drawn at that size. The same
     /// place holds the window to its least size, which grows with the words.
+    ///
+    /// (0.18.0) A real Mac window: the title bar is shown, with "Moblee" and
+    /// the wiki's name under it, and a toolbar on every screen (see `RootView`).
+    /// The size the content is given is decided inside `RootView` now, because
+    /// it depends on the screen: the rebuilt screens reflow and scroll, so they
+    /// need far less room at the bigger sizes than the screens not yet rebuilt.
     var body: some Scene {
         WindowGroup("Moblee") {
             RootView()
                 .environmentObject(flow)
                 .environmentObject(flow.install)
-                // (v0.9.4) `--rtl` lays the whole run out right to left, the way
-                // macOS lays out an app on a Mac whose own language is read that
-                // way. Without the switch nothing is said, so a released Moblee
-                // follows the Mac itself.
-                .frame(width: max(shape.size.width, Theme.leastWidth),
-                       height: max(shape.size.height, Theme.leastHeight))
         }
-        .windowStyle(.hiddenTitleBar)
-        // (v0.15.0) The updater's own way in, where every Mac app keeps it.
+        .windowToolbarStyle(.unified(showsTitle: true))
         .commands {
+            // (v0.15.0) The updater's own way in, where every Mac app keeps it.
             CommandGroup(after: .appInfo) {
                 Button("Check for Updates…") { Updater.shared.checkForUpdates() }
             }
+            // (0.18.0) The text size on Command-plus and Command-minus, as in
+            // Safari and Mail, and Read to me, in the View menu.
+            CommandGroup(before: .toolbar) {
+                Button("Read to Me") { ScreenReader.shared.toggle() }
+                    .keyboardShortcut("r", modifiers: .command)
+                Divider()
+                Button("Bigger Text") { TextSize.shared.bigger() }
+                    .keyboardShortcut("+", modifiers: .command)
+                Button("Smaller Text") { TextSize.shared.smaller() }
+                    .keyboardShortcut("-", modifiers: .command)
+                Button("Normal Text Size") { TextSize.shared.actualSize() }
+                    .keyboardShortcut("0", modifiers: .command)
+                Divider()
+            }
+            // (stage 4b, cold review M11) The home screen's More, in the menu
+            // bar too, with keys; Back is Command-[ on the toolbar's own button.
+            CommandMenu(HomeMenu.wikiMenuName) {
+                WikiMenuItems(flow: flow, home: flow.homeModel)
+            }
+        }
+        // (0.18.0) What is a setting rather than an action; see SettingsScreen.
+        Settings {
+            SettingsScreen()
+                .environmentObject(flow)
         }
     }
 }
@@ -87,6 +147,29 @@ struct MobleeApp: App {
 final class WindowShape: ObservableObject {
     static let shared = WindowShape()
     @Published var size = CGSize(width: 720, height: 520)
+    /// (stage 4c) The height the screen showing needs for all of it, its
+    /// sentence, its middle and its buttons, as it last measured itself; the
+    /// window grows to hold it (`RootContent.withScreen`), so that at the
+    /// normal size nothing is cut by the window's edge or hidden under the
+    /// fade above the buttons. Which screen said so, so that one going away
+    /// clears only its own.
+    @Published private(set) var screenNeeds: CGFloat = 0
+    private var screenNeedsOf: UUID?
+
+    func screen(_ id: UUID, needs height: CGFloat) {
+        guard screenNeedsOf != id || abs(height - screenNeeds) > 0.5 else { return }
+        screenNeedsOf = id
+        screenNeeds = height
+    }
+
+    func screenGone(_ id: UUID) {
+        guard screenNeedsOf == id else { return }
+        screenNeedsOf = nil
+        screenNeeds = 0
+    }
+
+    /// For a picture file: each picture starts from the screen's own size.
+    func forgetScreenNeeds() { screenNeedsOf = nil; screenNeeds = 0 }
 }
 
 /// The window itself: resizable, never smaller than the screens need at the
@@ -216,7 +299,8 @@ enum Practice {
                                         "--self-drive", "--dark", "--owner", "--step", "--fresh", "--icon",
                                         "--move-to", "--move-break", "--check-logic", "--fixtures",
                                         "--latest", "--release-url", "--live-release", "--ask-release",
-                                        "--text-scale", "--rtl", "--films", "--sparkle-feed"]
+                                        "--text-scale", "--rtl", "--films", "--sparkle-feed", "--only",
+                                        "--walk-tree"]
 }
 
 /// Quitting half-way through a build, an update or a repair would leave it half
@@ -288,10 +372,39 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        let busy = MainActor.assumeIsolated { AppDelegate.busyForQuit }
-        if busy { NSSound.beep(); return .terminateCancel }
-        return .terminateNow
+        MainActor.assumeIsolated {
+            guard AppDelegate.busyForQuit else { return .terminateNow }
+            // A walk, a picture run or a check never puts a box on the screen.
+            let unattended = ["--self-drive", "--snapshot", "--check-logic", "--rehearse"]
+            if Practice.args.contains(where: { unattended.contains($0) }) { return .terminateCancel }
+            // (stage 4b, cold review M3) Not a beep any more. A run that is
+            // only waiting for the owner elsewhere (GitHub's sign-in) is
+            // offered to be stopped; anything else says why Moblee waits.
+            let alert = NSAlert()
+            if let home = Dropped.shared.flow?.homeModel, !AppDelegate.busyWithWork,
+               !(Dropped.shared.flow?.clinic.sending ?? false), home.onlyWaitingRunsBusy {
+                alert.messageText = AppDelegate.stopAndQuitQuestion(home.waitingRunsSaid)
+                alert.informativeText = "Nothing already on your Mac is undone. You can add it again later."
+                alert.addButton(withTitle: AppDelegate.stopAndQuit)
+                alert.addButton(withTitle: "Cancel")
+                guard alert.runModal() == .alertFirstButtonReturn else { return .terminateCancel }
+                home.stopEveryWaitingRun()
+                return .terminateNow
+            }
+            alert.messageText = AppDelegate.busySentence
+            alert.informativeText = "Quit when it has finished. Nothing is lost by waiting."
+            alert.addButton(withTitle: "OK")
+            alert.runModal()
+            return .terminateCancel
+        }
     }
+
+    /// (stage 4b) The quit question, and what a refused quit says.
+    static func stopAndQuitQuestion(_ what: String) -> String {
+        "Stop \(what.isEmpty ? "what is waiting" : what) and quit?"
+    }
+    static let stopAndQuit = "Stop and Quit"
+    static let busySentence = "Moblee is busy with your wiki, so it cannot quit just now."
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 
@@ -419,7 +532,11 @@ final class Flow: ObservableObject {
     /// which takes the whole window while it runs: it has a report to show and a
     /// file to send, and neither belongs in a corner of a screen about something
     /// else.
-    enum Mode { case install, home, update, clinic }
+    ///
+    /// (next release) And taking on a wiki that is already on this Mac
+    /// (`adopt`): the wiki a sync tool brought from another Mac, which the app
+    /// used to know nothing of, so that it made a second wiki beside it.
+    enum Mode { case install, home, update, clinic, adopt }
 
     @Published var mode: Mode = .install
     @Published var step: Step = .welcome
@@ -434,7 +551,12 @@ final class Flow: ObservableObject {
     /// cuts a half-made copy of the pack off in the middle.
     func moveSettled() {
         offerMove = false
-        if mode == .home { homeModel.load(home: home, bundledPack: bundledPack) }
+        if mode == .home {
+            homeModel.load(home: home, bundledPack: bundledPack)
+            if let vault = homeModel.vault, AdoptModel.unfinished(home: home, vault: vault) {
+                beginAdopt(folder: vault, entry: .menu)
+            }
+        }
     }
     @Published var ownerName: String = "" {
         didSet { if oldValue != ownerName { chosenPlace = nil } }   // a new name means a new folder
@@ -489,15 +611,20 @@ final class Flow: ObservableObject {
     var moveStart: PlacementScreen.Stage = .asking
     var moveWhy: Placement.Failure?
 
-    func beginUpdate(changingAssistant: Bool = false) {
+    /// (stage 4b, cold review M8) Whether an update can start now, for a
+    /// button to grey itself by; and `beginUpdate` says whether it started.
+    var canBeginUpdate: Bool { !homeModel.wikiIsNewerThanApp && !AppDelegate.busyWithWork }
+
+    @discardableResult
+    func beginUpdate(changingAssistant: Bool = false) -> Bool {
         // The updater this app carries is never run on a wiki that a newer
         // Moblee made or updated: it would put older tools, skills and guard
         // over newer ones and write its own, older, version into the wiki. No
         // screen offers it then; this is the same refusal where it cannot be
         // walked round. Nor is the assistant changed while something is being
         // added, since both would be writing the same settings at once.
-        if homeModel.wikiIsNewerThanApp { return }
-        if changingAssistant && !homeModel.canChangeAssistant { return }
+        if homeModel.wikiIsNewerThanApp { return false }
+        if changingAssistant && !homeModel.canChangeAssistant { return false }
         // (v0.9.5) Nor while something dropped on Moblee is still being copied
         // into the wiki. The updater's scripts rewrite the wiki and commit it,
         // and a copy finishing in the middle of that commit is the very thing
@@ -506,11 +633,12 @@ final class Flow: ObservableObject {
         // whole screen the instant it is, so the owner presses Update again on
         // the screen they are put back to; an update started over a half-copied
         // file cannot be undone.
-        if AppDelegate.busyWithWork { return }
+        if AppDelegate.busyWithWork { return false }
         install.phase = .idle
         updateAssistant = nil
         askingAssistant = changingAssistant || Assistant.mustAsk(home: home)
         mode = .update
+        return true
     }
 
     /// The update screen takes the place of the question, and starts the update as it appears.
@@ -524,6 +652,97 @@ final class Flow: ObservableObject {
     }
     let install = InstallRun()
     let homeModel = HomeModel()
+    /// (next release) The wiki already on this Mac: what was found, the one
+    /// being looked at, and the owner's answers. See AdoptScreen.swift.
+    let adopt = AdoptModel()
+    /// "I have a wiki already" on the welcome screen: after the check-up the
+    /// owner goes to the chooser even when nothing was found.
+    @Published var wantsExisting = false
+
+    /// Whether "Use a different wiki" can be pressed: never while Moblee is
+    /// busy with the wiki (the same rule as Check my wiki), nor while something
+    /// is being added (the same rule as Change).
+    var canBeginAdopt: Bool {
+        !AppDelegate.busyWithWork && !homeModel.somethingRunning && !homeModel.lookingAgain
+            && !HubWatch.shared.bringing
+            && !homeModel.tiles.contains { $0.state == .running } && install.phase != .running
+    }
+
+    /// The way into the chooser, from any of the four places that lead to it.
+    /// From the home screen the wiki in use is left out of the list. A list
+    /// already found (at the check-up) is used as it is; otherwise it is looked
+    /// for now, and the screen says so while it is.
+    func beginAdopt(from entry: AdoptModel.Entry) {
+        if entry == .menu && !canBeginAdopt { return }
+        guard install.phase != .running else { return }
+        adopt.entry = entry
+        adopt.assistant = nil
+        adopt.report = nil
+        install.phase = .idle
+        mode = .adopt
+        if entry == .menu || !adopt.answered {
+            adopt.stage = .looking
+            adopt.find(home: home, pack: bundledPack, except: entry == .menu ? homeModel.vault : nil) { [weak self] in
+                guard let self, self.mode == .adopt, self.adopt.stage == .looking else { return }
+                // On a first opening with nothing found, the install carries on
+                // exactly as it always has.
+                if entry == .firstRun && self.adopt.found.isEmpty { self.adoptBack(); return }
+                self.adopt.stage = .chooser
+            }
+        } else {
+            adopt.stage = .chooser
+        }
+    }
+
+    /// Straight to the report on one folder: "Use the one I have" on the promise.
+    func beginAdopt(folder: URL, entry: AdoptModel.Entry = .promise) {
+        guard install.phase != .running else { return }
+        adopt.entry = entry
+        adopt.assistant = nil
+        install.phase = .idle
+        mode = .adopt
+        adopt.check(folder, home: home, pack: bundledPack)
+    }
+
+    /// The quiet way out of the chooser: "Make a new one instead" carries on to
+    /// the question of a name (or back to the promise it came from), and "Not
+    /// now" goes back home.
+    func adoptBack() {
+        let entry = adopt.entry
+        adopt.stage = .chooser
+        adopt.report = nil
+        wantsExisting = false
+        switch entry {
+        case .menu:
+            mode = .home
+        case .promise:
+            mode = .install; step = .promise
+        case .firstRun, .welcome:
+            mode = .install; step = .name
+        }
+    }
+
+    /// The assistant was chosen: the run starts as its screen appears.
+    func adoptAnswered() { adopt.stage = .running }
+
+    /// The run finished, or the owner left it: home, with the home screen made
+    /// again from the wiki now on record and nothing kept from the one before.
+    /// Where nothing is on record (a first opening whose run stopped before the
+    /// record was written) the owner goes back to the chooser instead.
+    func leaveAdopt() {
+        if HomeModel.existingVault(home: home) != nil {
+            // Forgetting the old wiki also clears any "Later" said to the Trust
+            // screen, so a run that asked for ChatGPT's trust shows it, as an
+            // update does.
+            homeModel.forgetWiki()
+            homeModel.load(home: home, bundledPack: bundledPack)
+            wantsExisting = false
+            mode = .home
+        } else {
+            install.phase = .idle
+            adopt.stage = .chooser
+        }
+    }
     /// (v0.9.6) The owner's own check-up: one press, the pack's read-only
     /// check-up, and the report saved where the clinic process looks for it.
     let clinic = Clinic()
@@ -588,9 +807,19 @@ final class Flow: ObservableObject {
         // this run is using and whether the app is busy. Set here, the way
         // `AppDelegate.install` is, and held weakly there.
         Dropped.shared.flow = self
-        if HomeModel.existingVault(home: home) != nil && !args.contains("--fresh") {
+        if let vault = HomeModel.existingVault(home: home), !args.contains("--fresh") {
             mode = .home
             if !offerMove { homeModel.load(home: home, bundledPack: bundledPack) }
+            // (fix round, F4) Taking this wiki on stopped part-way the last
+            // time, after the updater had already recorded it as this Mac's.
+            // The app opens on the report that finishes it, which names the
+            // wiki used before (the engine kept it), so stopping that wiki's
+            // actions is still offered. "Not now" goes to the home screen, and
+            // the next opening asks again until it is finished.
+            if !offerMove && AdoptModel.unfinished(home: home, vault: vault)
+                && !args.contains("--snapshot") && !args.contains("--check-logic") {
+                beginAdopt(folder: vault, entry: .menu)
+            }
         } else {
             // A wiki that an earlier run started and never finished (the note is
             // written by the installer's first step and marked finished by its
@@ -659,6 +888,17 @@ final class Flow: ObservableObject {
         guard Date().timeIntervalSince(lastMove) > 0.5 else { return }
         // Nothing leaves the question without an answer, whoever asks.
         if step == .assistant && assistant == nil { return }
+        // (next release) After the check-up, python and git are on the Mac, and
+        // a wiki already here is offered before the name question: always for
+        // an owner who pressed "I have a wiki already", and otherwise whenever
+        // one was found. With nothing found the install carries on as before.
+        // An install that was started and never finished is finished instead.
+        if step == .checkup && mode == .install && resumePlace == nil
+            && (wantsExisting || adopt.found.contains { !$0.current } || !adopt.answered) {
+            lastMove = Date()
+            beginAdopt(from: wantsExisting ? .welcome : .firstRun)
+            return
+        }
         if var s = Step(rawValue: step.rawValue + 1) {
             lastMove = Date()
             // The Trust screen is only for a run that said ChatGPT is waiting for it.
@@ -676,104 +916,171 @@ final class Flow: ObservableObject {
 
 struct RootView: View {
     @EnvironmentObject var flow: Flow
+    /// Set only by the picture-file drawing: the size the screens are drawn at,
+    /// in place of the window's own.
+    var pictureSize: CGSize? = nil
+
+    var body: some View {
+        RootContent(flow: flow, home: flow.homeModel, pictureSize: pictureSize)
+    }
+}
+
+/// (0.18.0) The window's contents, watching the home screen's model too, since
+/// the toolbar (More, on the home screen only), the subtitle and the window's
+/// least size all depend on it.
+struct RootContent: View {
+    @ObservedObject var flow: Flow
+    @ObservedObject var home: HomeModel
+    var pictureSize: CGSize?
     @ObservedObject private var textSize = TextSize.shared
     @ObservedObject private var shape = WindowShape.shared
     /// (v0.9.5) Something dropped on the window or on the Dock icon, and the
     /// receipt waiting to be read.
     @ObservedObject private var dropped = Dropped.shared
+    @Environment(\.stillPicture) private var still
+
+    /// The screen showing is one rebuilt to the Mac redesign: the welcome and
+    /// the home screen in its own states. They reflow and scroll, and so need
+    /// a far smaller window at the bigger sizes than the rest, which still lay
+    /// out at fixed sizes that grow with the words.
+    static func rebuilt(flow: Flow, home: HomeModel) -> Bool {
+        // (stage 2, first run) The move to Applications and every screen of the
+        // install but the check-up are rebuilt. (Stage 2, the rest) So are the
+        // drop receipt, the example wiki and the screens of the rest, on
+        // `MacScreen`; see `restRebuilt`.
+        if flow.offerMove || Dropped.shared.showing != nil || flow.example != nil { return true }
+        if restRebuilt(flow: flow) { return true }
+        switch flow.mode {
+        case .install: return flow.step != .checkup
+        case .home: return home.showsRebuiltHome
+        default: return false
+        }
+    }
+
+    /// The window's least room for the screen showing. A rebuilt screen asks
+    /// for 720 by 480 at the normal size and 860 by 648 at the biggest, which
+    /// with the toolbar is the 860 by 700 window of drawing A-10; the rest ask
+    /// for what they always have.
+    static func leastSize(flow: Flow, home: HomeModel) -> CGSize {
+        guard rebuilt(flow: flow, home: home) else { return CGSize(width: Theme.leastWidth, height: Theme.leastHeight) }
+        let grown = (TextSize.shared.step.scale - 1) / (TextSize.Step.largest.scale - 1)
+        let screens = CGSize(width: (720 + 140 * grown).rounded(), height: (480 + 168 * grown).rounded())
+        return CGSize(width: screens.width, height: withPanel(withScreen(screens.height), home: home))
+    }
+
+    /// (stage 4c, screens H1, M4, M7 and M8) A screen whose sentence, middle
+    /// and buttons do not fit the window takes the window up with it, as an
+    /// add panel does, never past what the screen can show; past that its
+    /// middle scrolls under the fade, above buttons that stay in view. A
+    /// picture file is held to a 13-inch screen, the smallest an owner has,
+    /// so that what it shows at the bigger sizes is what that owner sees.
+    static func withScreen(_ height: CGFloat,
+                           visible: CGFloat? = Practice.args.contains("--snapshot")
+                               ? SettingsScreen.smallScreenVisible : NSScreen.main?.visibleFrame.height) -> CGFloat {
+        let needs = WindowShape.shared.screenNeeds
+        guard needs > 0 else { return height }
+        let most = (visible ?? SettingsScreen.smallScreenVisible) - windowStrip
+        return max(height, min(needs.rounded(.up), most))
+    }
+
+    /// (stage 4) While an add panel is open, the window is tall enough for the
+    /// whole of it, so that at the normal size nothing in it scrolls and
+    /// nothing sits under its buttons; never taller than the screen can show,
+    /// and past that the panel's words scroll above its buttons. When the
+    /// panel closes, the window comes back to the screens' own size, or the
+    /// owner's.
+    static func withPanel(_ height: CGFloat, home: HomeModel,
+                          visible: CGFloat? = NSScreen.main?.visibleFrame.height) -> CGFloat {
+        guard home.explaining != nil, home.panelNeeds > 0 else { return height }
+        let wanted = (home.panelNeeds + panelMargin).rounded(.up)
+        let most = (visible ?? SettingsScreen.smallScreenVisible) - windowStrip
+        return max(height, min(wanted, most))
+    }
+    /// Above and below the panel, inside the window: the larger of the two
+    /// ways it is drawn (a sheet's margin, and the drawing in the window's).
+    static let panelMargin: CGFloat = 48
+    /// The window's title bar and toolbar, which are not part of its room.
+    static let windowStrip: CGFloat = 60
+
+    /// Under "Moblee" in the title bar: the wiki's name, or, in a live practice
+    /// run, that it is one (the orange badge until 0.18.0). A picture file shows
+    /// what an owner would see.
+    private var subtitle: String {
+        if flow.isTestMode && !still { return SelfDrive.asked ? "Practice run, driving itself" : "Practice run" }
+        switch flow.mode {
+        case .install, .adopt: return ""
+        default: return OwnWords.folderAlone(home.titleName ?? "")
+        }
+    }
 
     var body: some View {
+        let least = Self.leastSize(flow: flow, home: home)
         ZStack(alignment: .top) {
             Theme.background.ignoresSafeArea()
-
-            VStack(spacing: 0) {
-                topStrip
-                screen
-            }
-            .modifier(HoldKeyboardWhileMenuOpen(flow: flow, home: flow.homeModel))
+            screen
+            // Command-equals as well as Command-plus, which on most keyboards
+            // is the same key without Shift, as Safari takes it.
+            Button("") { TextSize.shared.bigger() }
+                .keyboardShortcut("=", modifiers: .command)
+                .frame(width: 0, height: 0).opacity(0)
+                .accessibilityHidden(true)
         }
-        // (0.16.0) The home screen's menu, when open, over whatever is under it.
-        .overlay(alignment: Layout.homeMenuCorner == .trailing ? .topTrailing : .topLeading) {
-            HomeMenuLayer(flow: flow, home: flow.homeModel)
+        // (0.18.0) The More menu, open, in a picture file: drawn from the same
+        // lines as the real menu, which macOS draws outside the window.
+        // Under More, at the trailing end of the toolbar, which is the left
+        // in a mirrored window (stage 2: the toolbar mirrors too).
+        .overlay(alignment: .topTrailing) {
+            if still && home.menuOpen && HomeMenu.shows(flow: flow, home: home) {
+                MenuPicture(flow: flow, home: home)
+            }
         }
         // (v0.9.5) A drop anywhere on the window lands in the wiki's inbox. It
         // goes here, on the whole of the window's contents, because an owner
         // aiming at a window does not aim at a part of it.
         .takesADrop()
-        // (v0.9.5) Files dropped on Moblee's icon in the Dock. This is the
-        // second of the two routes into the wiki's inbox, and the one an owner
-        // finds without being told: the app does not have to be open, and the
-        // Dock icon is a thing they already know how to aim at.
-        //
-        // macOS only offers the drop at all because `app/Info.plist` says
-        // Moblee will take files; see the comment there for what is declared
-        // and why it is the careful version of it. From here on it is the same
-        // code the window's own drop runs, so the two routes cannot differ.
-        //
-        // (v0.9.5) AND EVERY FILE IN THE DROP, not the one URL this is handed.
-        // `onOpenURL` gives one URL at a time, and a drop of four scans on the
-        // Dock icon is ONE event carrying four; three of them were lost in
-        // silence while the owner was shown a receipt saying the first was in
-        // their wiki. `DockDrop.everyFile` reads the rest out of the event
-        // macOS is handling this very moment. See `DockDrop`.
+        // (v0.9.5) Files dropped on Moblee's icon in the Dock, every file in
+        // the drop; see `DockDrop`.
         .onOpenURL { url in
             let files = DockDrop.everyFile(alongside: url)
             guard !files.isEmpty else { return }
             Dropped.shared.arrived(files: files, text: nil)
         }
-        // (v0.9.5) One window, always. A `WindowGroup` given something from
-        // outside opens a SECOND window for it by default, and an owner who
-        // dropped a PDF on the Dock icon was left with two Moblee windows, the
-        // receipt on one of them — which also broke the walk below, since a
-        // second window starts a second walk. This says the window already open
-        // takes anything given to the app, so no second one is made. Said on
-        // the screens (the View form) and not on the scene: the scene form,
-        // tried first, stopped the file reaching `onOpenURL` at all and the
-        // Dock route went dead (26 September 2026). The walk counts the windows
-        // after a Dock drop so that neither can come back unnoticed.
+        // (v0.9.5) One window, always: the window already open takes anything
+        // given to the app. Said on the screens, not on the scene; see the
+        // history in 0.17.
         .handlesExternalEvents(preferring: ["*"], allowing: ["*"])
+        .onPreferenceChange(ScreenSpeechKey.self) { said in
+            MainActor.assumeIsolated { ScreenReader.shared.speech = said ?? Speech(pieces: []) }
+        }
+        .toolbar {
+            ToolbarItem(placement: .primaryAction) { ReadToMeButton() }
+            if #available(macOS 26.0, *) { ToolbarSpacer(.fixed, placement: .primaryAction) }
+            ToolbarItem(placement: .primaryAction) { TextSizeControl() }
+            if HomeMenu.shows(flow: flow, home: home) {
+                if #available(macOS 26.0, *) { ToolbarSpacer(.fixed, placement: .primaryAction) }
+                ToolbarItem(placement: .primaryAction) { MoreMenu(flow: flow, home: home) }
+            }
+        }
+        .navigationTitle("Moblee")
+        .navigationSubtitle(subtitle)
+        // The size the owner reads at, carried to every rebuilt screen, and
+        // Moblee's blue as the tint of the system's own controls.
+        .environment(\.textScale, textSize.step.scale)
+        .tint(Theme.blue)
         // (v0.9.4) `--rtl` lays the screens out right to left, the way macOS
-        // lays out any app on a Mac whose own language is read that way.
-        // Without the switch nothing is said, so a released Moblee follows the
-        // Mac itself. It goes here, on the screens, and not on the window's own
-        // content, where it stopped the window being made at all; see
-        // `MirrorIfAsked`.
+        // lays out any app on a Mac whose own language is read that way. It
+        // goes on the screens, and not on the window's own content, where it
+        // stopped the window being made at all; see `MirrorIfAsked`.
         .mirrorIfAsked()
         // Drawn at the size the window is now, and the window held to its
         // least size, which grows with the words. A size of its own is also
         // what makes the window exist at all; see `MobleeApp`. (v0.9.4)
-        .background(WindowLeastSize(least: CGSize(width: Theme.leastWidth, height: Theme.leastHeight)))
-        .task {
-            if SelfDrive.asked { await SelfDrive.run(flow) }
-        }
-    }
-
-    /// (v0.9.4) The strip along the very top, on every screen and once only.
-    /// "Bigger text" sits in the corner the reading ends at: the top of the
-    /// window is where it is dragged by, so nothing may be put in the strip
-    /// above this one, and the middle is the practice badge's. The screen below
-    /// starts where this ends, so a long sentence can never run under either.
-    ///
-    /// The corner is named in `Layout` and is SwiftUI's own trailing, so it is
-    /// the left corner once the layout is mirrored — which is the far corner
-    /// there too, and still out of the way of the sentence and the badge.
-    private var topStrip: some View {
-        ZStack {
-            if flow.isTestMode {
-                Text(SelfDrive.asked ? "Practice run, driving itself" : "Practice run")
-                    .font(Theme.font(11, .semibold, .default))
-                    .padding(.horizontal, Theme.pt(10)).padding(.vertical, Theme.pt(3))
-                    .background(.orange.opacity(0.85), in: Capsule())
-                    .foregroundStyle(.white)
-            }
-            // (0.16.0) On the ordinary home screen the corner holds that
-            // screen's one read-aloud and one menu, and "Bigger text" is inside
-            // the menu; on every other screen it is "Bigger text", as before.
-            StripCorner(flow: flow, home: flow.homeModel)
-                .frame(maxWidth: .infinity, alignment: Layout.biggerTextCorner)
-        }
-        .frame(height: Theme.topStrip)
-        .padding(.horizontal, Theme.pt(12))
+        .background { if pictureSize == nil { WindowLeastSize(least: least) } }
+        .frame(width: pictureSize?.width ?? max(shape.size.width, least.width),
+               height: pictureSize?.height ?? max(shape.size.height, least.height))
+        // (stage 4) No walk begins here any more: `--self-drive`, the move to
+        // Applications included, runs off screen from `SelfDrive.runIfAsked`
+        // before this window is made, and the old walk that began here is gone.
     }
 
     private var screen: some View {
@@ -781,19 +1088,18 @@ struct RootView: View {
             Group {
                 // (v0.9.5) The receipt comes first of all, before even the offer
                 // to move to Applications: the owner has just dropped something
-                // and is owed an answer about it, and a drop on the Dock icon
-                // arrives whatever screen they were on.
+                // and is owed an answer about it.
                 if let landing = dropped.showing { DropScreen(landing: landing) }
                 else if flow.offerMove { PlacementScreen(start: flow.moveStart, why: flow.moveWhy) }
                 // (v0.9.6) The example wiki takes the place of whatever screen
-                // the owner opened it from, and closing it puts that screen back
-                // exactly as it was: nothing here touches `mode` or `step`.
+                // the owner opened it from, and closing it puts that screen back.
                 else if let reader = flow.example { ExampleScreen(reader: reader) } else {
                 switch flow.mode {
                 case .home: HomeScreen()
                 case .update:
                     if flow.askingAssistant { AssistantScreen(purpose: .update) } else { UpdateScreen() }
                 case .clinic: ClinicScreen(clinic: flow.clinic)
+                case .adopt: AdoptScreen(model: flow.adopt)
                 case .install:
                     switch flow.step {
                     case .welcome: WelcomeScreen()
@@ -810,14 +1116,10 @@ struct RootView: View {
                 }
             }
             .environmentObject(flow.homeModel)
-            // (v0.9.4) A new screen arrives from the side "on" is on, and the
-            // one before it leaves by the other. The two edges are named in
-            // `Layout`; they are SwiftUI's own semantic edges, which it turns
-            // round itself when the layout is mirrored, so a mirrored screen
-            // still comes from the direction its owner reads towards.
-            .transition(.asymmetric(
-                insertion: .move(edge: Layout.arrives).combined(with: .opacity),
-                removal: .move(edge: Layout.leaves).combined(with: .opacity)))
+            .environmentObject(flow.adopt)
+            // (0.18.0) Screens change with a cross-fade, as Mac panes do; the
+            // sideways slide was a phone's push.
+            .transition(.opacity)
         }
     }
 }

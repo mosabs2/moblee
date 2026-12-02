@@ -382,7 +382,12 @@ mkdir -p "$VAULT/scripts"
 # anyway. From then on it is theirs: no later commit of Moblee's stages it, so
 # what they write in it is never carried into "moblee: updated from X to Y".
 EXTRAS_ADDED=0
-if [[ -f "$SCRIPT_DIR/orient-extras.sh.example" && ! -f "$VAULT/scripts/orient-extras.sh" ]]; then
+# A wiki being taken over on a second Mac (existing-wiki.py sets this) may
+# still be arriving by sync. This file is the owner's once it exists, so a
+# blank one made here could be carried back over the first Mac's own. It is not
+# made on that run; the next ordinary update makes it if there really is none.
+TAKING_OVER="${MOBLEE_TAKING_OVER:-0}"
+if [[ "$TAKING_OVER" != "1" && -f "$SCRIPT_DIR/orient-extras.sh.example" && ! -f "$VAULT/scripts/orient-extras.sh" ]]; then
   cp "$SCRIPT_DIR/orient-extras.sh.example" "$VAULT/scripts/orient-extras.sh"
   chmod +x "$VAULT/scripts/orient-extras.sh" 2>/dev/null || true
   EXTRAS_ADDED=1
@@ -766,7 +771,7 @@ print_trust_steps() {
   # an owner who pressed Trust once would leave the second one switched off.
   echo "${pad}Moblee enters two hooks of its own: one whose command ends bash-guard.py, which is the delete guard, and one whose command ends turn-end-commit.py, which saves your wiki at the end of every reply. Do steps 4 and 5 for each Moblee hook the page lists; ChatGPT trusts them one at a time."
   echo "${pad}If ChatGPT was open during this, quit it and open it again so that it reads the whole rules file."
-  echo "${pad}Then prove it: python3 scripts/moblee-doctor.py --prove-guard (run from the Moblee folder; in the Moblee app, press Prove the guard). It uses a little of your ChatGPT allowance."
+  echo "${pad}Then prove it: python3 scripts/moblee-doctor.py --prove-guard (run from the Moblee folder; in the Moblee app, open Settings and press Test the guard…). It uses a little of your ChatGPT allowance."
   echo "${pad}ChatGPT keeps its trust while Moblee's entry in its hooks list stays the same, so an ordinary Moblee update does not need these steps again. If an update ever does need them, Moblee says so at the end of the update and ChatGPT will not remind you. After any update, prove the guard again."
 }
 if ! python3 "$PACKAGE_ROOT/safety/install-safety.py" --vault "$VAULT" --assistant "$ASSISTANT" | tee "$SAFETY_OUT" | sed 's/^/   /'; then
@@ -872,8 +877,20 @@ if [[ ! -e "$VAULT/wiki/Wiki Operations/Assistant Memory.md" ]]; then MEMORY_PAG
 # wiki/Index.md. The snapshot that decides whether the updater may commit that
 # line is taken further up, before the reference-pages step, which is now the
 # first thing in the run that can touch the Index.
-python3 "$SCRIPT_DIR/seed-memory.py" --vault "$VAULT" --assistant "$ASSISTANT" | sed 's/^/   /' \
-  || { echo "   (starting memories not seeded; harmless)"; ustep_note "the starting memories were not seeded"; }
+# On a take-over only Claude's starting memories are seeded: they live on this
+# Mac. ChatGPT's live on a page in the wiki, which is the owner's and may not
+# have arrived yet, so that page is neither made nor added to on this run.
+SEED_FOR="$ASSISTANT"
+if [[ "$TAKING_OVER" == "1" ]]; then
+  case "$ASSISTANT" in
+    both)    SEED_FOR="claude" ;;
+    chatgpt) SEED_FOR="" ;;
+  esac
+fi
+if [[ -n "$SEED_FOR" ]]; then
+  python3 "$SCRIPT_DIR/seed-memory.py" --vault "$VAULT" --assistant "$SEED_FOR" | sed 's/^/   /' \
+    || { echo "   (starting memories not seeded; harmless)"; ustep_note "the starting memories were not seeded"; }
+fi
 python3 "$SCRIPT_DIR/add-habits-page.py" --vault "$VAULT" | sed 's/^/   /' \
   || { echo "   (Habits and Tools page not added; ask $ASSISTANT_LABEL to create it from the template)"; ustep_note "the Habits and Tools page was not added"; }
 # (0.16.0) The morning pass's method page, added only where the wiki has none;
@@ -1357,6 +1374,12 @@ if [[ -f "$IN_PROGRESS" ]] && ! grep -q "^finished " "$IN_PROGRESS" 2>/dev/null;
     echo "finished $(date '+%Y-%m-%d %H:%M') (by the updater)" >> "$IN_PROGRESS" 2>/dev/null || true
     diary "the unfinished-install note for this wiki was closed"
   fi
+fi
+# A take-over of this wiki that stopped part-way has now been finished by an
+# ordinary update, so its note is closed and the app stops asking about it.
+# (A take-over closes its own note, after its last steps.)
+if [[ "$TAKING_OVER" != "1" && -f "$HOME/.config/moblee/adopt-pending" && -f "$SCRIPT_DIR/existing-wiki.py" ]]; then
+  python3 "$SCRIPT_DIR/existing-wiki.py" note-finished --vault "$VAULT" || true
 fi
 if [[ $PROGRESS -eq 1 ]]; then
   # (v0.9.1) The run-level signal must agree with the step that just spoke. It

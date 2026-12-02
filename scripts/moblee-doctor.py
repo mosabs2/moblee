@@ -173,7 +173,7 @@ TRUST_STEPS = ('First open your wiki folder in ChatGPT (File menu, Open Folder).
                '5. Turn its switch on. If ChatGPT was open during this, quit it and open it again so that '
                'it reads the whole rules file.')
 TRUST_PROVE = ("Then prove it: python3 scripts/moblee-doctor.py --prove-guard (run from the Moblee folder; "
-               "in the Moblee app, press Prove the guard). It uses a little of your ChatGPT allowance.")
+               "in the Moblee app, open Settings and press Test the guard…). It uses a little of your ChatGPT allowance.")
 # ChatGPT keeps its trust by the hook's entry in hooks.json, and takes no account of the guard
 # file the entry runs (seen on a real update, 21 September 2026).
 TRUST_AGAIN = ("ChatGPT keeps its trust while Moblee's entry in its hooks list stays the same, so an "
@@ -991,14 +991,21 @@ def dictation_module():
     return _DICTATION
 
 
-def dictation_team(app: Path) -> str | None:
-    """The signing team of this copy of Handy, from codesign; None when it
-    cannot be read."""
-    code, out = run(["/usr/bin/codesign", "-dv", str(app)], 60)
-    for line in out.splitlines():
-        if line.startswith("TeamIdentifier="):
-            return line.split("=", 1)[1].strip()
-    return "" if code == 0 else None
+def dictation_signed(app: Path, requirement: str) -> bool | None:
+    """Whether this copy of Handy is its maker's: codesign must prove the
+    requirement (dictation.py's MAKER_REQUIREMENT, an Apple-issued certificate
+    of the maker's team), and Gatekeeper must accept it. (0.18.0 review) Never
+    read from `codesign -dv`'s lines, which a copy signed by anyone can fill
+    with its own words. None when it cannot be told: codesign or Gatekeeper
+    could not be asked, or answered neither yes nor no."""
+    code, out = run(["/usr/bin/codesign", "--verify", "--strict", "-R", "=" + requirement, str(app)], 60)
+    if code != 0:
+        # codesign: 1, the signature does not hold; 3, it is not the maker's
+        return False if code in (1, 3) and "timed out" not in out else None
+    code, out = run(["/usr/sbin/spctl", "--assess", "--type", "execute", str(app)], 120)
+    if code == 0:
+        return True
+    return False if code == 3 and "timed out" not in out else None     # 3: Gatekeeper refuses it
 
 
 def check_dictation(f: Findings) -> None:
@@ -1017,10 +1024,12 @@ def check_dictation(f: Findings) -> None:
         f.add(OK, "Dictation is not added. It is optional: in the Moblee app, Add more, "
                   "then \"Talk instead of typing (Handy)\".")
         return
-    team = dictation_team(app)
-    if team is None:
+    requirement = (getattr(d, "MAKER_REQUIREMENT", None)
+                   or 'anchor apple generic and certificate leaf[subject.OU] = "' + d.TEAM_ID + '"')
+    signed = dictation_signed(app, requirement)
+    if signed is None:
         f.add(UNSURE, "Handy is on this Mac; its signature could not be read, so who made this copy cannot be told.")
-    elif team != d.TEAM_ID:
+    elif not signed:
         f.add(LOOK, "Handy is on this Mac, but this copy is not signed by Handy's maker. Do not use it. "
                     "Ask Claude or whoever looks after your Moblee to look at it.", "F76",
               sendable="Dictation: the copy of Handy is not signed by its maker.")

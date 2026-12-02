@@ -269,6 +269,58 @@ def test_handy(m, tmp: Path, text: str) -> None:
         m.HANDY_DOWNLOADS.update(kept)
 
 
+def test_quiet_paths(m, tmp: Path, text: str) -> None:
+    """(stage 3) The installs the Moblee app now runs with no window take the
+    same pinned lines as the Terminal window: Handy's cask by its name or the
+    project's own checked download, Ollama's cask, and no new place in the
+    script that fetches from the internet. Homebrew's own installer is never
+    reached from a run with no window."""
+    print("The paths with no window (stage 3)")
+    asked: list = []
+    saved = {k: getattr(m, k) for k in ("brew_install", "install_handy_download", "homebrew_ok", "say", "rule",
+                                        "handy_signed", "APPLICATIONS", "HOME", "QUIET", "install_homebrew")}
+    apps = tmp / "quiet-apps"
+    apps.mkdir()
+    m.QUIET = True
+    m.say, m.rule = (lambda s="": None), (lambda t: None)
+    m.handy_signed = lambda app, full=True: True
+    m.APPLICATIONS, m.HOME = apps, tmp / "home"
+    homebrew_installer: list = []
+    m.install_homebrew = lambda: homebrew_installer.append(1) or False
+
+    def fake_brew(formulas, cask=False):
+        asked.append((list(formulas), cask))
+        (apps / "Handy.app" / "Contents" / "MacOS").mkdir(parents=True, exist_ok=True)
+        return True
+    try:
+        m.brew_install = fake_brew
+        m.homebrew_ok = lambda: True
+        m.install_handy_download = lambda: asked.append("download") or False
+        got = m.install_dictation()
+        check(asked == [([m.HANDY_CASK], True)] and got == m.WAITING,
+              "with Homebrew, the quiet dictation add asks for the same cask by its pinned name, as a cask")
+        asked.clear()
+        apps2 = tmp / "quiet-apps-nobrew"
+        apps2.mkdir()
+        m.APPLICATIONS = apps2
+        m.homebrew_ok = lambda: False
+        got = m.install_dictation()
+        check(asked == ["download"] and got is False,
+              "without Homebrew it uses the project's own download, which checks its SHA-256 before opening it")
+        check(not homebrew_installer, "and Homebrew's own installer is never started from a run with no window")
+    finally:
+        for k, v in saved.items():
+            setattr(m, k, v)
+    check(text.count("HOMEBREW_INSTALLER_SHA256 = ") == 1 and text.count("HANDY_DOWNLOADS = {") == 1
+          and text.count('ORCHARD_VERSION = "') == 1 and text.count("PDF_PACKAGES = [") == 1,
+          "each pin is written in one place only, so a quiet path cannot carry a copy of its own")
+    check('brew_install(["ollama"], cask=True)' in text and '["brew", "install", "--cask", "ollama"]' in text,
+          "memory search's quiet add asks Homebrew for the same Ollama cask the Terminal window does")
+    fetches = [ln.strip() for ln in text.splitlines() if 'run(["curl"' in ln]
+    check(len(fetches) == 2 and all("HOMEBREW_INSTALLER" in ln or "url" in ln for ln in fetches),
+          "the script still fetches with curl in exactly two places: Homebrew's pinned installer and Handy's pinned download")
+
+
 def main() -> int:
     tmp = Path(tempfile.mkdtemp(prefix="moblee-pins."))
     os.environ["HOME"] = str(tmp / "home")
@@ -282,6 +334,7 @@ def main() -> int:
     test_pdf(m, tmp, text)
     test_plugins(m, text, tree)
     test_handy(m, tmp, text)
+    test_quiet_paths(m, tmp, text)
     print(f"\n{PASSED} passed, {len(FAILED)} failed")
     for f in FAILED:
         print("  failed:", f)

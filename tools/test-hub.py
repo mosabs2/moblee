@@ -407,13 +407,23 @@ def item_world(tmp: Path, tag: str, approve: bool = True, join: str = "approve")
     # The Mac's own git identity is a work address, as on many owners' Macs (0.17.0).
     (home / ".gitconfig").write_text('[url "' + str(root / "nowhere.git") + '"]\n\tinsteadOf = ' + ADDRESS + "\n"
                                      + "[user]\n\tname = Work Person\n\temail = person@acme.example\n")
+    # (0.18.0) A practice run refuses git's clone and fetch unless git is the
+    # rig's own named stand-in; this one hands every call to the Mac's git,
+    # which here only ever reaches the local bare Hub through insteadOf.
+    standin_git = root / "git"
+    standin_git.write_text('#!/bin/sh\nexec /usr/bin/git "$@"\n')
+    standin_git.chmod(0o755)
+    env["PATH"] = str(root) + ":" + env.get("PATH", "/usr/bin:/bin")
     gh = root / "gh"
     gh.write_text(FAKE_GH)
     gh.chmod(0o755)
     env.update({"MOBLEE_GH": str(gh), "MOBLEE_VAULT": str(v), "MOBLEE_HUB_ADDRESS": ADDRESS,
                 "MOBLEE_HUB_LOBBY": LOBBY, "MOBLEE_HUB_JOIN": join, "MOBLEE_HUB_POLL": "1",
                 "MOBLEE_HUB_WAIT": "4", "FAKEGH_STATE": str(root / "ghstate"), "FAKEGH_BARE": str(bare),
-                "FAKEGH_APPROVE": "1" if approve else "0"})
+                "FAKEGH_APPROVE": "1" if approve else "0",
+                # (0.18.0 review) the stand-in gh's folder, named, so the
+                # practice run lets it run
+                "MOBLEE_PRACTICE_STAND_INS": str(root)})
     driver = root / "driver.py"
     driver.write_text(DRIVER)
     return root, v, bare, env, driver

@@ -171,8 +171,46 @@ def current_hour() -> int | None:
         return None
 
 
+MAC_LAUNCHCTL = "/bin/launchctl"
+
+
+def scheduler() -> str | None:
+    """(stage 3, security reads H1, S5, S6) The scheduler program to ask.
+    A real run asks the Mac's own, by its full path, never one found first on
+    the PATH. A practice run (MOBLEE_PRACTICE=1), or any run whose home folder
+    is not this account's own, never asks the Mac's own to load or unload
+    anything, since launchd's gui/<uid> session is the real Mac's whatever
+    HOME says: it asks only a test's stand-in, named in MOBLEE_PRACTICE_LAUNCHCTL,
+    when that is a plain file (not a link) inside the pretend home. None: ask
+    nothing."""
+    import pwd
+    home = os.path.expanduser("~")
+    try:
+        own = pwd.getpwuid(os.getuid()).pw_dir
+        pretend = os.path.realpath(home) != os.path.realpath(own)
+    except (KeyError, OSError):
+        pretend = True
+    if not (pretend or os.environ.get("MOBLEE_PRACTICE") == "1"):
+        return MAC_LAUNCHCTL
+    named = os.environ.get("MOBLEE_PRACTICE_LAUNCHCTL", "")
+    if not (pretend and named and os.path.isabs(named)) or os.path.islink(named) or not os.path.isfile(named):
+        return None
+    inside = os.path.realpath(home).rstrip("/") + "/"
+    return named if os.path.realpath(named).startswith(inside) else None
+
+
+def practice_scheduler_refused() -> bool:
+    return scheduler() is None
+
+
 def launchd(*args: str) -> subprocess.CompletedProcess:
-    return subprocess.run(["launchctl", *args], capture_output=True, text=True)
+    program = scheduler()
+    if program is None:
+        if args[:1] != ("print",):
+            return subprocess.CompletedProcess([MAC_LAUNCHCTL, *args], 1, "",
+                                               "a practice run never loads or unloads anything in this Mac's scheduler")
+        program = MAC_LAUNCHCTL        # a look only
+    return subprocess.run([program, *args], capture_output=True, text=True)
 
 
 def is_loaded() -> bool:
@@ -224,6 +262,10 @@ def schedule_reminder(vault: Path, script: Path, hour: int | None) -> int:
     if os.environ.get("MOBLEE_NO_LOAD"):
         # set by the pack's sandbox tests: write the schedule file but never load it
         print("schedule written but not loaded (MOBLEE_NO_LOAD is set)")
+        return 0
+    if practice_scheduler_refused():
+        print("schedule written but not loaded: a practice run, or a home folder that is not this")
+        print("account's own, never asks this Mac's scheduler to take anything")
         return 0
     if unchanged and is_loaded():
         return 0

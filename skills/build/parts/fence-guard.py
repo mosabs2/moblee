@@ -608,7 +608,7 @@ MOBLEE_SCRIPTS = {
     "catalogue-page.py", "dictation.py", "first-days.py", "hub-pre-push.py", "hub-safety.py",
     "install-learning-path.py", "install-runtime.py", "job-switch.py", "moblee-doctor.py", "moblee-setup.py",
     "patch-claude-md.py", "seed-memory.py", "stamp-starter-dates.py", "test-patch-claude-md.py",
-    "turn-end-commit.py", "tutor.py", "vault-gate.py",
+    "turn-end-commit.py", "tutor.py", "vault-gate.py", "existing-wiki.py", "owner-start.py",
 }
 
 

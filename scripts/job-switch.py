@@ -10,7 +10,10 @@ Until 0.12.0 the owner switched it on with two Terminal lines. Now the Moblee
 app does the same two things when the owner presses the tile: copies the file
 into ~/Library/LaunchAgents/ and asks the Mac's scheduler to take it. The
 assistant never runs this with --on or --off: switching on a job that runs
-when nobody is watching is the owner's act, and the app is their hand.
+when nobody is watching is the owner's act, and the app is their hand. (0.18.0
+review) --on now checks it, as the checklist does (scripts/owner-start.py): a
+run Claude Code started, or one with no Moblee app or terminal app of the
+owner's above it, is refused and changes nothing.
 
 --status says, in JSON with --json: whether the file is in place, whether the
 scheduler has it loaded, when it last ran and whether that run succeeded (from
@@ -73,6 +76,104 @@ PINNED_FILES = ("job.py", "prompt.md", "fence.json", "notify.py", "keychain.py")
 # Moblee's launcher runs from the Mac's own Python, whatever the scheduler file
 # names for the job itself.
 LAUNCH_PYTHON = "/usr/bin/python3"
+
+
+MAC_LAUNCHCTL = "/bin/launchctl"
+
+# (0.18.0 review) Switching a job on is the owner's act: the same check as the
+# checklist's (scripts/owner-start.py), CLAUDECODE and the run's parents. A
+# test stands in its own looks at the process list here.
+OWNER_PS = None
+OWNER_PROGRAM = None
+OWNER_SIGNED = None
+
+
+def owner_refusal(pretend: bool | None = None) -> str | None:
+    """The sentence to stop on when this run was not started by the owner."""
+    import importlib.util
+    try:
+        spec = importlib.util.spec_from_file_location("moblee_owner_start", PACK / "scripts" / "owner-start.py")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+    except (OSError, ImportError, SyntaxError, AttributeError):
+        return "Moblee could not load its own check of who started this, so nothing was changed."
+    return mod.refusal(HOME, OWNER_PS, OWNER_PROGRAM, pretend, OWNER_SIGNED)
+
+
+def scheduler() -> str | None:
+    """(stage 3, security reads H1, S5, S6) The scheduler program to ask.
+    A real run asks the Mac's own, by its full path, never one found first on
+    the PATH. A practice run (MOBLEE_PRACTICE=1), or any run whose home folder
+    is not this account's own, never asks the Mac's own to load or unload
+    anything, since launchd's gui/<uid> session is the real Mac's whatever
+    HOME says: it asks only a test's stand-in, named in MOBLEE_PRACTICE_LAUNCHCTL,
+    when that is a plain file (not a link) inside the pretend home. None: ask
+    nothing."""
+    import pwd
+    try:
+        own = pwd.getpwuid(os.getuid()).pw_dir
+    except (KeyError, OSError):
+        own = None
+    # (0.18.0 attack round 3) Asked of the disk (device and inode), never of
+    # the spelling: /System/Volumes/Data/Users/<name> or another letter case
+    # is the real home. A home that cannot be looked at is taken as the real one.
+    pretend = own is not None and _stat(HOME) is not None and not same_folder(HOME, own)
+    if not (pretend or os.environ.get("MOBLEE_PRACTICE") == "1"):
+        return MAC_LAUNCHCTL
+    named = os.environ.get("MOBLEE_PRACTICE_LAUNCHCTL", "")
+    if not (pretend and named and os.path.isabs(named)) or os.path.islink(named) or not os.path.isfile(named):
+        return None
+    return named if is_under(named, HOME) and not same_folder(named, HOME) else None
+
+
+def _stat(path):
+    try:
+        return os.stat(str(path))
+    except (OSError, ValueError, TypeError):
+        return None
+
+
+def same_folder(a, b) -> bool:
+    """Two paths reach one folder, by the disk's identity of it (device and
+    inode), never by spelling. A path that cannot be looked at is not the same."""
+    sa, sb = _stat(a), _stat(b)
+    return bool(sa and sb and os.path.samestat(sa, sb))
+
+
+def is_under(path, folder) -> bool:
+    """`path` is `folder` or inside it: its links read, then each folder above
+    it compared with `folder` by the disk's identity. A path that cannot be
+    looked at is under nothing."""
+    fs = _stat(folder)
+    if fs is None:
+        return False
+    try:
+        p = os.path.realpath(str(path))
+    except (OSError, ValueError):
+        return False
+    while True:
+        st = _stat(p)
+        if st is None:
+            return False
+        if os.path.samestat(st, fs):
+            return True
+        parent = os.path.dirname(p)
+        if parent == p:
+            return False
+        p = parent
+
+
+def practice_scheduler_refused() -> bool:
+    return scheduler() is None
+
+
+def launchctl_change(*args: str):
+    """bootstrap or bootout, unless this is a practice run (see above)."""
+    program = scheduler()
+    if program is None:
+        return subprocess.CompletedProcess([MAC_LAUNCHCTL, *args], 1, "",
+                                           "a practice run never loads or unloads anything in this Mac's scheduler")
+    return subprocess.run([program, *args], capture_output=True, text=True, timeout=30)
 
 
 def sha256(path: Path) -> str:
@@ -234,7 +335,8 @@ def think_jobs() -> set:
 
 def loaded(label: str) -> bool:
     try:
-        r = subprocess.run(["launchctl", "print", f"gui/{os.getuid()}/{label}"],
+        # a look only: the practice stand-in if there is one, else the Mac's own by its full path
+        r = subprocess.run([scheduler() or MAC_LAUNCHCTL, "print", f"gui/{os.getuid()}/{label}"],
                            capture_output=True, text=True, timeout=20)
     except (OSError, subprocess.SubprocessError):
         return False
@@ -363,10 +465,8 @@ def act(vault: Path, name: str, mode: str, dry_run: bool) -> tuple:
             return 1, status
         status.update(pinned=True, changed=False, changed_what=None)
         if loaded(label):
-            subprocess.run(["launchctl", "bootout", f"gui/{os.getuid()}/{label}"],
-                           capture_output=True, text=True, timeout=30)
-        r = subprocess.run(["launchctl", "bootstrap", f"gui/{os.getuid()}", str(installed)],
-                           capture_output=True, text=True, timeout=30)
+            launchctl_change("bootout", f"gui/{os.getuid()}/{label}")
+        r = launchctl_change("bootstrap", f"gui/{os.getuid()}", str(installed))
         status.update(in_place=True, loaded=loaded(label))
         if r.returncode != 0 and not status["loaded"]:
             status.update(ok=False, why=(r.stderr.strip() or "the scheduler did not take it")[:200])
@@ -374,8 +474,7 @@ def act(vault: Path, name: str, mode: str, dry_run: bool) -> tuple:
         return 0, status
     # --off: unload, and set the copy aside under a new name rather than delete it
     if loaded(label):
-        subprocess.run(["launchctl", "bootout", f"gui/{os.getuid()}/{label}"],
-                       capture_output=True, text=True, timeout=30)
+        launchctl_change("bootout", f"gui/{os.getuid()}/{label}")
     if installed.exists():
         aside = installed.with_name(installed.name + ".off")
         n = 1
@@ -480,6 +579,11 @@ def main() -> int:
         say({"ok": False, "why": "the name is letters, digits and hyphens"}, a.json)
         return 2
     mode = "status" if a.status else ("on" if a.on else "off")
+    if mode == "on" and not a.dry_run:
+        why = owner_refusal()
+        if why:
+            say({"ok": False, "why": why}, a.json)
+            return 1
     code, status = act(vault, name, mode, a.dry_run)
     say(status, a.json)
     return code

@@ -90,7 +90,7 @@ def test_item(m, tmp: Path) -> None:
     check(it.space_mb == m.HANDY_APP_MB + m.HANDY_MODEL_MB, "the room it takes is the app and the model together")
     check(it.needs == [] and it.signin and "Microphone" in it.signin and "Accessibility" in it.signin,
           "it needs no Homebrew first, and says what only the owner can do")
-    check(m.how("dictation") == "terminal", "the app adds it in a Terminal window, where the steps are said")
+    check(m.how("dictation") == "terminal", "its from-scratch way is still recorded as terminal, though the app now adds it with no window and then shows the owner's steps")
     steps = m.OWNER_STEPS["dictation"]
     check([s[0] for s in steps] == ["Choose a speech model", "Allow Microphone", "Allow Accessibility"]
           and all(len(s[1]) < 70 for s in steps) and m.model_size_mb() in steps[0][1],
@@ -196,13 +196,23 @@ def test_install(m, d, tmp: Path) -> None:
     try:
         app = tmp / "Applications" / "Handy.app"
         check(m.handy_signed(app) is True, "the maker's team, codesign's strict check and Gatekeeper: signed")
-        answers["codesign -dv"] = (0, "TeamIdentifier=ABCDE12345\n")
-        check(m.handy_signed(app) is False and m.handy_signed(app, full=False) is False, "another team is refused")
-        answers["codesign -dv"] = (0, "TeamIdentifier=" + d.TEAM_ID + "\n")
+        req = d.MAKER_REQUIREMENT
+        check(req == 'anchor apple generic and certificate leaf[subject.OU] = "' + d.TEAM_ID + '"'
+              and all(c[1:2] != ["-dv"] for c in runs)
+              and all("-R" in c and c[c.index("-R") + 1] == "=" + req for c in runs if c[0] == "codesign"),
+              "(0.18.0 review) the maker's team is a requirement codesign must prove; -dv's lines are never read")
+        # An ad-hoc signature can put "TeamIdentifier=<the maker's>" on a line
+        # of its own (codesign -i with a newline in it): -dv says it, and the
+        # requirement does not hold.
+        answers["codesign -dv"] = (0, "Identifier=x\nTeamIdentifier=" + d.TEAM_ID + "\nTeamIdentifier=not set\n")
+        answers["codesign --verify"] = (3, "test-requirement: code failed to satisfy specified code requirement(s)\n")
+        check(m.handy_signed(app) is False and m.handy_signed(app, full=False) is False,
+              "a copy whose -dv lines name the maker's team but which fails the requirement is refused, in both forms")
+        answers["codesign --verify"] = (0, "")
         answers["spctl"] = (3, "rejected\n")
         check(m.handy_signed(app) is False and m.handy_signed(app, full=False) is True,
-              "a copy Gatekeeper rejects is refused at install; the quick check reads the team only")
-        answers["codesign -dv"] = (1, "code object is not signed at all\n")
+              "a copy Gatekeeper rejects is refused at install; the quick check proves the requirement only")
+        answers["codesign --verify"] = (1, "code object is not signed at all\n")
         check(m.handy_signed(app, full=False) is False, "an unsigned copy is refused")
     finally:
         m.run = kept
@@ -299,6 +309,9 @@ def main() -> int:
     tmp = Path(tempfile.mkdtemp(prefix="moblee-dictation."))
     os.environ["HOME"] = str(tmp / "home")
     (tmp / "home").mkdir()
+    # (0.18.0 review) the stand-in brew's folder, named, so the practice run
+    # lets it run: nothing else in the throwaway folder counts as a stand-in
+    os.environ["MOBLEE_PRACTICE_STAND_INS"] = str(tmp / "brew" / "bin")
     print(f"Moblee dictation tests (throwaway folder {tmp})")
     m = load("moblee_setup_dictation", SETUP)
     d = m.dictation()

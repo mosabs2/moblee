@@ -111,7 +111,7 @@ def inspect(vault: Path, name: str) -> dict:
     if len(out["files"]) > MAX_FILES or total > MAX_BYTES:
         out["problems"].append("The draft is larger than a skill should be.")
     if name in reserved_names():
-        out["problems"].append(f"'{name}' is the name of one of Moblee's own skills; the draft needs a different name.")
+        out["problems"].append(f"“{name}” is the name of one of Moblee's own skills, so this skill needs a different name.")
     dst = SKILLS / name
     if dst.exists() or dst.is_symlink():
         if dst.is_symlink() or not (dst / MARKER).is_file():

@@ -570,9 +570,10 @@ echo "Initialising git repository..."
     if [[ "$USER_NAME" != "[Your Name]" ]]; then
       git config user.name "$USER_NAME"
     else
-      git config user.name "$(id -un)"
+      git config user.name "Moblee Starter"
     fi
-    git config user.email "$(id -un)@$(hostname -s).local"
+    # (0.18.0 review) never the Mac's own account or computer name
+    git config user.email "moblee@local"
   fi
   git add . >/dev/null
   git commit --quiet -m "initial vault from Moblee starter pack" \
@@ -645,7 +646,7 @@ print_trust_steps() {
   # an owner who pressed Trust once would leave the second one switched off.
   echo "${pad}Moblee enters two hooks of its own: one whose command ends bash-guard.py, which is the delete guard, and one whose command ends turn-end-commit.py, which saves your wiki at the end of every reply. Do steps 4 and 5 for each Moblee hook the page lists; ChatGPT trusts them one at a time."
   echo "${pad}If ChatGPT was open during this, quit it and open it again so that it reads the whole rules file."
-  echo "${pad}Then prove it: python3 scripts/moblee-doctor.py --prove-guard (run from the Moblee folder; in the Moblee app, press Prove the guard). It uses a little of your ChatGPT allowance."
+  echo "${pad}Then prove it: python3 scripts/moblee-doctor.py --prove-guard (run from the Moblee folder; in the Moblee app, open Settings and press Test the guard…). It uses a little of your ChatGPT allowance."
   echo "${pad}ChatGPT keeps its trust while Moblee's entry in its hooks list stays the same, so an ordinary Moblee update does not need these steps again. If an update ever does need them, Moblee says so at the end of the update and ChatGPT will not remind you. After any update, prove the guard again."
 }
 if python3 "$PACKAGE_ROOT/safety/install-safety.py" --vault "$VAULT_LOCATION" --assistant "$ASSISTANT" 2>&1 | tee "$SAFETY_OUT"; then

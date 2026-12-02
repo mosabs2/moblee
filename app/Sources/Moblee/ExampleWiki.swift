@@ -426,7 +426,8 @@ final class ExampleReader: ObservableObject {
     /// deliberate — an owner is meant to see the example look like a wiki.
     static let chrome = "Example wiki. Sam is invented."
     static let closeWords = "Close the example"
-    static let pagesWords = "All the pages"
+    /// (0.18.0) "All the pages" until now.
+    static let pagesWords = "All pages"
     static let pagesSentence = "Every page in this example."
     /// A link that leads nowhere. Quiet, and it never says anything technical:
     /// the reader stays exactly where it was and one line appears.
@@ -482,9 +483,24 @@ final class ExampleReader: ObservableObject {
         return blocks
     }
 
+    /// (stage 4b, screens H5) The pages Claude keeps for itself are named in
+    /// plain words wherever the owner sees a name (the heading, the list of
+    /// pages and the link buttons), not by their file names ("_context",
+    /// "CLAUDE", "log"). The page itself is shown unchanged.
+    static let plainNames: [String: String] = [
+        "_context": "Claude's notes on what is going on",
+        "CLAUDE": "Claude's rules for this wiki",
+        "log": "The diary of every change",
+        "Index": "The list of every page",
+        "Identity": "Who Claude is to Sam",
+    ]
+    static func shown(_ name: String) -> String { plainNames[name] ?? name }
+
     /// The page's own first heading, which is the page's title and becomes the
-    /// heading of the screen. Its name where it has none.
+    /// heading of the screen. Its name where it has none; its plain name for
+    /// the pages Claude keeps for itself.
     func title(of name: String) -> String {
+        if let plain = Self.plainNames[name] { return plain }
         if case .heading(let level, let spans)? = blocks(of: name).first, level == 1 {
             let words = spans.map(\.words).joined()
             if !words.isEmpty { return words }

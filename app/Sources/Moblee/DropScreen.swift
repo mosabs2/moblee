@@ -9,10 +9,15 @@ import UniformTypeIdentifiers
 /// Applications does, because a drop on the Dock icon arrives wherever the owner
 /// happens to be and the answer has to reach them from all of them. One button,
 /// which puts them back where they were.
+///
+/// (0.18.0, stage 2) Rebuilt to the Mac redesign: the sentence, the card of
+/// names on the plain window, and one filled button, Done when anything
+/// landed and OK when nothing did ("Carry on" until now, which only ever
+/// dismissed). Read to me reads the sentence and every name on the card, each
+/// name in a voice chosen for it; the card's own speaker is gone.
 struct DropScreen: View {
-    /// Drawn again when the owner presses "Bigger text". (v0.9.4)
-    @ObservedObject private var textSize = TextSize.shared
     @ObservedObject private var dropped = Dropped.shared
+    @Environment(\.textScale) private var scale
     let landing: Inbox.Landing
 
     /// How many names are shown on the receipt. An owner who does not read much
@@ -23,71 +28,86 @@ struct DropScreen: View {
 
     /// What the one button says. Kept here rather than written inside the
     /// screen's body so that a check can ask the screen itself what its button
-    /// says; the check that used to stand for this read `anythingLanded` back
-    /// out of the very landing it had just handed in, and would have held just
-    /// as well with the two words swapped over. (v0.9.5)
+    /// says. (v0.9.5)
     static func buttonTitle(for landing: Inbox.Landing) -> String {
         // "Done" wherever anything at all landed, even if something else did
         // not: what the owner does next is the same either way, and the card
         // under the sentence already names what did not go.
-        landing.anythingLanded ? "Done" : "Carry on"
+        landing.anythingLanded ? "Done" : "OK"
     }
 
+    /// Everything Read to me says: the sentence, every name on the card (each
+    /// in a voice chosen for the letters the owner named it in, and each
+    /// refusal's reason in Moblee's own), then the button by name.
+    static func speech(for landing: Inbox.Landing, talksTo: String) -> Speech {
+        var said = Speech(Inbox.sentence(for: landing, talksTo: talksTo))
+        if landing.anythingLanded {
+            said = said + landedSpeech(for: landing, talksTo: talksTo) + Speech(HomeScreen.pasteSteps(talksTo))
+            return said + Speech("Buttons: \(HomeScreen.copyAndOpen(talksTo)), \(buttonTitle(for: landing)).")
+        }
+        return said + Speech("Button: \(buttonTitle(for: landing)).")
+    }
+
+    /// (stage 4c, screens M10) The receipt's instruction has its button: the
+    /// words to say put on the clipboard, and the assistant opened.
+    static let copyWordsId = "drop-copy-words"
+
     var body: some View {
-        ScreenFrame(sentence: Inbox.sentence(for: landing, talksTo: dropped.talksTo),
-                    buttonTitle: Self.buttonTitle(for: landing),
-                    showsBack: false,
-                    // (v0.9.5) The names are the owner's own — a file they named
-                    // themselves, in whatever language they name things in — so
-                    // the headline is read in pieces, Moblee's sentence in
-                    // Moblee's voice and each name in one chosen for that name.
-                    speech: headline,
-                    action: { dropped.readIt() }) {
-            if landing.anythingLanded {
-                whatLanded
-            } else {
-                Image(systemName: Self.symbol(for: landing.firstRefusal ?? .nothingToTake))
-                    .font(Theme.font(96, .regular, .default))
-                    .foregroundStyle(Self.colour(for: landing.firstRefusal ?? .nothingToTake))
-                    .accessibilityHidden(true)
+        MacScreen(headline: LongSentence.split(Inbox.sentence(for: landing, talksTo: dropped.talksTo)).headline,
+                  lead: LongSentence.split(Inbox.sentence(for: landing, talksTo: dropped.talksTo)).lead,
+                  speech: Self.speech(for: landing, talksTo: dropped.talksTo)
+                      + (Self.offersMake(landing) ? Speech("And \(PromiseScreen.make).") : Speech(pieces: [])),
+                  buttons: buttons, growsWindow: true) {
+            Group {
+                if landing.anythingLanded {
+                    VStack(spacing: Room.of(14, scale)) {
+                        whatLanded
+                        // (0.18.0 review) How to give the copied words to the assistant.
+                        NoteLine(symbol: "doc.on.clipboard", words: HomeScreen.pasteSteps(dropped.talksTo))
+                    }
+                } else {
+                    ScreenSymbol(symbol: Self.symbol(for: landing.firstRefusal ?? .nothingToTake),
+                                 colour: Self.colour(for: landing.firstRefusal ?? .nothingToTake))
+                }
             }
+            .padding(.horizontal, 28)
         }
     }
 
-    /// Read aloud, a list of names is worth having in full up to the same four;
-    /// the sentence alone would say "3 things" and not which. In pieces:
-    /// Moblee's sentence in Moblee's voice, and each name in a voice chosen for
-    /// the letters the owner named it in. (v0.9.5)
-    ///
-    /// There is no `spoken` beside this. `Headline.speech` gives a `speech`
-    /// back before it looks at `spoken` at all, and this screen always has one,
-    /// so the `spoken` that used to sit here was a second copy of these very
-    /// words that nothing could ever read — and a copy nobody reads is a copy
-    /// that drifts.
-    private var headline: Speech {
-        var said = Speech(Inbox.sentence(for: landing, talksTo: dropped.talksTo))
-        guard landing.anythingLanded else { return said }
-        for name in landing.landed.prefix(Self.namesShown) { said = said + .theirs(name) }
-        return said
+    /// (stage 4b, screens L9) "Moblee has no wiki yet" offers to make one,
+    /// from the welcome screen, which is where the drop was made.
+    static func offersMake(_ landing: Inbox.Landing) -> Bool {
+        !landing.anythingLanded && landing.firstRefusal == .noWikiYet
+    }
+
+    private var buttons: [ScreenButton] {
+        let ok = ScreenButton(id: "main-button", title: Self.buttonTitle(for: landing), kind: .main) { dropped.readIt() }
+        if landing.anythingLanded, let f = dropped.flow {
+            let chatgpt = dropped.talksTo == Assistant.chatgpt.talksTo
+            return [ScreenButton(id: Self.copyWordsId, title: HomeScreen.copyAndOpen(dropped.talksTo),
+                                 trailingSymbol: HomeScreen.outward, kind: .secondary) {
+                        HomeScreen.copyWordsAndOpen(Inbox.nextStep, chatgpt: chatgpt, flow: f, home: f.homeModel)
+                        dropped.readIt()
+                    }, ok]
+        }
+        guard Self.offersMake(landing), let f = dropped.flow, f.mode == .install, f.step == .welcome else { return [ok] }
+        return [ScreenButton(id: "drop-ok", title: ok.title, kind: .secondary) { dropped.readIt() },
+                ScreenButton(id: "main-button", title: PromiseScreen.make, kind: .main) {
+                    dropped.readIt(); f.next()
+                }]
     }
 
     /// (v0.9.5) What the card of names reads: every row on it, each name in a
     /// voice chosen for the name, and each refusal's reason in Moblee's own.
-    ///
-    /// One control for the card rather than one for each row, and the reason is
-    /// the rows themselves: a row is a file's name on one line, up to eight of
-    /// them on a card 560 points wide, and eight speakers down the side of a list
-    /// of names would be a column of buttons rather than a receipt. Read
-    /// together they are one answer to one question — what happened to what I
-    /// dropped — which is what the card is.
     static func landedSpeech(for landing: Inbox.Landing, talksTo: String) -> Speech {
+        // (stage 4c) What did not go first, as it is drawn.
         var said = Speech(pieces: [])
+        for turned in landing.turnedAway.prefix(namesShown) {
+            said = said + .theirs(turned.name) + Speech(Inbox.turnedAwayWords(turned.why, talksTo: talksTo))
+        }
         for name in landing.landed.prefix(namesShown) { said = said + .theirs(name) }
         if landing.landed.count > namesShown {
             said = said + Speech(moreLine(landing.landed.count - namesShown))
-        }
-        for turned in landing.turnedAway.prefix(namesShown) {
-            said = said + .theirs(turned.name) + Speech(Inbox.turnedAwayWords(turned.why, talksTo: talksTo))
         }
         return said
     }
@@ -99,55 +119,45 @@ struct DropScreen: View {
     /// what their assistant will read out, so a name that got a number shows the
     /// number.
     private var whatLanded: some View {
-        VStack(spacing: Theme.pt(10)) {
-            Image(systemName: "tray.and.arrow.down.fill")
-                .font(Theme.font(44, .medium, .default))
-                .foregroundStyle(Theme.accent)
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: Theme.pt(6)) {
-                ForEach(Array(landing.landed.prefix(Self.namesShown)), id: \.self) { name in
-                    row("checkmark.circle.fill", Theme.good, Theme.goodText,
-                        // A name the owner will look for in Finder is left
-                        // exactly as Finder shows it; see `OwnWords`.
-                        OwnWords.asFinderShowsIt(name))
-                }
-                if landing.landed.count > Self.namesShown {
-                    Text(Self.moreLine(landing.landed.count - Self.namesShown))
-                        .font(Theme.font(14, .medium))
-                        .foregroundStyle(.secondary)
-                }
+        VStack(spacing: Room.of(14, scale)) {
+            // (stage 4c, screens M2) At the bigger sizes the picture gives its
+            // room to the names, and what did not go comes first, so the line
+            // the headline's "One did not go" points at is never under the fade.
+            if scale < 1.5 { SymbolTile(symbol: "tray.and.arrow.down", size: 52) }
+            VStack(alignment: .leading, spacing: Room.of(8, scale)) {
                 ForEach(landing.turnedAway.prefix(Self.namesShown), id: \.name) { turned in
                     row("exclamationmark.circle.fill", .red, Theme.badText,
                         OwnWords.asFinderShowsIt(turned.name) + " — "
                             + Inbox.turnedAwayWords(turned.why, talksTo: dropped.talksTo))
                 }
+                ForEach(Array(landing.landed.prefix(Self.namesShown)), id: \.self) { name in
+                    // A name the owner will look for in Finder is left exactly
+                    // as Finder shows it; see `OwnWords`.
+                    row("checkmark.circle.fill", Theme.good, .primary, OwnWords.asFinderShowsIt(name))
+                }
+                if landing.landed.count > Self.namesShown {
+                    Text(Self.moreLine(landing.landed.count - Self.namesShown))
+                        .words(.small).foregroundStyle(.secondary)
+                }
             }
-            .padding(Theme.pt(16))
-            .frame(width: Theme.pt(560), alignment: .leading)
-            .background(CardBackground())
-            // In the corner, as an overlay: the rows are as wide as the card and
-            // the card is as tall as its rows, so there is nowhere inside it a
-            // control could go without taking a row's room. (v0.9.5)
-            .overlay(alignment: .topTrailing) {
-                ListenButton(id: "listen-landed",
-                             speech: Self.landedSpeech(for: landing, talksTo: dropped.talksTo),
-                             what: "the list of names")
-                    .padding(Theme.pt(8))
-            }
+            .padding(Room.of(18, scale))
+            .frame(maxWidth: 560 * scale, alignment: .leading)
+            .background(ContentCard())
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("drop-names")
         }
-        .accessibilityElement(children: .contain)
     }
 
     private func row(_ symbol: String, _ tint: Color, _ words: Color, _ text: String) -> some View {
-        HStack(spacing: Theme.pt(8)) {
+        HStack(alignment: .firstTextBaseline, spacing: Room.of(8, scale)) {
             Image(systemName: symbol)
-                .font(Theme.font(16, .regular, .default))
                 .foregroundStyle(tint)
                 .accessibilityHidden(true)
             Text(text)
-                .font(Theme.font(15, .medium))
+                .words(.body)
                 .foregroundStyle(words)
-                .lineLimit(1).truncationMode(.middle)
+                .lineLimit(2).truncationMode(.middle)
+            Spacer(minLength: 0)
         }
     }
 
@@ -157,20 +167,22 @@ struct DropScreen: View {
     /// triangle, which is what every other screen uses for exactly that.
     static func symbol(for why: Inbox.Refusal) -> String {
         switch why {
-        case .noWikiYet: return "books.vertical.fill"
-        case .isAFolder: return "folder.fill.badge.questionmark"
-        case .busy: return "clock.fill"
-        default: return "exclamationmark.triangle.fill"
+        case .noWikiYet: return "books.vertical"
+        case .isAFolder: return "folder.badge.questionmark"
+        case .busy: return "clock"
+        default: return "exclamationmark.triangle"
         }
     }
 
     static func colour(for why: Inbox.Refusal) -> Color {
         switch why {
-        case .couldNotCopy, .cannotRead: return .red
-        default: return Theme.waiting
+        case .couldNotCopy, .cannotRead: return Theme.badText
+        case .noWikiYet: return Theme.blue
+        default: return Theme.waitingText
         }
     }
 }
+
 
 /// (v0.9.5) The whole window takes a drop.
 ///

@@ -1,7 +1,7 @@
 import SwiftUI
 import AppKit
 
-/// (v0.9.6) The screen the check-up button leads to.
+/// (v0.9.6) The screen Check my wiki leads to.
 ///
 /// It has four things to say and says them in this order: something is
 /// happening; whether the wiki looks healthy; that the report is saved and
@@ -9,39 +9,81 @@ import AppKit
 /// because that is what the card was built for — one screen for whoever is
 /// helping the owner — and because it is the screen an owner can photograph and
 /// send if everything else fails them.
+///
+/// (0.18.0, stage 2) Rebuilt to the Mac redesign. While the check-up runs
+/// there is nothing to press, only the words saying it is working. Once it has
+/// finished, Done is the one filled button and Show the report sits beside it;
+/// on a wiki in a Hub, Send report to the keeper is the card's own button,
+/// under it. Read to me reads the whole card; the card's speaker is gone.
 struct ClinicScreen: View {
-    /// Drawn again when the owner presses "Bigger text". (v0.9.4)
-    @ObservedObject private var textSize = TextSize.shared
     @EnvironmentObject var flow: Flow
     @EnvironmentObject var home: HomeModel
     @ObservedObject var clinic: Clinic
     @Environment(\.stillPicture) private var still
+    @Environment(\.textScale) private var scale
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    static let doneId = "main-button"
+    static let reportId = "show-report"
+    static let sendId = "send-to-keeper"
+
+    private var buttons: [ScreenButton] {
+        guard Clinic.canGoOn(clinic.state) else { return [] }
+        var out: [ScreenButton] = []
+        if let report = Clinic.quietWords(for: clinic.state) {
+            out.append(ScreenButton(id: Self.reportId, title: report, symbol: "doc.text.magnifyingglass",
+                                    kind: .secondary) { clinic.showTheFile() })
+        }
+        // (v0.13.0) Held while a check-up is being sent to the Hub's keeper.
+        out.append(ScreenButton(id: Self.doneId, title: "Done", kind: .main, enabled: !clinic.sending) {
+            clinic.forget()
+            flow.mode = .home
+        })
+        return out
+    }
+
+    /// Everything Read to me says on this screen, in order. A function of what
+    /// is drawn, so a check can read it back.
+    static func speech(_ state: Clinic.State, sendTo: String?, buttons: [String]) -> Speech {
+        var said = Speech(Clinic.sentence(for: state))
+        switch state {
+        case .idle, .running:
+            said = said + Speech(takesAFewSeconds)
+        case .finished(let done):
+            said = said + Speech(Self.said(done.card, saved: done.savedAs != nil))
+            if done.savedAs != nil, let sendTo { said = said + Speech("Under the card: \(Hub.sendTitle(to: sendTo)).") }
+        default:
+            break
+        }
+        if !buttons.isEmpty {
+            said = said + Speech((buttons.count == 1 ? "Button: " : "Buttons: ") + buttons.joined(separator: ", and ") + ".")
+        }
+        return said
+    }
+
+    private var sendTo: String? {
+        guard clinic.sendResult == nil, home.hub != nil else { return nil }
+        return Hub.recipient(home.hub)?.name
+    }
+
     var body: some View {
-        ScreenFrame(
-            sentence: Clinic.sentence(for: clinic.state),
-            buttonTitle: "Done",
-            // (v0.13.0) Held while a check-up is being sent to the Hub's keeper.
-            buttonEnabled: Clinic.canGoOn(clinic.state) && !clinic.sending,
-            showsBack: false,
-            quietTitle: Clinic.quietWords(for: clinic.state),
-            quietAction: Clinic.quietWords(for: clinic.state) == nil ? nil : { clinic.showTheFile() },
-            action: {
-                clinic.forget()
-                flow.mode = .home
+        MacScreen(headline: LongSentence.split(Clinic.sentence(for: clinic.state)).headline,
+                  lead: LongSentence.split(Clinic.sentence(for: clinic.state)).lead,
+                  speech: Self.speech(clinic.state, sendTo: sendTo, buttons: buttons.map(\.title)),
+                  buttons: buttons, growsWindow: true) {
+            Group {
+                switch clinic.state {
+                case .idle, .running:
+                    working
+                case .finished(let done):
+                    found(done.card, saved: done.savedAs != nil)
+                case .noWiki:
+                    ScreenSymbol(symbol: "books.vertical")
+                case .couldNotCheck:
+                    ScreenSymbol(symbol: "exclamationmark.triangle", colour: Theme.waitingText)
+                }
             }
-        ) {
-            switch clinic.state {
-            case .idle, .running:
-                working
-            case .finished(let done):
-                found(done.card, saved: done.savedAs != nil)
-            case .noWiki:
-                onlyASymbol("books.vertical.fill", Theme.accent)
-            case .couldNotCheck:
-                onlyASymbol("exclamationmark.triangle.fill", Theme.waiting)
-            }
+            .padding(.horizontal, 28)
         }
         // The check-up starts as the screen arrives, the way an update does. A
         // picture file draws whatever state it was asked for and runs nothing.
@@ -67,127 +109,110 @@ struct ClinicScreen: View {
     }
 
     private var working: some View {
-        VStack(spacing: Theme.pt(18)) {
-            Image(systemName: "stethoscope")
-                .font(Theme.font(90, .regular, .default))
-                .foregroundStyle(Theme.accent)
+        VStack(spacing: Room.of(16, scale)) {
+            ScreenSymbol(symbol: "stethoscope")
                 .symbolEffect(.pulse, options: .repeating, isActive: !reduceMotion && !still)
-                .accessibilityHidden(true)
             Text(Self.takesAFewSeconds)
-                .font(Theme.font(17, .medium))
+                .words(.lead)
                 .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+            ProgressView().controlSize(.small).accessibilityLabel("Working")
         }
     }
 
     static let takesAFewSeconds = "This takes a few seconds. Nothing is being changed."
-
-    private func onlyASymbol(_ symbol: String, _ colour: Color) -> some View {
-        Image(systemName: symbol)
-            .font(Theme.font(96, .regular, .default))
-            .foregroundStyle(colour)
-            .accessibilityHidden(true)
-    }
 
     /// The health card, drawn from the same facts the card itself is printed
     /// from: the headline, what is wrong worst first with its field-guide code,
     /// what could not be checked, and what to do next. The card's own text goes
     /// into the report word for word; this is the same thing at a size an owner
     /// can read across a room, with the line under it saying what to do with the
-    /// file.
+    /// file. The words wrap rather than shrink, and the screen scrolls if the
+    /// biggest words need more room than the window has.
     private func found(_ card: Clinic.Card, saved: Bool) -> some View {
-        VStack(spacing: Theme.pt(8)) {
-            VStack(alignment: .leading, spacing: Theme.pt(8)) {
-                HStack(spacing: Theme.pt(8)) {
+        VStack(spacing: Room.of(12, scale)) {
+            VStack(alignment: .leading, spacing: Room.of(8, scale)) {
+                HStack(spacing: Room.of(8, scale)) {
                     Image(systemName: card.healthy ? "checkmark.seal.fill" : "exclamationmark.triangle.fill")
                         .foregroundStyle(card.healthy ? Theme.good : Theme.waiting)
                         .accessibilityHidden(true)
-                    Text(Self.cardTitle)
-                        .font(Theme.font(16, .semibold))
-                    Spacer(minLength: Theme.pt(0))
+                    Text(Self.cardTitle).words(.title)
+                    Spacer(minLength: 0)
                 }
-                Text(card.headline)
-                    .font(Theme.font(14))
+                Text(card.headline).words(.body)
                     .fixedSize(horizontal: false, vertical: true)
-                    .lineLimit(2)
                 // (v0.10.0) One line, under the headline, in the check-up's own
                 // words: whether the wiki saves itself after every reply. Drawn
                 // here and not among the findings below because it is not a
                 // fault — it is as often "yes" — and because nothing that is
                 // right ever reaches that list.
                 if !card.saving.isEmpty {
-                    Text(card.saving)
-                        .font(Theme.font(13))
-                        .foregroundStyle(.secondary)
+                    Text(card.saving).words(.small).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
-                        .lineLimit(2)
                 }
                 if !card.hub.isEmpty {
-                    Text(card.hub)
-                        .font(Theme.font(13))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.8)
+                    Text(Self.hubSaid(card.hub)).words(.small).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 ForEach(Array(Self.rowsShown(card).enumerated()), id: \.offset) { _, row in line(row) }
                 if let more = Self.andMore(shown: Self.rowsShown(card).count, of: Self.rowsThereAre(card)) {
-                    Text(more).font(Theme.font(13)).foregroundStyle(.secondary)
+                    Text(more).words(.small).foregroundStyle(.secondary)
                 }
-                if let first = card.actions.first {
-                    HStack(alignment: .top, spacing: Theme.pt(8)) {
-                        Image(systemName: "arrow.right.circle.fill")
-                            .foregroundStyle(Theme.accent)
-                            .frame(width: Theme.pt(30), alignment: .leading)
+                if let first = card.actions.first.map(Self.onThisScreen) {
+                    HStack(alignment: .firstTextBaseline, spacing: Room.of(8, scale)) {
+                        Image(systemName: "arrow.forward.circle.fill")
+                            .foregroundStyle(Theme.blue)
                             .accessibilityHidden(true)
-                        Text(first).font(Theme.font(13, .medium))
-                            .fixedSize(horizontal: false, vertical: true).lineLimit(2)
+                        Text(first).words(.body)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
-                    .padding(.top, Theme.pt(2))
+                    .padding(.top, Room.of(2, scale))
                 }
             }
-            .padding(Theme.pt(16))
-            // As tall as what is on it and no taller: a healthy wiki has two
-            // lines to say and should not be given a card with half a screen of
-            // white under them. The room the card can take is bounded by the
-            // three findings and the one action above it, which is why the
-            // height does not have to be nailed down.
-            .frame(width: Theme.pt(600), alignment: .topLeading)
-            .background(CardBackground(corner: 18))
-            // (v0.9.6) The whole card, read aloud. An owner who would rather be
-            // told than read is exactly the owner this screen was built for.
-            .overlay(alignment: .topTrailing) {
-                ListenButton(id: Self.listenId, speech: Speech(Self.said(card, saved: saved)), what: "the health card")
-                    .padding(Theme.pt(10))
-            }
+            .padding(Room.of(18, scale))
+            .frame(maxWidth: 600 * scale, alignment: .topLeading)
+            .background(ContentCard(corner: 14))
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("health-card")
             // (v0.9.6) Only when there is a file to send. Where the report could
             // not be saved, the sentence above asks for a photograph instead, and
             // this line under it contradicted that.
             if saved {
-                Text(Clinic.sendIt)
-                    .font(Theme.font(14, .medium))
-                    .foregroundStyle(.secondary)
+                // (stage 4b, screens L8) Not above "Send report to Kim": with a
+                // keeper known, the button says who it goes to.
+                if Hub.recipient(home.hub) == nil && card.state != "healthy" {
+                    Text(Clinic.sendIt).words(.body).foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 // (v0.13.0) On a wiki in a Hub, the same report can go to the
                 // Hub's keeper in one press, so a fault reaches whoever looks
                 // after Moblee without WhatsApp. Only ever on the owner's press.
                 if let to = Hub.recipient(home.hub) {
                     if let result = clinic.sendResult {
-                        Text(Hub.sentSentence(result, to: to.name))
-                            .font(Theme.font(13, .medium))
-                            .foregroundStyle(result == .sent ? Theme.good : .secondary)
+                        Label(Hub.sentSentence(result, to: to.name),
+                              systemImage: result == .sent ? "checkmark.circle.fill" : "info.circle")
+                            .words(.body)
+                            .foregroundStyle(result == .sent ? Theme.goodText : .secondary)
                             .accessibilityIdentifier("hub-send-result")
                     } else if let hub = home.hub {
-                        HStack(spacing: Theme.pt(6)) {
-                            QuietButton(title: clinic.sending ? Hub.sendingTitle : Hub.sendTitle(to: to.name),
-                                        id: "send-to-keeper") { clinic.sendToKeeper(hub: hub) }
-                            ListenButton(id: "listen-send-to-keeper", speech: Speech(Hub.sendSaid(to: to.name)),
-                                         what: "the small button", size: 13)
-                        }
+                        MobleeButton(title: clinic.sending ? Hub.sendingTitle : Hub.sendTitle(to: to.name),
+                                     symbol: "paperplane", kind: .secondary, id: Self.sendId,
+                                     enabled: !clinic.sending) { clinic.sendToKeeper(hub: hub) }
+                            .accessibilityHint(Hub.sendSaid(to: to.name))
+                        // (stage 4b, cold review L5) Who can read it, said before
+                        // it goes, where everyone can see it.
+                        Text(Hub.sendSaid(to: to.name)).words(.small).foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityHidden(true)
                     }
                 }
             }
         }
     }
 
-    static let listenId = "listen-health-card"
     static let cardTitle = "Moblee health card"
     /// How many findings fit on this screen. The card itself holds five and two,
     /// and a window is shorter than a terminal, so this shows fewer and says how
@@ -211,43 +236,67 @@ struct ClinicScreen: View {
     /// (v0.9.6) It used to end "all of them in the report", and that was not
     /// true. The card the check-up hands over holds five findings at most, so
     /// with nine things wrong the screen promised the owner a report with nine
-    /// in it and the report carried five — and then said so itself, two
-    /// paragraphs further down, which is worse than not saying it at all. The
-    /// sentence the whole feature rests on is "send that file"; it must not
-    /// oversell what is in the file.
+    /// in it and the report carried five. The sentence the whole feature rests
+    /// on is "send that file"; it must not oversell what is in the file.
     static func andMore(shown: Int, of total: Int) -> String? {
         total > shown ? "and \(total - shown) more. The full check-up lists every one." : nil
     }
 
-    /// What the card's listen control reads: everything on the card, in the
-    /// order it is drawn. Worked out here beside the drawing, so the two cannot
-    /// drift apart, and static so a check can read it back.
+    /// Everything on the card, in the order it is drawn, as Read to me reads
+    /// it. Worked out here beside the drawing, so the two cannot drift apart,
+    /// and static so a check can read it back.
     static func said(_ card: Clinic.Card, saved: Bool = true) -> String {
         var out = [cardTitle + ". " + card.headline]
         if !card.saving.isEmpty { out.append(card.saving) }
-        if !card.hub.isEmpty { out.append(card.hub) }
-        out += rowsShown(card).map { $0.line }
+        if !card.hub.isEmpty { out.append(hubSaid(card.hub)) }
+        out += rowsShown(card).map { guardNamed($0.line) }
         if let more = andMore(shown: rowsShown(card).count, of: rowsThereAre(card)) { out.append(more) }
-        if let first = card.actions.first { out.append("What to do next. " + first) }
-        if saved { out.append(Clinic.sendIt) }
+        if let first = card.actions.first.map(onThisScreen) { out.append("What to do next. " + first) }
+        if saved && card.state != "healthy" { out.append(Clinic.sendIt) }
         return out.joined(separator: " ")
     }
 
+    /// (stage 4) The check-up's own card is the shared text: it is printed in
+    /// Terminal, saved in the report and sent to a helper, and there "Open the
+    /// Moblee app" is right. On this screen the owner is already in the app,
+    /// so that one line is said for where they are. The report keeps the
+    /// card's own words.
+    static let openTheAppPrefix = "Open the Moblee app"
+    static let offeredAtHome = "Repair, or the update, is offered on the home screen when it can help."
+    static func onThisScreen(_ action: String) -> String {
+        action.hasPrefix(openTheAppPrefix) ? offeredAtHome : action
+    }
+
+    /// (stage 4c, screens M4) The app calls it "the safety guard" everywhere;
+    /// the check-up's card says "the delete guard", which the report sent to
+    /// a helper keeps. On this screen it is said the app's way.
+    static func guardNamed(_ line: String) -> String {
+        line.replacingOccurrences(of: "The delete guard", with: "The safety guard")
+            .replacingOccurrences(of: "the delete guard", with: "the safety guard")
+    }
+
+    /// (stage 4c, screens H5) The card's Hub line without the Hub page's
+    /// version number, which is for the helper and stays in the report.
+    static func hubSaid(_ line: String) -> String {
+        guard let cut = line.range(of: "; the Hub's page is version") else { return line }
+        return String(line[..<cut.lowerBound]) + "."
+    }
+
     /// One finding: its entry in the companion's field guide, then the finding.
-    /// One line, shrinking a little rather than wrapping, because the card is a
-    /// fixed height and a wrapped line would push the one below it off the
-    /// bottom; the whole of every line is in the report.
+    /// (0.18.0) The line wraps rather than shrinking: the card is as tall as
+    /// what is on it, and the screen scrolls when it must.
+    /// (stage 4b, screens H5) The plain sentence first, so an owner reads the
+    /// card without the codes; the code after it, small and grey, for the
+    /// helper who reads it (it was first, in blue, and looked like a link).
+    /// (0.18.0 review) The codes are off the screen altogether: they meant
+    /// nothing to the owner, and the report the helper reads keeps them.
     private func line(_ row: Clinic.Card.Row) -> some View {
-        HStack(alignment: .top, spacing: Theme.pt(8)) {
-            Text(row.code.isEmpty ? "-" : row.code)
-                .font(Theme.font(12, .semibold, .monospaced))
-                .foregroundStyle(Theme.accent)
-                .frame(width: Theme.pt(30), alignment: .leading)
-            Text(row.line)
-                .font(Theme.font(13))
-                .lineLimit(1)
-                .minimumScaleFactor(0.8)
-            Spacer(minLength: Theme.pt(0))
+        HStack(alignment: .firstTextBaseline, spacing: Room.of(8, scale)) {
+            Image(systemName: "circle.fill").font(.system(size: (6 * scale).rounded()))
+                .foregroundStyle(.secondary).accessibilityHidden(true)
+            Text(Self.guardNamed(row.line)).words(.small)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
         }
     }
 }

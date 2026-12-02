@@ -2284,13 +2284,13 @@ def test_dictation(doctor, work):
     for name, code in (("pgrep-yes", 0), ("pgrep-no", 1)):
         (bins / name).write_text("#!/bin/bash\nexit %d\n" % code)
         (bins / name).chmod(0o755)
-    saved = (doctor.DICTATION_HOME, doctor.DICTATION_ROOTS, doctor.DICTATION_PGREP, doctor.dictation_team)
+    saved = (doctor.DICTATION_HOME, doctor.DICTATION_ROOTS, doctor.DICTATION_PGREP, doctor.dictation_signed)
     d = doctor.dictation_module()
     check("dictation", "the check-up loads the same reading as the checklist", d is not None and hasattr(d, "reading"))
     try:
         doctor.DICTATION_HOME, doctor.DICTATION_ROOTS = home, [apps]
         doctor.DICTATION_PGREP = str(bins / "pgrep-yes")
-        doctor.dictation_team = lambda app: d.TEAM_ID
+        doctor.dictation_signed = lambda app, req: True
 
         def rows():
             f = doctor.Findings()
@@ -2328,21 +2328,58 @@ def test_dictation(doctor, work):
         codes, said, f = rows()
         check("dictation", "other keys clash with nothing; a dictation app whose keys cannot be read is a plain OK note",
               codes == [None, None] and "cannot read" in said, said[:200])
-        doctor.dictation_team = lambda app: "ABCDE12345"
+        doctor.dictation_signed = lambda app, req: False
         codes, said, f = rows()
         check("dictation", "a copy signed by someone else is F76 and says not to use it",
               codes == ["F76"] and "not signed by Handy's maker" in said, said[:120])
-        doctor.dictation_team = lambda app: None
+        doctor.dictation_signed = lambda app, req: None
         codes, said, f = rows()
         check("dictation", "a signature that cannot be read is CANNOT TELL, never a fault",
               f.rows[0]["level"] == doctor.UNSURE and "F76" not in codes, said[:120])
-        doctor.dictation_team = lambda app: d.TEAM_ID
+        doctor.dictation_signed = lambda app, req: True
         (home / "Library" / "Application Support" / "com.pais.handy" / "settings_store.json").write_text("{nope")
         codes, said, f = rows()
         check("dictation", "settings that cannot be read are CANNOT TELL, never a fault",
               f.rows[0]["level"] == doctor.UNSURE and "F76" not in codes, said[:120])
     finally:
-        doctor.DICTATION_HOME, doctor.DICTATION_ROOTS, doctor.DICTATION_PGREP, doctor.dictation_team = saved
+        doctor.DICTATION_HOME, doctor.DICTATION_ROOTS, doctor.DICTATION_PGREP, doctor.dictation_signed = saved
+
+    # (0.18.0 review) The signature check itself, from a stand-in run: the
+    # maker's team is a requirement codesign must prove, never a line of
+    # `codesign -dv`, which an ad-hoc signature can fill with its own words.
+    asked, answers = [], {}
+
+    def fake_run(cmd, timeout=20):
+        asked.append([str(c) for c in cmd])
+        for start, answer in answers.items():
+            if " ".join([Path(str(cmd[0])).name] + [str(c) for c in cmd[1:]]).startswith(start):
+                return answer
+        return 1, ""
+    kept_run = doctor.run
+    doctor.run = fake_run
+    try:
+        req = d.MAKER_REQUIREMENT
+        answers.update({"codesign --verify": (0, ""), "codesign -dv": (0, "Identifier=x\nTeamIdentifier=" + d.TEAM_ID + "\n"),
+                        "spctl": (0, "accepted\n")})
+        good = doctor.dictation_signed(apps / "Handy.app", req)
+        answers["codesign --verify"] = (3, "test-requirement: code failed to satisfy specified code requirement(s)\n")
+        injected = doctor.dictation_signed(apps / "Handy.app", req)
+        answers["codesign --verify"] = (0, "")
+        answers["spctl"] = (3, "rejected\n")
+        gatekeeper = doctor.dictation_signed(apps / "Handy.app", req)
+        answers["spctl"] = (1, "Command timed out after 120 seconds")
+        unknown = doctor.dictation_signed(apps / "Handy.app", req)
+    finally:
+        doctor.run = kept_run
+    check("dictation", "the signature check asks codesign to prove the maker's team, then Gatekeeper; -dv is never read",
+          good is True and not any(c[1:2] == ["-dv"] for c in asked)
+          and any(c[1:2] == ["--verify"] and "-R" in c and c[c.index("-R") + 1] == "=" + req for c in asked)
+          and 'certificate leaf[subject.OU] = "' + d.TEAM_ID + '"' in req and req.startswith("anchor apple generic"),
+          str(asked[:2]))
+    check("dictation", "a copy whose -dv lines name the maker's team but which fails the requirement is not the maker's",
+          injected is False)
+    check("dictation", "a copy Gatekeeper refuses is not the maker's; one it cannot answer for is cannot tell",
+          gatekeeper is False and unknown is None)
 
 
 def test_weights(doctor, work):

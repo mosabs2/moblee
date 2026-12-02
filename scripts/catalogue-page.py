@@ -8,8 +8,9 @@ checklist, read through
     python3 <moblee folder>/scripts/moblee-setup.py --parts    (what comes with the wiki)
     python3 <moblee folder>/scripts/moblee-setup.py --list --json   (every extra)
 
-and grouped four ways: already in your wiki; added by itself in one press;
-opens a Terminal window or needs a few clicks; paid or with a paid option.
+and grouped five ways: already in your wiki; added by itself in one press;
+added by itself, then a few steps of yours; opens a Terminal window or needs
+a few clicks; paid or with a paid option.
 Each item is one line: its title, what it does, and how long it takes.
 
 It is the first-week tour's source of truth, so the assistant offers nothing
@@ -49,6 +50,9 @@ CLAUDE_ONLY = ("Moblee's extras are set up for Claude only for now. In ChatGPT t
 GROUPS = (
     ("in", "Already in your wiki"),
     ("silent", "Added by itself in one press"),
+    # (stage 4) Put on the Mac with no window, then the owner's few steps in
+    # another app: neither one press nor a Terminal window, so its own heading.
+    ("waiting", "Added by itself, then a few steps of yours"),
     ("window", "Opens a Terminal window or needs a few clicks"),
     ("paid", "Paid or with a paid option"),
 )
@@ -126,11 +130,13 @@ def sentence(s: str) -> str:
 
 
 def place(item: dict, state: str) -> str:
-    """Which of the four groups an extra belongs in."""
+    """Which of the five groups an extra belongs in."""
     if state == "on":
         return "in"
     if item.get("paid") or item.get("group") == PAID_GROUP:
         return "paid"
+    if item.get("how") == "handoff":
+        return "waiting"
     return "silent" if item.get("how") == "silent" else "window"
 
 
@@ -146,6 +152,9 @@ def extra_line(item: dict, state: str, group: str) -> str:
     elif item.get("how") == "say":
         # (0.17.0) set up by the assistant in conversation, in Claude's Code tab
         bits.append("say it to Claude in its Code tab")
+    elif item.get("how") == "handoff":
+        # (stage 4) no window; the app then shows the owner's steps
+        bits.append("then a few steps of yours, which the app shows")
     if group == "paid":
         bits.append(str(item.get("cost", "")).replace("PAID: ", ""))
     tail = "; ".join(b for b in bits if b)

@@ -221,40 +221,94 @@ final class Checkup: ObservableObject {
     }
 }
 
+
+/// The check-up before a wiki is made: what the Mac needs first.
+///
+/// (0.18.0, stage 2) Rebuilt to the Mac redesign. Three cards, one for each
+/// thing the Mac needs, each with its own Get button saying what it gets
+/// ("Get" alone until now) and its state in plain words, Installed or
+/// Optional ("Here" and "Can wait" until now). Next is the one filled button,
+/// and appears only once the Mac is ready: until then there is nothing to go
+/// on to, and a greyed Next said nothing. The switch to the other assistant
+/// is a plain button beside it. The way back is the toolbar's.
 struct CheckupScreen: View {
-    /// Drawn again when the owner presses "Bigger text". (v0.9.4)
-    @ObservedObject private var textSize = TextSize.shared
     @EnvironmentObject var flow: Flow
     @StateObject private var checkup = Checkup()
+    @Environment(\.textScale) private var scale
+
+    static let ready = "Your Mac is ready."
+    static let needsThese = "Your Mac needs these first."
+    static let sayYes = "Say yes in the window that opened. It takes a few minutes."
+    static let switchId = "switch-assistant"
+    static let checkAgain = AddMore.lookAgain
+    static let checkAgainId = "checkup-check-again"
+    static let olderLead = "When you have the newest one, press \(AddMore.lookAgain)."
+
+    static func lead(_ checkup: Checkup) -> String? {
+        checkup.chatgptIsOlder && !checkup.readyToGoOn && checkup.asked.isEmpty ? olderLead : nil
+    }
+
+    static func sentence(_ checkup: Checkup) -> String {
+        if checkup.readyToGoOn { return ready }
+        if !checkup.asked.isEmpty { return sayYes }
+        return checkup.chatgptIsOlder ? ChatGPTApp.olderSentence : needsThese
+    }
+
+    private var buttons: [ScreenButton] {
+        var out: [ScreenButton] = []
+        if let switchTitle {
+            out.append(ScreenButton(id: Self.switchId, title: switchTitle, kind: .secondary, action: switchAssistant))
+        }
+        // (0.18.0 review) After getting the newest ChatGPT, a way to say so:
+        // the screen looks every few seconds, but the owner cannot know that.
+        if checkup.chatgptIsOlder && !checkup.readyToGoOn {
+            out.append(ScreenButton(id: Self.checkAgainId, title: Self.checkAgain, kind: .secondary) { checkup.look() })
+        }
+        if checkup.readyToGoOn {
+            out.append(ScreenButton(id: "main-button", title: "Next", kind: .main, action: flow.next))
+        }
+        return out
+    }
+
+    private var speech: Speech {
+        var said = Speech(Self.sentence(checkup))
+        if let lead = Self.lead(checkup) { said = said + Speech(lead) }
+        for need in checkup.needs {
+            said = said + NeedTile.speech(need, present: checkup.present[need.name],
+                                          asked: checkup.asked.contains(need.name))
+        }
+        let names = buttons.map(\.title)
+        if !names.isEmpty {
+            said = said + Speech((names.count == 1 ? "Button: " : "Buttons: ") + names.joined(separator: ", and ") + ".")
+        }
+        return said
+    }
 
     var body: some View {
-        ScreenFrame(
-            sentence: checkup.readyToGoOn
-                ? "Your Mac is ready."
-                : (checkup.asked.isEmpty
-                   ? (checkup.chatgptIsOlder ? ChatGPTApp.olderSentence : "Your Mac needs these first. Tap Get.")
-                   : "Say yes in the window that opened. It takes a few minutes."),
-            buttonTitle: "Next",
-            buttonEnabled: checkup.readyToGoOn,
-            quietTitle: quietTitle,
-            quietAction: quietTitle == nil ? nil : switchAssistant,
-            action: flow.next
-        ) {
-            HStack(spacing: Theme.pt(22)) {
-                ForEach(checkup.needs) { need in
-                    NeedTile(need: need,
-                             present: checkup.present[need.name],
-                             asked: checkup.asked.contains(need.name),
-                             fix: { checkup.fix(need) })
-                }
-            }
-            .padding(.horizontal, Theme.pt(40))
+        MacScreen(headline: Self.sentence(checkup), lead: Self.lead(checkup), speech: speech, buttons: buttons) {
+            NeedTiles(checkup: checkup)
+                .padding(.horizontal, 28)
+        }
+        .toolbar {
+            ToolbarItem(placement: .navigation) { BackButton { Speaker.shared.stop(); flow.back() } }
         }
         .onAppear {
             if flow.assistant == .chatgpt { checkup.kinds = [.developerTools, .chatgpt, .obsidian] }
             checkup.start()
+            lookForAWiki()
         }
+        .onChange(of: checkup.readyToGoOn) { _, _ in lookForAWiki() }
         .onDisappear { checkup.stop() }
+    }
+
+    /// (next release) Once Apple's tools are here (python3 is one of them), a
+    /// wiki already on this Mac is looked for in the background, so that Next
+    /// can offer it straight away. Never before: without the tools the Mac's
+    /// stand-in python3 opens Apple's install window. In the background, by
+    /// the pack's own script, and never while the screen is being drawn.
+    private func lookForAWiki() {
+        guard checkup.readyToGoOn, flow.resumePlace == nil, !flow.adopt.answered else { return }
+        flow.adopt.find(home: flow.home, pack: flow.bundledPack, except: nil)
     }
 
     /// The question of which assistant comes after this screen, and this screen
@@ -265,7 +319,7 @@ struct CheckupScreen: View {
     /// already chosen.
     private var lookingForChatGPT: Bool { checkup.kinds.contains(.chatgpt) }
 
-    private var quietTitle: String? {
+    private var switchTitle: String? {
         if lookingForChatGPT { return "I use Claude" }
         return checkup.present["Claude"] == false ? "I use ChatGPT" : nil
     }
@@ -281,96 +335,118 @@ struct CheckupScreen: View {
     }
 }
 
+/// The cards side by side, or one row each when the words have grown past
+/// what three columns can hold. Also used by the question of which assistant.
+struct NeedTiles: View {
+    @ObservedObject var checkup: Checkup
+    @Environment(\.textScale) private var scale
+
+    /// The need whose Get is the screen's main button: the first one the Mac
+    /// still lacks and has not been asked for, until the Mac is ready, when
+    /// Next is. An optional one (Obsidian) is never the main button.
+    static func mainNeed(_ checkup: Checkup) -> Need? {
+        guard !checkup.readyToGoOn else { return nil }
+        return checkup.needs.first {
+            !$0.optional && checkup.present[$0.name] != true && !checkup.asked.contains($0.name)
+        }
+    }
+
+    private func tiles(row: Bool) -> some View {
+        ForEach(checkup.needs) { need in
+            NeedTile(need: need, present: checkup.present[need.name],
+                     asked: checkup.asked.contains(need.name), fix: { checkup.fix(need) }, row: row,
+                     main: need.id == Self.mainNeed(checkup)?.id)
+        }
+    }
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(alignment: .top, spacing: Room.of(16, scale)) { tiles(row: false) }
+                .fixedSize(horizontal: false, vertical: true)
+            VStack(spacing: Room.of(10, scale)) { tiles(row: true) }.frame(maxWidth: 560 * scale)
+        }
+    }
+}
+
+/// One thing the Mac needs, on a card: its picture, its name, where it has got
+/// to, and its own Get button.
 struct NeedTile: View {
-    /// Drawn again when the owner presses "Bigger text". (v0.9.4)
-    @ObservedObject private var textSize = TextSize.shared
     let need: Need
     let present: Bool?
     let asked: Bool
     let fix: () -> Void
+    /// (0.18.0) One row across, for the biggest words.
+    var row = false
+    /// (0.18.0) This card's Get is the screen's main button: the first thing
+    /// the Mac still needs, as the top suggestion's Add is on the home screen.
+    var main = false
 
+    @Environment(\.textScale) private var scale
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    var body: some View {
-        VStack(spacing: Theme.pt(12)) {
-            ZStack(alignment: .bottomTrailing) {
-                Image(systemName: need.symbol)
-                    .font(Theme.font(46, .medium, .default))
-                    .foregroundStyle(present == true ? Theme.good : Theme.accent)
-                    .frame(width: Theme.pt(96), height: Theme.pt(96))
-                badge
-                    .offset(x: 6, y: 6)
+    /// (0.18.0) "Get" alone until now, which did not say what it gets.
+    static func getTitle(_ need: Need) -> String { "Get \(need.name)" }
+    static let installed = "Installed"
+    static let optional = "Optional"
+    static let downloading = "Downloading…"
+
+    private var colour: Color { present == true ? Theme.goodText : Theme.blue }
+
+    @ViewBuilder private var state: some View {
+        if present == true {
+            Label(Self.installed, systemImage: "checkmark.circle.fill")
+                .words(.label)
+                .foregroundStyle(Theme.goodText)
+        } else if asked {
+            HStack(spacing: Room.of(6, scale)) {
+                ProgressView().controlSize(.small)
+                Text(Self.downloading).words(.label).foregroundStyle(Theme.waitingText)
             }
-            .accessibilityHidden(true)
-            Text(need.name)
-                .font(Theme.font(17, .semibold))
-            Group {
-                if present == true {
-                    Text("Here").foregroundStyle(Theme.goodText)
-                } else if asked {
-                    Text("Downloading…").foregroundStyle(Theme.waitingText)
-                } else {
-                    Button(need.fixTitle, action: fix)
-                        .buttonStyle(.borderedProminent)
-                        .tint(Theme.accent)
-                        .controlSize(.large)
-                        // (v0.9.4) macOS only puts an ordinary button like this
-                        // in the keyboard's way when Full Keyboard Access has
-                        // been switched on, which no owner of Moblee's will
-                        // have done. So it takes the keyboard the same way
-                        // every other control in the app does.
-                        .keyboardReachable(need.getId, corner: 8, press: fix)
-                }
-            }
-            .font(Theme.font(15, .semibold))
-            .frame(height: Theme.pt(32))
-            Text(need.optional ? "Can wait" : " ")
-                .font(Theme.font(13, .medium))
-                .foregroundStyle(.secondary)
-        }
-        .frame(width: Theme.pt(170), height: Theme.pt(236))
-        .background(CardBackground())
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel(need.name + (need.optional ? ", can wait" : ""))
-        .accessibilityValue(present == true ? "here" : (asked ? "downloading" : "missing"))
-        // (v0.9.5) The check-up's own findings, read aloud one card at a time.
-        // This screen is where an owner is stopped until their Mac has three
-        // things on it, and the only words saying WHICH of the three is missing
-        // are on the cards. In the top corner, as an overlay, so the card is
-        // laid out exactly as it was at every text size.
-        .overlay(alignment: .topTrailing) {
-            ListenButton(id: Self.listenId(need), speech: Self.speech(need, present: present, asked: asked),
-                         what: need.name)
-                .padding(Theme.pt(8))
+        } else {
+            MobleeButton(title: Self.getTitle(need), symbol: "arrow.down.circle", kind: main ? .main : .secondary,
+                         id: need.getId, action: fix)
         }
     }
 
-    /// The name the keyboard ring is recorded under and the walk finds it by,
-    /// beside the Get button's own name. (v0.9.5)
-    static func listenId(_ need: Need) -> String { "listen-" + need.getId }
+    var body: some View {
+        Group {
+            if row {
+                HStack(spacing: Room.of(14, scale)) {
+                    SymbolTile(symbol: need.symbol, colour: colour, size: 44)
+                    VStack(alignment: .leading, spacing: Room.of(2, scale)) {
+                        Text(need.name).words(.title)
+                        if need.optional { Text(Self.optional).words(.small).foregroundStyle(.secondary) }
+                    }
+                    Spacer(minLength: Room.of(8, scale))
+                    state
+                }
+                .padding(Room.of(14, scale))
+                .frame(maxWidth: .infinity)
+            } else {
+                VStack(spacing: Room.of(10, scale)) {
+                    SymbolTile(symbol: need.symbol, colour: colour, size: 56)
+                    Text(need.name).words(.title).multilineTextAlignment(.center)
+                    Text(need.optional ? Self.optional : " ").words(.small).foregroundStyle(.secondary)
+                    Spacer(minLength: 0)
+                    state
+                }
+                .padding(Room.of(16, scale))
+                .frame(width: 190 * scale)
+                .frame(minHeight: 210 * scale, maxHeight: .infinity)
+            }
+        }
+        .background(ContentCard())
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(need.name + (need.optional ? ", optional" : ""))
+        .accessibilityValue(present == true ? "installed" : (asked ? "downloading" : "missing"))
+        .accessibilityIdentifier("need-" + need.getId)
+    }
 
     /// What the card says: what it is, whether it can wait, and where it has got
     /// to. Static, so a check can ask it of a real need. (v0.9.5)
     static func speech(_ need: Need, present: Bool?, asked: Bool) -> Speech {
-        let state = present == true ? "Here." : (asked ? "Downloading." : "Not on this Mac yet. Press Get.")
-        return Speech(need.name + ". " + (need.optional ? "Can wait. " : "") + state)
-    }
-
-    @ViewBuilder private var badge: some View {
-        if present == true {
-            Image(systemName: "checkmark.circle.fill")
-                .font(Theme.font(30, .regular, .default))
-                .foregroundStyle(.white, Theme.good)
-                .transition(.scale.combined(with: .opacity))
-        } else if asked {
-            Image(systemName: "arrow.triangle.2.circlepath.circle.fill")
-                .font(Theme.font(30, .regular, .default))
-                .foregroundStyle(.white, Theme.waiting)
-                .symbolEffect(.pulse, options: .repeating, isActive: !reduceMotion)
-        } else if present == false {
-            Image(systemName: "arrow.down.circle.fill")
-                .font(Theme.font(30, .regular, .default))
-                .foregroundStyle(.white, Theme.accent)
-        }
+        let state = present == true ? "\(installed)."
+            : (asked ? "Downloading." : "Not on this Mac yet. Press \(getTitle(need)).")
+        return Speech(need.name + ". " + (need.optional ? "\(optional). " : "") + state)
     }
 }

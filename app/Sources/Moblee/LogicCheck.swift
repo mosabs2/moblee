@@ -1,4 +1,5 @@
 import Foundation
+import AppKit
 import CryptoKit
 import UniformTypeIdentifiers
 
@@ -136,10 +137,10 @@ enum LogicCheck {
                 .write(to: tides.appendingPathComponent("state/last-run.json"), atomically: true, encoding: .utf8)
             HomeModel.markAgain(&tidesTile, vault: jobWiki, home: home)
             check("its tile says Switch on again, in the review's words, and goes back to waiting",
-                  tidesTile.again && tidesTile.why == "Your job changed. Switch it on again so it runs."
+                  tidesTile.again && tidesTile.why == "Moblee paused it to be safe, because its program changed. Switch it on again to let it run."
                   && tidesTile.state == .waiting && tidesTile.title == "Tide Times")
             check("with the last refusal's first sentence underneath",
-                  tidesTile.detail == "Not run: job.py has changed since this job was switched on.")
+                  tidesTile.detail == "Not run: its program has changed since this job was switched on.")
             check("its button and its spoken state say switch on again",
                   RequestTile.stateWord(tidesTile) == "waiting to be switched on again")
             try? jobBody.write(to: tides.appendingPathComponent("job.py"))
@@ -364,25 +365,38 @@ enum LogicCheck {
               Trust.stage(after: .notRunning) == .offer)
         check("the folder comes first in words: File menu, Open Folder, and why the Hooks page is empty",
               Trust.openFirst == "First open your wiki folder in ChatGPT: File menu, Open Folder."
-                  && Trust.emptyUntilOpened == "Until a folder has been opened, ChatGPT's Hooks page is empty.")
+                  && Trust.openFirst(wiki: "Sam Wiki") == "First open your wiki folder, “Sam Wiki”, in ChatGPT: File menu, Open Folder."
+                  && Trust.openFirst(wiki: nil) == Trust.openFirst
+                  && Trust.emptyUntilOpened == "Until a folder has been opened there, the page called Hooks in ChatGPT's settings is empty.")
         check("the five steps are word for word as verified",
               Trust.steps == ["Open the ChatGPT menu and choose Settings", "Choose Hooks, under the heading Coding",
                               "Open “User config”",
-                              "Press Trust beside each hook Moblee has entered: one ends bash-guard.py, which is the delete guard, and one ends turn-end-commit.py, which saves your wiki",
+                              "Press Trust beside the two lines Moblee has entered. The names you will see in ChatGPT end in bash-guard.py, which is the safety guard, and turn-end-commit.py, which saves your wiki",
                               "Turn each of their switches on"])
+        check("and as drawn, the file names never break at a hyphen",
+              Trust.drawn(Trust.steps[3]).contains("turn\u{2011}end\u{2011}commit.py")
+                  && !Trust.drawn(Trust.steps[3]).contains("turn-end"))
         // (v0.10.0) The sentence above the steps names both hooks and says what
         // each does, so the owner is never asked to trust a file the screen has
         // not explained.
-        check("the sentence above the steps names the save as well as the guard",
-              TrustScreen.reasonSentence.contains("delete guard")
-              && TrustScreen.reasonSentence.contains("every reply"))
+        check("the words above the steps name the save as well as the guard",
+              TrustScreen.reasonDetail.contains("safety guard")
+              && TrustScreen.reasonDetail.contains("every reply")
+              && TrustScreen.lead(.steps) == TrustScreen.reasonDetail
+              && TrustScreen.lead(.openFolder) == TrustScreen.reasonDetail)
+        // (stage 4) The headline is one plain sentence; the detail is the body.
+        check("stage 4: the Trust headline is one short plain sentence, with the detail under it",
+              TrustScreen.reasonSentence.split(separator: ".").count == 1
+                  && TrustScreen.reasonSentence.count <= 45
+                  && TrustScreen.speech(.openFolder).plain.contains(TrustScreen.reasonDetail)
+                  && TrustScreen.speech(.steps).plain.contains(TrustScreen.reasonDetail))
         // (v0.10.0) Both of Moblee's hooks are named on the screen the owner
         // actually reads while trusting them. An owner told about one of the two
         // leaves the other untrusted, and the end-of-reply save then never runs.
         check("the Trust steps name both of the hooks Moblee enters",
               Trust.steps.contains { $0.contains("bash-guard.py") && $0.contains("turn-end-commit.py") })
         check("a guard seen not running sends the owner to the folder first, then the five steps",
-              TrustScreen.notRunningSentence == "The guard is not running in ChatGPT yet."
+              TrustScreen.notRunningSentence == "The safety guard is not running in ChatGPT yet."
                   && Trust.folderThenSteps
                       == "Open your wiki folder in ChatGPT first (File menu, Open Folder), then do the five steps.")
 
@@ -398,7 +412,7 @@ enum LogicCheck {
                       == "The words are copied. In ChatGPT choose Work at the top, then paste them.")
         let chatgptCards = HandoffScreen.cards(for: .chatgpt, wiki: wikiName)
         check("and its three pictures say the same: the wiki folder by the File menu's Open Folder, Work not Chat, the words",
-              chatgptCards.map(\.title) == ["Open your wiki folder", "Choose Work", "Say"]
+              chatgptCards.map(\.title) == ["Open your wiki folder", "Choose Work", "Say or type"]
                   && chatgptCards.map(\.detail) == ["File menu, Open Folder, then Wiki ▸ Sam Wiki",
                                                     "at the top of the window, not Chat", "“get me started”"])
         let chatgptSpoken = HandoffScreen.spoken(for: .chatgpt, wiki: wikiName)
@@ -417,38 +431,169 @@ enum LogicCheck {
         // check goes on being about the three steps and nothing else.
         check("Claude's hand-off is word for word as it has always been, but for the plan line",
               HandoffScreen.sentence(for: .claude, opened: false) == "Last step. Do these three in Claude."
-                  && HandoffScreen.cards(for: .claude, wiki: wikiName).map(\.title) == ["Click Code", "Pick your wiki", "Say"]
+                  && HandoffScreen.cards(for: .claude, wiki: wikiName).map(\.title) == ["Click Code", "Pick your wiki", "Say or type"]
                   && HandoffScreen.cards(for: .claude, wiki: wikiName).map(\.detail)
                       == ["at the top of Claude", "Wiki ▸ Sam Wiki", "“get me started”"]
                   && HandoffScreen.cards(for: .both, wiki: wikiName)[0].detail == "Click Code at the top, then pick your wiki"
                   && HandoffScreen.spoken(for: .claude, wiki: wikiName)
                       == "Last step. In Claude: one, click Code at the top. Two, pick your wiki, called Sam Wiki. "
                           + "Three, say: get me started. The Code tab in Claude's app needs a paid Claude plan. "
-                          + "Moblee has told Claude this wiki folder is your own.")
+                          + HandoffScreen.trustLine)
         // An owner on the free plan who is sent to click Code finds nothing
         // there. The document has said so since the app route was written; now
         // the screen does, in the document's own words, wherever Claude is used.
         // (0.17.0) Followed by the folder-trust line: Moblee says openly that
         // it has marked the wiki's folder as the owner's own. The button to
-        // press if Claude asks all the same is Claude's wording, so it stays in
-        // the Terminal printouts and the documents, never on this screen.
+        // press if Claude asks all the same is Claude's wording; (0.18.0
+        // review) it is said now, in the documents' words for it, so the
+        // owner is not left to guess, and said the same everywhere.
         let planLine = "The Code tab in Claude's app needs a paid Claude plan."
-        let trustLine = "Moblee has told Claude this wiki folder is your own."
+        let trustLine = "Moblee has told Claude this folder is yours, so Claude should not need to ask whether to trust it. If it asks, choose “Yes, I trust this folder”."
         let noteLine = planLine + " " + trustLine
         check("the hand-off says the Code tab needs a paid Claude plan and that Moblee has marked the wiki's folder as "
-                + "the owner's own, to an owner of Claude and to an owner of both, and names no button",
+                + "the owner's own, to an owner of Claude and to an owner of both, and what to choose if Claude asks",
               HandoffScreen.paidPlan == planLine && HandoffScreen.trustLine == trustLine
-                  && !HandoffScreen.spoken(for: .claude, wiki: wikiName).contains("I trust this folder")
-                  && !(HandoffScreen.planNote(for: .both) ?? "").contains("I trust this folder")
+                  && HandoffScreen.spoken(for: .claude, wiki: wikiName).contains("“Yes, I trust this folder”")
+                  && (HandoffScreen.planNote(for: .both) ?? "").contains("“Yes, I trust this folder”")
                   && HandoffScreen.planNote(for: .claude) == noteLine
                   && HandoffScreen.planNote(for: .both) == noteLine
                   && HandoffScreen.spoken(for: .claude, wiki: wikiName).hasSuffix(noteLine)
                   && HandoffScreen.spoken(for: .both, wiki: wikiName).hasSuffix(noteLine))
+        // (0.18.0, owner's click-through) A practice copy says why its window
+        // goes, with one OK; a real run ends as before, with no box.
+        check("a practice copy's Done says nothing opened because it is practice, names the assistant, and offers OK alone",
+              HandoverGuide.practiceEndsTitle == "This is a practice copy, so nothing opened."
+                  && HandoverGuide.practiceEndsWords(.claude) == "In a real setup, Claude opens here and Moblee closes. Press OK to close Moblee."
+                  && HandoverGuide.practiceEndsWords(.chatgpt).contains("ChatGPT opens here") && HandoffScreen.ok == "OK")
+        // (0.18.0 review) Every "Copy the words and open …" screen says how to paste.
+        check("the words copied for the assistant come with how to paste them, naming the button where it is known",
+              HomeScreen.pasteSteps("Claude") == "Press Copy the words and open Claude. Then click in the box where you type, press Command and V, and press Return."
+                  && HomeScreen.pasteSteps(nil).hasSuffix(HomeScreen.pasteAfter)
+                  && UpdateScreen.updateSentence(phase: .needsCommit, partial: false, talksTo: "ChatGPT").contains("Copy the words and open ChatGPT")
+                  && UpdateScreen.updateSentence(phase: .needsCommit, partial: false).contains("Command and V")
+                  && BuildScreen.sentence(.needsCommit, items: []).contains("Command and V")
+                  && DropScreen.speech(for: Inbox.Landing(landed: ["a.md"]), talksTo: "Claude").plain.contains(HomeScreen.pasteAfter))
+        check("an older ChatGPT on the check-up has Check again, and says to press it",
+              CheckupScreen.checkAgain == "Check again" && CheckupScreen.olderLead.hasSuffix("press Check again."))
+        check("a stopped build says to press Try again, not that nothing was changed beside rows marked Done",
+              ["safety-layer", "x"].allSatisfy {
+                  let s = BuildScreen.sentence(.failed(why: $0), items: [])
+                  return s.contains("Press Try again") && !s.contains("Nothing of yours was changed")
+              } && BuildScreen.buttonTitles(.failed(why: "safety-layer")).last == "Try again")
         check("and says nothing of plans to an owner of ChatGPT alone, who never opens Claude",
               HandoffScreen.planNote(for: .chatgpt) == nil
                   && !HandoffScreen.spoken(for: .chatgpt, wiki: wikiName).contains("plan")
                   && !HandoffScreen.sentence(for: .chatgpt, opened: false).contains("plan")
                   && !chatgptCards.contains { ($0.title + $0.detail).contains("plan") })
+
+        // --- (stage 2, first run) the rebuilt install screens and the guide ---
+        let light = "نور"   // Arabic for "light", used as a given name (as below)
+        // The rename table's words, one main button at the end of each row of
+        // buttons, and no main button standing in for work in progress.
+        check("first run: the rename table's words are on the install's buttons",
+              PromiseScreen.make == "Make my wiki" && PromiseScreen.finish == "Finish setting up"
+                  && PromiseScreen.useTheOneIHave == "Use my wiki"
+                  && TrustScreen.openedTitle == "I've opened the folder" && TrustScreen.doneTitle == "I've done the steps"
+                  && TrustScreen.testTitle == "Test the guard" && TrustScreen.notNow == "Not now"
+                  && PlacementScreen.move == "Move to Applications" && PlacementScreen.ok == "OK"
+                  && BuildScreen.showDetails == "Show details"
+                  && HandoffScreen.whatWasMade == "What was made" && HandoffScreen.showInFinder == "Show in Finder"
+                  && HandoffScreen.done == "Done")
+        check("first run: no screen of the install still says Later, Make it, Prove it, Carry on or Finish",
+              ([TrustScreen.Stage.openFolder, .steps, .offer, .proving, .proved, .notRunning, .cannotTell]
+                  .flatMap { TrustScreen.buttonTitles($0) }
+               + [PlacementScreen.Stage.asking, .moving, .askingTheOtherOne, .failed, .movedButNotOpened]
+                  .flatMap { PlacementScreen.buttonTitles($0) }
+               + PromiseScreen.buttonTitles(resuming: false, canUse: true) + PromiseScreen.buttonTitles(resuming: true, canUse: false)
+               + Assistant.allCases.flatMap { HandoffScreen.buttonTitles(for: $0, openedApps: [], receipt: false, films: false) })
+                  .allSatisfy { !["Later", "Make it", "Prove it", "Carry on", "Finish", "Finish it", "Move it there",
+                                  "Use the one I have", "What did Moblee make?", "Show the folder"].contains($0) })
+        check("first run: no button while the build, the move or the guard's test runs, where a greyed one used to stand in",
+              BuildScreen.buttonTitles(.running).isEmpty && BuildScreen.buttonTitles(.idle).isEmpty
+                  && PlacementScreen.buttonTitles(.moving).isEmpty && PlacementScreen.buttonTitles(.askingTheOtherOne).isEmpty
+                  && TrustScreen.buttonTitles(.proving).isEmpty
+                  && BuildScreen.buttonTitles(.finished) == ["Next"]
+                  && BuildScreen.buttonTitles(.failed(why: "place-taken")) == ["Show details", "Change the name"])
+        check("first run: Not now is the quiet way out of the Trust screen at every stage but the test and its pass",
+              TrustScreen.quietTitle(.openFolder) == "Not now" && TrustScreen.quietTitle(.cannotTell) == "Not now"
+                  && TrustScreen.quietTitle(.proving) == nil && TrustScreen.quietTitle(.proved) == nil
+                  && TrustScreen.buttonTitles(.steps) == ["Not now", "Open ChatGPT", "I've done the steps"])
+        check("first run: the question of which assistant has no quiet button in the install, and Not now outside it",
+              AssistantScreen.quietTitle(purpose: .install, showingNeeds: false) == nil
+                  && AssistantScreen.quietTitle(purpose: .update, showingNeeds: false) == "Not now"
+                  && AssistantScreen.quietTitle(purpose: .adopt, showingNeeds: false) == "Not now"
+                  && AssistantScreen.quietTitle(purpose: .install, showingNeeds: true) == "Choose again")
+        let askSaid = AssistantScreen.speech(purpose: .install, chosen: .chatgpt, lines: []).plain
+        check("first run: Read to me on the question reads each choice, which one is chosen, and Next",
+              Assistant.allCases.allSatisfy { askSaid.contains($0.name) }
+                  && askSaid.contains("ChatGPT. This is the one you have chosen")
+                  && askSaid.hasSuffix("Buttons: Next."))
+        check("first run: Read to me on the name screen reads the question, the greeting (the name in its own voice) and Next",
+              NameScreen.speech(name: "Sam").plain.hasPrefix("What should your assistant call you? Hi, Sam")
+                  && NameScreen.speech(name: "Sam").plain.hasSuffix("Buttons: Next.")
+                  && NameScreen.speech(name: light).pieces.contains { $0.whose == .theOwners && $0.words == light })
+        check("first run: the hand-off's buttons: What was made and Open Claude, Open ChatGPT beside it for both, Done after",
+              HandoffScreen.buttonTitles(for: .claude, openedApps: [], receipt: false, films: false)
+                  == ["What was made", "Open Claude"]
+                  && HandoffScreen.buttonTitles(for: .both, openedApps: [], receipt: false, films: false)
+                      == ["What was made", "Open ChatGPT", "Open Claude"]
+                  && HandoffScreen.buttonTitles(for: .both, openedApps: [.claude], receipt: false, films: false)
+                      == [HandoffScreen.showGuide, "Open ChatGPT", "Done"]
+                  && HandoffScreen.buttonTitles(for: .claude, openedApps: [.claude], receipt: false, films: false)
+                      == [HandoffScreen.showGuide, "Done"])
+
+        // The guide: its steps, said where they apply, as drawn (A-09).
+        let guideSteps = HandoverGuide.steps(for: .claude, wiki: "Sam Wiki")
+        check("first run: the guide's three steps for Claude are Click Code, Pick the wiki, and the words",
+              guideSteps.map(\.title) == ["Click Code", "Pick Sam Wiki", "Say or type “get me started”"]
+                  && guideSteps[0].note == "Code needs a paid Claude plan."
+                  && guideSteps[0].cannotSee == HandoverGuide.cannotSeeCode
+                  && guideSteps.dropFirst().allSatisfy { $0.note == nil && $0.cannotSee == nil })
+        check("first run: the guide for ChatGPT opens the folder by the File menu, then Work, then the words, and says nothing of plans",
+              HandoverGuide.steps(for: .chatgpt, wiki: "Sam Wiki").map(\.title)
+                  == ["Open your wiki folder", "Choose Work", "Say or type “get me started”"]
+                  && HandoverGuide.steps(for: .chatgpt, wiki: "Sam Wiki").allSatisfy { $0.note == nil && $0.cannotSee == nil })
+        let guideSaid = HandoverGuide.speech(assistant: .claude, wiki: light + " Wiki", index: 0, open: true,
+                                             practice: false, helping: false)
+        check("first run: the guide's Read to me says the step count, what Moblee saw, the step, the plan, the buttons, what follows",
+              guideSaid.plain.hasPrefix("Step 1 of 3. Claude is open.")
+                  && guideSaid.plain.contains("Code needs a paid Claude plan.")
+                  && guideSaid.plain.contains("Buttons: I can't see Code, Next.")
+                  && guideSaid.plain.contains("Then: Pick " + light + " Wiki")
+                  && guideSaid.pieces.contains { $0.whose == .theOwners })
+        check("first run: what the guide says it has seen is only what it has seen",
+              HandoverGuide.openLine(.claude, open: true, practice: false) == "Claude is open"
+                  && HandoverGuide.openLine(.claude, open: false, practice: false) == "Opening Claude…"
+                  && HandoverGuide.openLine(.chatgpt, open: false, practice: true) == "Practice run: ChatGPT was not opened")
+
+        // Where the guide goes: beside the window on the side the reading ends
+        // at, then the other side, then over the window's edge, and in the
+        // middle of the screen with no window found.
+        let room = CGRect(x: 0, y: 0, width: 1440, height: 900)
+        let guideSize = CGSize(width: 400, height: 500)
+        let narrow = CGRect(x: 100, y: 200, width: 700, height: 600)
+        let (right, spotRight) = GuidePlacement.place(guide: guideSize, beside: narrow, room: room, mirrored: false)
+        let (left, spotLeft) = GuidePlacement.place(guide: guideSize, beside: CGRect(x: 640, y: 200, width: 700, height: 600),
+                                                    room: room, mirrored: false)
+        let (mirroredSide, _) = GuidePlacement.place(guide: guideSize, beside: CGRect(x: 640, y: 200, width: 700, height: 600),
+                                                     room: room, mirrored: true)
+        let wide = CGRect(x: 20, y: 40, width: 1400, height: 840)
+        let (over, spotOver) = GuidePlacement.place(guide: guideSize, beside: wide, room: room, mirrored: false)
+        let (centre, spotCentre) = GuidePlacement.place(guide: guideSize, beside: nil, room: room, mirrored: false)
+        check("first run: the guide stands beside the assistant's window, on the right where there is room",
+              spotRight == .beside && right.minX == narrow.maxX + GuidePlacement.gap && right.maxY <= narrow.maxY
+                  && room.contains(right))
+        check("first run: on the left where only the left has room, and on the left first when mirrored",
+              spotLeft == .beside && left.maxX == 640 - GuidePlacement.gap
+                  && mirroredSide.maxX == 640 - GuidePlacement.gap && room.contains(left))
+        check("first run: over the window's own edge when neither side has room, as drawn, and never off the screen",
+              spotOver == .over && room.contains(over) && over.maxX <= wide.maxX && over.minX > wide.midX)
+        check("first run: and in the middle of the screen when no window of the assistant's is found",
+              spotCentre == .centred && abs(centre.midX - room.midX) < 1 && abs(centre.midY - room.midY) < 1)
+        check("first run: the folder the guide watches for Claude's first conversation is the wiki's path in Claude's own form",
+              HandoverGuide.projectFolderName(forVault: "/Users/sam/Wiki/Sam Wiki") == "-Users-sam-Wiki-Sam-Wiki"
+                  && !HandoverGuide.projectFolderName(forVault: "/Users/sam/Wiki/" + light + " Wiki").contains(light))
+
         let trustSaid: [String] = [Trust.openFirst, Trust.emptyUntilOpened, Trust.folderThenSteps, Trust.afterwards,
                                    TrustScreen.reasonSentence,
                                    TrustScreen.notRunningSentence, TrustScreen.openedTitle] + Trust.steps
@@ -714,7 +859,7 @@ enum LogicCheck {
               PlacementScreen.sentence(failed: .otherMobleeIsBusy)
                   == "The Moblee in Applications is busy with your wiki. Let it finish, then open this one again."
                   && PlacementScreen.sentence(failed: .anotherMobleeIsOpen)
-                      == "The Moblee in Applications would not close. Close it yourself, then open this one again.")
+                      == "The Moblee in Applications would not close. Click its window, press Command and Q, then open this one again.")
         // (v0.9.4) Five ways a move can fail, and four sentences. This used to
         // be checked as "four different sentences" under a name that said no
         // two were the same, which was untrue of the code it stood over and
@@ -846,13 +991,28 @@ enum LogicCheck {
         // The window was nailed to 720 by 520 and every size in the app is
         // written in points, so an owner with poor eyesight could do nothing
         // at all about it: macOS's own text-size setting reaches none of it.
-        check("the three steps are normal, a quarter bigger, and half as big again",
-              TextSize.Step.allCases.map(\.scale) == [1.00, 1.25, 1.50]
-                  && TextSize.Step.allCases.map(\.name) == ["Normal", "Bigger", "Biggest"])
-        check("one press moves on one step, and round again from the biggest, so one control is the whole of it",
-              TextSize.Step.normal.next == .bigger && TextSize.Step.bigger.next == .biggest
-                  && TextSize.Step.biggest.next == .normal)
+        // (0.18.0) Five steps, made bigger and smaller by two controls and by
+        // Command-plus and Command-minus, which stop at either end.
+        check("the five steps run from normal to three quarters bigger again, each named for the owner",
+              TextSize.Step.allCases.map(\.scale) == [1.00, 1.12, 1.25, 1.50, 1.75]
+                  && TextSize.Step.allCases.map(\.name)
+                      == ["Normal", "A little bigger", "Bigger", "Much bigger", "Biggest"])
+        check("one press moves one step, and stops at either end rather than going round",
+              TextSize.Step.normal.up == .littleBigger && TextSize.Step.largest.up == nil
+                  && TextSize.Step.normal.down == nil && TextSize.Step.largest.down == .muchBigger)
+        check("the old biggest is still called biggest by the code written against three steps",
+              TextSize.Step.biggest == .muchBigger && TextSize.Step.biggest.scale == 1.5)
         let wasStep = TextSize.shared.step
+        TextSize.shared.step = .largest
+        TextSize.shared.bigger()
+        check("Command-plus at the biggest does nothing", TextSize.shared.step == .largest)
+        TextSize.shared.smaller()
+        check("and Command-minus comes down one step", TextSize.shared.step == .muchBigger)
+        TextSize.shared.actualSize()
+        check("and Command-0 puts the words back to normal", TextSize.shared.step == .normal)
+        TextSize.shared.step = .largest
+        check("the screens not yet rebuilt stop at the old biggest, the most they were laid out for",
+              Theme.scale == 1.5 && Theme.leastWidth == 1080 && Theme.leastHeight == 780)
         TextSize.shared.step = .normal
         let plainFont = Theme.font(24, .semibold)
         let plainPoints = Theme.pt(200)
@@ -870,9 +1030,23 @@ enum LogicCheck {
         let store = TextSize.store
         store.set("do not touch", forKey: "moblee.logic-check.something-else")
         TextSize.shared.step = .bigger
-        check("the step is kept under Moblee's own key", TextSize.key == "moblee.textSize"
-                  && store.integer(forKey: TextSize.key) == TextSize.Step.bigger.rawValue)
+        check("the step is kept under Moblee's own key, as its size in hundredths", TextSize.key == "moblee.textSize"
+                  && store.integer(forKey: TextSize.key) == 125)
         check("and is read back as itself by an app opening afresh", TextSize.read(from: store) == .bigger)
+        // (0.18.0) The owner's choice from before, carried over exactly.
+        do {
+            let before = UserDefaults(suiteName: "moblee.logic-check.three-steps") ?? .standard
+            before.set(0, forKey: TextSize.key)
+            let normal = TextSize.read(from: before)
+            before.set(1, forKey: TextSize.key)
+            let quarter = TextSize.read(from: before)
+            before.set(2, forKey: TextSize.key)
+            let half = TextSize.read(from: before)
+            before.removeObject(forKey: TextSize.key)
+            check("a size kept by a Moblee with three steps is read as the same size",
+                  normal == .normal && quarter == .bigger && half == .muchBigger
+                      && quarter.scale == 1.25 && half.scale == 1.5)
+        }
         check("nothing else kept in the same settings is disturbed",
               store.string(forKey: "moblee.logic-check.something-else") == "do not touch")
         let unsaid = UserDefaults(suiteName: "moblee.logic-check.never-set") ?? .standard
@@ -904,23 +1078,41 @@ enum LogicCheck {
                   && !QuietWords.escapeCancels("Later")
                   && !QuietWords.escapeCancels("What did Moblee make?")
                   && !QuietWords.escapeCancels(nil))
+        // (stage 4b, cold review H1) On the rebuilt screens Return presses the
+        // main button, and Escape only a quiet one that simply closes: never
+        // one that puts off a safety step, writes a lasting mark or opens help.
+        check("on a rebuilt screen Return presses the main button, Escape only a quiet one that simply closes, and neither a secondary",
+              MobleeButton.shortcut(.main) == .defaultAction
+                  && MobleeButton.shortcut(.quiet, closes: true, title: "Not now") == .cancelAction
+                  && MobleeButton.shortcut(.quiet) == nil
+                  && MobleeButton.shortcut(.secondary) == nil && MobleeButton.shortcut(.secondary, closes: true) == nil)
+        check("Escape never presses Later, Make a new wiki or I can't see Code, whatever a screen says of them",
+              ["Later", "Make a new wiki", "I can't see Code"].allSatisfy {
+                  MobleeButton.shortcut(.quiet, closes: true, title: $0) == nil
+              })
+        // The Trust screen's quiet button puts the guard step off: it is never
+        // marked as closing, so Escape there does nothing.
+        check("Escape on the Trust screen does nothing: its quiet button puts the safety step off",
+              TrustScreen.quietEscapes == false)
 
-        // --- the Terminal explanation, one picture at a time (v0.9.4) ---
-        // Three cards side by side is three things to read in one go, for an
-        // owner who does not read much. The words are the ones they always were.
-        check("there are three pictures, in the words they have always had",
-              ExplainScreen.terminalCards.map(\.title) == ["It types for itself", "Your Mac password", "Wait"]
-                  && ExplainScreen.terminalCards.map(\.detail)
+        // --- (stage 2, adding) the black window's three steps, on one panel ---
+        // The three Terminal cards (v0.9.4) are the Your turn panel's three
+        // numbered lines, in the words they always had, and the window opens
+        // only from that panel's one button, never from Before.
+        check("add panel: the black window's three steps are in the words they have always had",
+              AddPanel.terminalSteps.map(\.title) == ["It types for itself", "Your Mac password", "Wait"]
+                  && AddPanel.terminalSteps.map(\.detail)
                       == ["Press Return if it asks you to", "Nothing shows as you type. That is normal.",
                           "Downloads take a while. Then close it."])
-        check("the big button says Next until the last of them, and only then opens the window",
-              ExplainScreen.terminalButtonTitle(step: 0) == "Next"
-                  && ExplainScreen.terminalButtonTitle(step: 1) == "Next"
-                  && ExplainScreen.terminalButtonTitle(step: 2) == "Open it")
-        check("and the owner is told which of the three they are on, in words",
-              ExplainScreen.terminalWhere(step: 0) == "1 of 3"
-                  && ExplainScreen.terminalWhere(step: 1) == "2 of 3"
-                  && ExplainScreen.terminalWhere(step: 2) == "3 of 3")
+        do {
+            let black = HomeModel.Tile(kind: .item, key: "videos", title: "Watch and summarise videos",
+                                       why: "", detail: "", how: .terminal, paid: false)
+            check("add panel: Before says a black window is coming, Your turn shows its three steps, and its one button opens it",
+                  AddPanel.needs(black) == "Watch a black window, and type your Mac password if it asks"
+                      && AddPanel.yourTurnSteps(black) == AddPanel.terminalSteps
+                      && AddPanel.openTitle(black) == "Open the black window"
+                      && AddPanel.yourTurnTitle(black) == "Your turn: a black window")
+        }
 
         // --- laid out right to left (v0.9.4) ---
         // macOS mirrors a whole app when the Mac's own language is read right to
@@ -971,7 +1163,7 @@ enum LogicCheck {
         // folder is called; a name read right to left inside a sentence read
         // left to right takes its own order from the sentence unless it is told
         // to stand on its own.
-        let light = "نور"                 // Arabic for "light", used as a given name
+        // (the same Arabic given name as the first-run checks above use)
         let mixed = "نور Ali"
         check("the two marks that let a name stand on its own are put round it, and round nothing else",
               OwnWords.standingAlone(light) == "\u{2068}" + light + "\u{2069}"
@@ -1235,7 +1427,13 @@ enum LogicCheck {
               landing.landed == ["Scan 1.pdf", "Scan 2.pdf", "Notes.txt"])
         check("and there is one receipt, which says how many",
               Inbox.sentence(for: landing, talksTo: "Claude")
-                  == "3 things are in your wiki, in the folder called raw. Tell Claude: process the new files in raw/.")
+                  == "3 things are in your wiki's inbox. Tell Claude: “Process the new files in raw/.”")
+        // (stage 4c, cold review N3) The words to say are the pack's own,
+        // exactly as the wiki's HOW-TO tells its assistant to listen for them.
+        let howTo = (try? String(contentsOf: (flow.bundledPack ?? home)
+            .appendingPathComponent("vault-template/raw/HOW-TO-ADD-CONTENT.md"), encoding: .utf8)) ?? ""
+        check("stage 4c: and the words it gives are the HOW-TO's own, exactly",
+              howTo.contains("- \"\(Inbox.nextStep)\"") && Inbox.nextStep == "Process the new files in raw/.")
         check("and every one of the originals is untouched",
               several.map(AsItWas.init) == severalAsTheyWere)
 
@@ -1406,8 +1604,8 @@ enum LogicCheck {
         check("a drop where some land and some do not gives one receipt that says both",
               landing.landed == ["Recipe.md"] && landing.turnedAway.count == 2
                   && Inbox.sentence(for: landing, talksTo: "Claude")
-                      == "“Recipe.md” is in your wiki, in the folder called raw. 2 did not go. "
-                          + "Tell Claude: process the new files in raw/.")
+                      == "“Recipe.md” is in your wiki's inbox. 2 did not go. "
+                          + "Tell Claude: “Process the new files in raw/.”")
 
         // no wiki yet: never silence
         let beforeAWiki = theirFile("Before the wiki.md", "nothing must happen to this\n")
@@ -1595,7 +1793,7 @@ enum LogicCheck {
         check("a drop carrying both a file and a picture takes both, and says so once",
               landing.landed == ["Gym plan.md", pictureName]
                   && Inbox.sentence(for: landing, talksTo: "Claude")
-                      == "2 things are in your wiki, in the folder called raw. Tell Claude: process the new files in raw/.")
+                      == "2 things are in your wiki's inbox. Tell Claude: “Process the new files in raw/.”")
         // The window really does ask macOS for those kinds, which is the whole
         // of why the drag is offered at all.
         check("the window asks macOS for pictures as well as files and words",
@@ -1613,7 +1811,7 @@ enum LogicCheck {
         // the receipt, and where a receipt may be shown
         check("the receipt names what landed and where, and what to do next, in the pack's own words",
               Inbox.sentence(for: Inbox.Landing(landed: ["Notes.txt"]), talksTo: "ChatGPT")
-                  == "“Notes.txt” is in your wiki, in the folder called raw. Tell ChatGPT: process the new files in raw/.")
+                  == "“Notes.txt” is in your wiki's inbox. Tell ChatGPT: “Process the new files in raw/.”")
         // Every way a drop can end, taken from the type itself rather than
         // written out here, so that a reason added later cannot slip past this
         // by not being on somebody's list. (v0.9.5)
@@ -1642,12 +1840,43 @@ enum LogicCheck {
         // screen was handed. It used to read `landing.anythingLanded` straight
         // back out of the thing it had just put in, so the two words could have
         // been swapped over and it would have held. (v0.9.5)
-        check("the receipt's button is Done when something landed and Carry on when nothing did",
+        check("the receipt's button is Done when something landed and OK when nothing did (Carry on until 0.18.0)",
               DropScreen.buttonTitle(for: Inbox.Landing(landed: ["a"])) == "Done"
-                  && DropScreen.buttonTitle(for: Inbox.Landing(wholeDrop: .busy)) == "Carry on"
+                  && DropScreen.buttonTitle(for: Inbox.Landing(wholeDrop: .busy)) == "OK"
                   && DropScreen.buttonTitle(for: Inbox.Landing(landed: ["a"],
                                                                turnedAway: [.init(name: "b", why: .tooBig)]))
                       == "Done")
+        // (0.18.0, stage 2) The rest's screens, rebuilt: what Read to me says
+        // on each, the long sentences drawn as a headline and a line under it,
+        // and the rename table's words.
+        let twoLanded = Inbox.Landing(landed: ["Gym plan.md", "نور.pdf"])
+        let receiptRead = DropScreen.speech(for: twoLanded, talksTo: "Claude")
+        check("the receipt's Read to me says the sentence, each name in a voice of its own, then the button",
+              receiptRead.plain.hasPrefix(Inbox.sentence(for: twoLanded, talksTo: "Claude"))
+                  && receiptRead.pieces.filter { $0.whose == .theOwners }.map(\.words) == ["Gym plan.md", "نور.pdf"]
+                  && receiptRead.plain.hasSuffix("Buttons: \(HomeScreen.copyAndOpen("Claude")), Done."))
+        let splitCommit = LongSentence.split(UpdateScreen.updateSentence(phase: .needsCommit, partial: false))
+        check("a long sentence is drawn as its first sentence and a line under it, the words unchanged",
+              splitCommit.headline == "Your wiki is updated, but the change was not saved into its history."
+                  && splitCommit.headline + " " + (splitCommit.lead ?? "")
+                      == UpdateScreen.updateSentence(phase: .needsCommit, partial: false)
+                  && LongSentence.split("Your wiki is up to date.").lead == nil
+                  && LongSentence.split(UpdateScreen.updateSentence(phase: .finished, partial: true)).lead
+                      == "The list shows which.")
+        check("the rest's buttons say what they do, in the rename table's words",
+              Clinic.reportTitle == "Show the report" && Hub.sendTitle(to: "Kim") == "Send report to Kim"
+                  && AdoptWords.useIt == "Use this wiki" && AdoptWords.finishIt == "Finish setting up"
+                  && AdoptWords.checkAgain == "Check again" && AdoptWords.chooseAnother == "Choose another folder"
+                  && AdoptChooser.foundMany.hasSuffix("Click yours.") && !AdoptChooser.foundOne.contains("Tap")
+                  && UpdateScreen.detailsTitle == "Show details"
+                  && !UpdateScreen.updateSentence(phase: .finished, partial: true).contains("Show what happened")
+                  && AdoptReport.notArrivedHow.hasSuffix("press \(AdoptWords.checkAgain)."))
+        let lacking = Checkup()
+        lacking.present = ["Apple's tools": true, "Claude": false, "Obsidian": false]
+        check("on the check-up, the first thing the Mac lacks has the main button, never Obsidian, and Next only once it is ready",
+              NeedTiles.mainNeed(lacking)?.kind == .claude && !lacking.readyToGoOn
+                  && { lacking.present["Claude"] = true; return NeedTiles.mainNeed(lacking) == nil && lacking.readyToGoOn }()
+                  && CheckupScreen.sentence(lacking) == CheckupScreen.ready)
         try? (pointedAtBefore).write(to: pointer, atomically: true, encoding: .utf8)
 
         // --- read it to me, everywhere (v0.9.5) ---
@@ -1834,7 +2063,7 @@ enum LogicCheck {
         let arabicPdfVoice = Voices.choose(light + ".pdf", .theOwners,
                                            have: ["en-GB", "ar-SA"], macLanguage: "en-GB")
         check("the receipt reads every name it shows, each in a voice chosen for the letters the owner named it in",
-              theirNames == ["Gym plan.pdf", light + ".pdf", "Holiday film.mov"]
+              theirNames == ["Holiday film.mov", "Gym plan.pdf", light + ".pdf"]
                   && receiptSaid.plain.contains(Inbox.turnedAwayWords(.tooBig, talksTo: "Claude"))
                   && arabicPdfVoice == "ar-SA")
         check("and a receipt with more names than it shows says how many more, in the screen's own words",
@@ -1851,11 +2080,18 @@ enum LogicCheck {
                   && listSaid.plain.hasPrefix("0 of \(building.items.count) done."))
 
         // The check-up's findings, and the three cards nobody could hear.
+        // (0.18.0, stage 2) In the rename table's words: Optional for "Can
+        // wait", Installed for "Here", and a Get button that says what it gets.
         check("a check-up card is read with what it is, whether it can wait, and where it has got to",
               NeedTile.speech(Checkup.need(.obsidian), present: nil, asked: false).plain
-                  == Checkup.need(.obsidian).name + ". Can wait. Not on this Mac yet. Press Get."
+                  == Checkup.need(.obsidian).name + ". Optional. Not on this Mac yet. Press Get Obsidian."
                   && NeedTile.speech(Checkup.need(.claude), present: true, asked: false).plain
-                      == Checkup.need(.claude).name + ". Here.")
+                      == Checkup.need(.claude).name + ". Installed.")
+        check("  and each Get button says what it gets, never Get alone",
+              [Need.Kind.developerTools, .claude, .chatgpt, .obsidian].allSatisfy {
+                  let need = Checkup.need($0)
+                  return NeedTile.getTitle(need) == "Get " + need.name && NeedTile.getTitle(need) != "Get"
+              })
         check("an assistant card says its own word, and whether it is the one chosen",
               AssistantChoice.speech(.claude, chosen: false).plain == Assistant.claude.name
                   && AssistantChoice.speech(.claude, chosen: true).plain.hasPrefix(Assistant.claude.name)
@@ -1886,16 +2122,16 @@ enum LogicCheck {
               onTheHomeScreen.filter { $0.hasSuffix("-done") }.count == 2
                   && HomeScreen.busiest().count > HomeScreen.stops(shown: threeThatAreWaiting).count)
         check("and a listen control is never called the same thing as the control it stands beside",
-              !onTheHomeScreen.dropFirst().contains("read-aloud")
-                  && NeedTile.listenId(Checkup.need(.claude)) != Checkup.need(.claude).getId
-                  && AssistantChoice.listenId(.claude) != "assistant-" + Assistant.claude.rawValue)
+              !onTheHomeScreen.dropFirst().contains("read-aloud"))
         // (0.16.0) One read-aloud for the whole home screen, in the corner, and
         // first on the keyboard's round, beside the one menu. Every card's own
         // speaker, the quiet words' speaker and the two corner lines' speakers
         // have gone; what they read, the corner's one reads, card by card.
-        check("the home screen has one read-aloud, first on the round, with the one menu beside it",
-              onTheHomeScreen.prefix(2) == ["read-aloud", HomeMenu.buttonId]
-                  && onTheHomeScreen.filter { $0.hasPrefix("listen-") || $0 == "read-aloud" } == ["read-aloud"])
+        // (0.18.0) The one read-aloud is the toolbar's Read to me, first in the
+        // toolbar, beside the text size and More; nothing on the screen reads.
+        check("the home screen has one read-aloud, Read to me, first in the toolbar, with the text size and More beside it",
+              HomeScreen.toolbarItems == ["read-aloud", "text-smaller", "bigger-text", HomeMenu.buttonId]
+                  && onTheHomeScreen.filter { $0.hasPrefix("listen-") || $0 == "read-aloud" }.isEmpty)
         do {
             let model = HomeModel()
             model.tiles = HomeScreen.busiestTiles().enumerated().map { i, t in
@@ -1908,19 +2144,133 @@ enum LogicCheck {
                       && (1...3).allSatisfy { said.contains("Card \($0). Reason \($0)") }
                       && said.contains("About 1 min · free")
                       && said.contains("Open Claude") && said.contains(AddMore.wayIn))
+            // (0.18.0) Every card's words are marked as that card's, so the card
+            // is outlined while Read to me reads it; the rest belongs to no card.
+            let pieces = HomeScreen.speech(model).pieces
+            check("and each card's words are marked as that card's, so it is outlined while it is read",
+                  model.tiles.allSatisfy { t in pieces.contains { $0.part == t.id && $0.words.contains(t.title) } }
+                      && pieces.first?.part == nil && pieces.last?.part == nil
+                      && pieces.dropLast().last?.words == HomeScreen.buttonsSaid(model)
+                      && pieces.last?.words == HomeScreen.moreSaid(model))
+            // (stage 4b) What moved from More into Settings is named aloud.
+            check("and it ends by naming More's lines and what Settings has: Change assistant, Test the guard, Switch wiki and Skip this version",
+                  ["Change assistant", "Switch wiki", "Check my wiki"].allSatisfy {
+                      HomeScreen.moreSaid(model).contains($0)
+                  })
+            // (stage 4c, cold review N6) Only what is there: Test the guard
+            // for ChatGPT alone, Skip this version only while one is offered.
+            let claudeOnly = HomeModel()
+            claudeOnly.assistant = .claude
+            let chatgptOne = HomeModel()
+            chatgptOne.assistant = .chatgpt
+            check("stage 4c: and it names no Settings line that is not there",
+                  !HomeScreen.moreSaid(claudeOnly).contains("Test the guard")
+                      && HomeScreen.moreSaid(chatgptOne).contains("Test the guard")
+                      && !HomeScreen.moreSaid(claudeOnly).contains("Skip this version")
+                      && !HomeScreen.moreSaid(claudeOnly, hasExample: false).contains(ExampleReader.wayIn)
+                      && HomeScreen.moreSaid(claudeOnly, hasExample: true).contains(ExampleReader.wayIn))
         }
-        check("each card's own buttons come card by card on the round, and Add more after them",
-              onTheHomeScreen == ["read-aloud", HomeMenu.buttonId, "tile-one", "tile-two-done", "tile-two",
-                                  "tile-three-done", "tile-three", "quiet"])
-        // Everything that used to sit round the foot of the screen is inside the
-        // menu, and every one of them still has its own name.
+        check("home: the words on its buttons follow the renames (Put back, Quit Moblee, Update my wiki, I've done it, Open again, Read it first)",
+              HomeScreen.repairTitle == "Put back" && HomeScreen.quitTitle == "Quit Moblee"
+                  && HomeScreen.updateTitle == "Update my wiki" && RequestTile.doneWord == "I've done it"
+                  && RequestTile.againWord == "Open again"
+                  && RequestTile.waitingWord(HomeModel.Tile(kind: .skill, key: "s", title: "", why: "", detail: "",
+                                                            how: .silent, paid: false)) == "Read it first")
+        check("each card's own buttons come card by card on the round, then Add more, then Open Claude",
+              onTheHomeScreen == ["tile-one", "tile-two-done", "tile-two",
+                                  "tile-three-done", "tile-three", HomeScreen.addMoreId, HomeScreen.openClaudeId])
+        // (0.18.0) The More menu holds actions only; what it held that was a
+        // setting, a status or an offer is in Settings, each by its old name.
         let inTheMenu = HomeMenu.stops(hub: true, canChangeAssistant: true, wantsChatGPT: true,
-                                       newerRelease: true, showsExample: true)
-        check("the corner menu holds every control that was round the foot, each by its old name",
-              ["open-hub", "check-wiki", "change-assistant", "prove-guard", "download-newer",
-               "newer-not-now", "bigger-text", HomeMenu.exampleId].allSatisfy { inTheMenu.contains($0) }
-                  && Set(inTheMenu).count == inTheMenu.count
-                  && Set(inTheMenu).isDisjoint(with: onTheHomeScreen))
+                                       newerRelease: true, showsExample: true, hubBringIn: true)
+        let inSettings = SettingsScreen.controls(wantsChatGPT: true, newerRelease: true)
+        check("More holds the Hub, Check my wiki, See an example wiki and Settings, and nothing else",
+              inTheMenu == ["open-hub", "hub-bring-in", "check-wiki", HomeMenu.exampleId, HomeMenu.settingsId]
+                  && HomeMenu.stops(hub: false, canChangeAssistant: true, wantsChatGPT: true,
+                                    newerRelease: true, showsExample: true)
+                      == ["check-wiki", HomeMenu.exampleId, HomeMenu.settingsId])
+        check("and everything else the corner menu held is in Settings, each by its old name, so nothing is lost",
+              ["change-assistant", "prove-guard", "download-newer", "newer-not-now", HomeMenu.useOtherWikiId]
+                  .allSatisfy { inSettings.contains($0) }
+                  && inSettings.contains("text-size-setting") && inSettings.contains("check-for-updates")
+                  && Set(inSettings).isDisjoint(with: inTheMenu)
+                  && Set(inTheMenu + inSettings).isDisjoint(with: onTheHomeScreen))
+        check("and the guard test and the newer Moblee's two buttons appear only when they apply",
+              !SettingsScreen.controls(wantsChatGPT: false, newerRelease: false).contains("prove-guard")
+                  && !SettingsScreen.controls(wantsChatGPT: false, newerRelease: false).contains("download-newer"))
+        // (0.18.0) One main button on the screen: the top card's Add while
+        // something waits, Open Claude when nothing can be added.
+        do {
+            let waitingModel = HomeModel()
+            waitingModel.tiles = threeThatAreWaiting
+            let main = HomeScreen.mainTile(HomeScreen.shown(from: waitingModel.tiles))
+            check("while cards wait, the top suggestion's Add is the main button, and Open Claude is not",
+                  main?.key == "trips" && !HomeScreen.claudeIsMain(waitingModel))
+            let handedOnly = HomeModel()
+            handedOnly.tiles = Array(HomeScreen.busiestTiles().dropFirst())
+            let none = HomeModel()
+            // (stage 4b, screens H8) With only things to finish inside Claude,
+            // the screen says "press I've done it here", so that is the main
+            // button and Open Claude is a plain one, on the Tab round.
+            check("with only things to finish inside Claude, I've done it is the main button and Open Claude is on the Tab round",
+                  !HomeScreen.claudeIsMain(handedOnly)
+                      && HomeScreen.doneMainTile(HomeScreen.shown(from: handedOnly.tiles)) != nil
+                      && HomeScreen.stops(shown: HomeScreen.shown(from: handedOnly.tiles)).contains(HomeScreen.openClaudeId))
+            check("with nothing at all, Open Claude is the main button and is off the Tab round",
+                  HomeScreen.claudeIsMain(none) && HomeScreen.stops(shown: []) == [HomeScreen.addMoreId])
+            // (stage 4b, cold review H2) Return on the top card opens its
+            // Before panel, whatever the item, and adds nothing.
+            let small = HomeModel()
+            var one = HomeModel.Tile(kind: .item, key: "trips", title: "Trip planning", why: "", detail: "",
+                                     how: .silent, paid: false)
+            one.state = .waiting; one.small = true
+            small.tiles = [one]
+            small.openBefore(one)
+            check("Return on the home screen's top card opens its Before panel and adds nothing, even a small one",
+                  small.explaining?.id == one.id && small.addStage == .before
+                      && small.tiles.first?.state == .waiting)
+            var job = HomeModel.Tile(kind: .job, key: "tides", title: "Tides", why: "", detail: "", how: .silent, paid: false)
+            job.state = .waiting
+            let jobs = HomeModel(); jobs.tiles = [job]
+            jobs.openBefore(job)
+            check("and a job is never switched on by Return: its Before panel opens",
+                  jobs.explaining?.id == job.id && jobs.addStage == .before && jobs.tiles.first?.state == .waiting)
+        }
+        check("the cards stand three abreast at the normal size, and turn into rows at the bigger sizes in the smallest window",
+              !HomeTiles.asRows(width: 720, scale: 1.0) && !HomeTiles.asRows(width: 744, scale: 1.12)
+                  && HomeTiles.asRows(width: 813, scale: 1.5) && HomeTiles.asRows(width: 860, scale: 1.75))
+        do {
+            let f = Flow(); f.mode = .home; f.homeModel.loaded = true
+            TextSize.shared.drawAt(.largest)
+            let atLargest = RootContent.leastSize(flow: f, home: f.homeModel)
+            TextSize.shared.drawAt(.normal)
+            let atNormal = RootContent.leastSize(flow: f, home: f.homeModel)
+            f.homeModel.addMoreOpen = true
+            let addMore = RootContent.leastSize(flow: f, home: f.homeModel)
+            TextSize.shared.drawAt(.largest)
+            let addMoreLargest = RootContent.leastSize(flow: f, home: f.homeModel)
+            TextSize.shared.drawAt(.normal)
+            f.homeModel.explaining = HomeModel.Tile(kind: .item, key: "videos", title: "Watch and summarise videos",
+                                                    why: "", detail: "", how: .terminal, paid: false)
+            let underAPanel = RootContent.leastSize(flow: f, home: f.homeModel)
+            f.homeModel.addMoreOpen = false
+            let homeUnderAPanel = RootContent.leastSize(flow: f, home: f.homeModel)
+            f.homeModel.explaining = nil
+            // (stage 2 merge) Check my wiki was the screen not yet rebuilt; the
+            // rest area rebuilt it, so it now asks for what the home screen does.
+            f.mode = .clinic
+            let clinic = RootContent.leastSize(flow: f, home: f.homeModel)
+            f.mode = .home
+            TextSize.shared.drawAt(wasStep)
+            check("the rebuilt home screen asks for 720 by 480 at the normal size and 860 by 648 at the biggest (860 by 700 with the toolbar)",
+                  atNormal == CGSize(width: 720, height: 480) && atLargest == CGSize(width: 860, height: 648))
+            check("add more (stage 2) is rebuilt too, and asks for the same room as the home screen at both ends",
+                  addMore == atNormal && addMoreLargest == atLargest)
+            check("add panel: a panel open over Add more or the home screen is a sheet, and asks the window for nothing more",
+                  underAPanel == atNormal && homeUnderAPanel == atNormal)
+            check("and Check my wiki, rebuilt in stage 2, asks for the same room as the home screen",
+                  clinic == atNormal)
+        }
         // The keyboard has to cross the screen in a sensible number of presses.
         // v0.9.4 made every control reachable by Tab; putting a listen control
         // beside every block of words is exactly the change that could turn that
@@ -1954,9 +2304,12 @@ enum LogicCheck {
         check("the busiest screen stays at twenty controls or fewer, listening and doing together",
               onTheHomeScreen.count <= 20 && onTheHomeScreen.count <= 8
                   && onTheHomeScreen.filter { $0.hasPrefix("listen-") }.count * 2 <= onTheHomeScreen.count)
-        check("the five Trust steps have a listen control each, named by which step it is",
-              Set(Trust.steps.indices.map { TrustSteps.listenId(step: $0 + 1) }).count == Trust.steps.count
-                  && TrustSteps.listenId(step: 1) == "listen-trust-step-1")
+        // (stage 2, first run) The five steps' own speakers have gone: Read to
+        // me reads them one by one, numbered, in the order they are done.
+        check("Read to me reads the five Trust steps one by one, numbered, after the sentence",
+              Trust.steps.allSatisfy { TrustScreen.speech(.steps).plain.contains($0) }
+                  && TrustScreen.speech(.steps).plain.hasPrefix(TrustScreen.reasonSentence)
+                  && TrustScreen.speech(.steps).plain.contains("One: " + Trust.steps[0]))
         check("and three cards abreast have one each, named by which card it is",
               Set((1...3).map { HandoffCard.listenId(number: $0) }).count == 3)
 
@@ -2374,10 +2727,14 @@ enum LogicCheck {
               })
         check("a healthy wiki is told so, and told where the report is",
               Clinic.sentence(for: says[1])
-                  == "Your wiki looks healthy. The report is saved in your wiki's raw folder.")
+                  == "Your wiki looks healthy. The report is saved in your wiki's inbox.")
         check("a wiki with things wrong is told how many, in plain words, and told where the report is",
               Clinic.sentence(for: says[2]).contains("needs attention: 4 things to look at")
-                  && Clinic.sentence(for: says[2]).contains("raw folder"))
+                  && Clinic.sentence(for: says[2]).contains("saved in your wiki's inbox"))
+        check("a check-up that could not run calls the file a report, as its button does, and says how to send it",
+              says.suffix(4).allSatisfy { Clinic.sentence(for: $0).contains("A report is saved")
+                  && Clinic.sentence(for: $0).hasSuffix(Clinic.sendIt) && !Clinic.sentence(for: $0).contains("note") }
+                  && Clinic.sendIt.contains(Clinic.reportTitle))
         check("a report that could not be saved says so, and says to photograph the screen, which is what the card is for",
               Clinic.sentence(for: says[3]).contains("photograph this screen")
                   && Clinic.quietWords(for: says[3]) == nil)
@@ -2387,7 +2744,7 @@ enum LogicCheck {
               !Clinic.canGoOn(.running) && !Clinic.canGoOn(.idle)
                   && says.dropFirst().allSatisfy { Clinic.canGoOn($0) })
         check("and a saved report has a way back to the file, while an unsaved one offers nothing",
-              Clinic.quietWords(for: says[1]) == "Show me the file"
+              Clinic.quietWords(for: says[1]) == "Show the report"
                   && Clinic.quietWords(for: .noWiki) == nil)
         check("the health card on the screen reads out everything it shows, and says what to do with the file",
               ClinicScreen.said(poorlyCard).contains(poorlyCard.headline)
@@ -2395,6 +2752,21 @@ enum LogicCheck {
                   && ClinicScreen.said(poorlyCard).contains(poorlyCard.wrong[0].line)
                   && ClinicScreen.said(poorlyCard).contains("and 1 more")
                   && ClinicScreen.said(poorlyCard).hasSuffix(Clinic.sendIt))
+        // (stage 4) The card's "Open the Moblee app" is right in Terminal and in
+        // the report, and wrong on the app's own screen, where it is said for
+        // the home screen instead. Any other action is shown as the card says it.
+        check("stage 4: on the app's own screen the card's Open the Moblee app is said as where Repair and the update are",
+              ClinicScreen.onThisScreen(poorlyCard.actions[0]) == ClinicScreen.offeredAtHome
+                  && ClinicScreen.said(poorlyCard).contains(ClinicScreen.offeredAtHome)
+                  && !ClinicScreen.said(poorlyCard).contains("Open the Moblee app")
+                  && poorlyCard.actions[0].hasPrefix(ClinicScreen.openTheAppPrefix)
+                  && ClinicScreen.onThisScreen("Nothing to do. Run the check-up again next month.")
+                      == "Nothing to do. Run the check-up again next month.")
+        if let pack = flow.bundledPack,
+           let doctor = try? String(contentsOf: pack.appendingPathComponent("scripts/moblee-doctor.py"), encoding: .utf8) {
+            check("stage 4: and the check-up's card still starts that line with the words the screen looks for",
+                  doctor.contains("\"" + ClinicScreen.openTheAppPrefix + ": it offers Repair"))
+        }
         // (v0.10.0) The one line about the wiki saving itself after every reply.
         // It comes out of the card the check-up hands over, in the check-up's
         // own words, and the app writes none of it: a card that carries no such
@@ -2418,10 +2790,10 @@ enum LogicCheck {
                   && ClinicScreen.andMore(shown: 3, of: 3) == nil)
         check("and it never promises the report holds every finding, because the card it is built from does not",
               !(ClinicScreen.andMore(shown: 3, of: 9) ?? "").contains("all of them"))
-        check("and the button that starts it all is on the home screen's own keyboard round",
+        check("and the button that starts it all is in More, on the home screen's toolbar",
               HomeMenu.stops(hub: false, canChangeAssistant: false, wantsChatGPT: false,
                              newerRelease: false, showsExample: false).contains("check-wiki")
-                  && HomeScreen.busiest().contains(HomeMenu.buttonId))
+                  && HomeScreen.toolbarItems.contains(HomeMenu.buttonId))
 
         // --- the button while Moblee is already busy with the wiki ---
         //
@@ -2724,24 +3096,31 @@ enum LogicCheck {
                       && reader.linksOn("Bicycle") == ["Index", "_context"])
             let onAPage = ExampleScreen.stops(linksOnThePage: reader.linksOn("Bread"),
                                               canGoBack: true, showingAPage: true, missing: true)
-            check("every control on a page of the example has a name of its own: each link, the way back, the list, and both quiet lines",
+            // (0.18.0, stage 2) The screen's own controls only: each link, then
+            // All pages. The way back, Read to me and the text size are the
+            // toolbar's, and Close the example is the main button, on Return.
+            // No small speaker is left on any of it.
+            check("every control on a page of the example has a name of its own: each link, then All pages",
                   Set(onAPage).count == onAPage.count
-                      && reader.linksOn("Bread").allSatisfy { onAPage.contains(ExampleScreen.linkId($0)) }
-                      && onAPage.contains("back") && onAPage.contains("quiet")
-                      && onAPage.contains("listen-quiet")
-                      && onAPage.contains("listen-example-missing")
-                      && onAPage.contains("listen-example-chrome")
-                      && onAPage.contains("read-aloud"))
-            // Every block of words on the screen has a listen control beside it,
-            // as every block of words in the app has had since v0.9.5: the page
-            // itself, the row of link buttons, the quiet words, the line about a
-            // missing page, and the line of chrome.
-            check("  and the row of link buttons is read as a line, with its own control beside it",
+                      && onAPage == reader.linksOn("Bread").map(ExampleScreen.linkId) + [ExampleScreen.allPagesId]
+                      && !onAPage.contains { $0.hasPrefix("listen-") || $0 == "quiet" || $0 == "read-aloud" }
+                      && ExampleScreen.toolbarItems(canGoBack: true).first == "back"
+                      && ExampleScreen.toolbarItems(canGoBack: true).contains(ScreenReader.id)
+                      && !ExampleScreen.toolbarItems(canGoBack: false).contains("back"))
+            let onTheList = ExampleScreen.stops(linksOnThePage: [], canGoBack: true, showingAPage: false,
+                                                missing: false, pagesListed: pages.inOrder)
+            check("  and on the list of every page, each page by name and nothing else",
+                  onTheList == pages.inOrder.map(ExampleScreen.pageId) && Set(onTheList).count == onTheList.count)
+            check("  and the row of link buttons is read as a line, by Read to me with the rest of the page",
                   ExampleScreen.linksSaid(reader.linksOn("Bread"))
                       == "Pages this one links to: Reading, _context, Index."
-                      && onAPage.last(where: { $0.hasPrefix("example-link-") })
-                          .flatMap { onAPage.firstIndex(of: $0) }
-                          .map { onAPage[$0 + 1] } == ExampleScreen.linksListenId)
+                      && { let r = ExampleReader(pages: pages)
+                           let said = ExampleScreen.speech(page: "Bread", reader: r).plain
+                           return said.contains(ExampleScreen.linksSaid(r.linksOn("Bread")))
+                               && said.contains(ExampleReader.chrome)
+                               && said.hasSuffix("Buttons: \(ExampleReader.pagesWords), and \(ExampleReader.closeWords).") }())
+            check("  and All pages is called that, in the rename table's words",
+                  ExampleReader.pagesWords == "All pages")
             // (0.16.0) The home screen is far the shorter of the two now, so a
             // page of the example is held to the same twenty as every screen.
             check("and the keyboard crosses a page of the example in twenty presses or fewer",
@@ -2755,8 +3134,8 @@ enum LogicCheck {
                       && !reader.spoken(of: "Bread").contains("[[")
                       && !reader.spoken(of: "Bread").contains("**")
                       && !Speech(reader.spoken(of: "Bread")).isEmpty)
-            check("  and the page's own title is what the screen puts at the top of it",
-                  reader.title(of: "Bread") == "Bread" && reader.title(of: "_context") == "Working state and tempo"
+            check("  and the page's own title is what the screen puts at the top of it, and Claude's own pages wear plain names",
+                  reader.title(of: "Bread") == "Bread" && reader.title(of: "_context") == ExampleReader.plainNames["_context"]
                       && reader.body(of: "Bread").first != reader.blocks(of: "Bread").first)
 
             // --- the one line of chrome, and nothing that offers a template ---
@@ -2789,11 +3168,24 @@ enum LogicCheck {
             // corner menu, and no longer inside Add more.
             let ring = HomeScreen.busiest()
             let lastTile = ring.lastIndex { $0.hasPrefix("tile-") } ?? -1
-            let quietWords = ring.firstIndex(of: "quiet") ?? -1
-            check("on the home screen Add more (the quiet line, from 0.16.0) is reached after the cards, and the example is in the menu",
-                  quietWords > lastTile && lastTile >= 0 && !ring.contains("second-button")
+            let addMoreAt = ring.firstIndex(of: HomeScreen.addMoreId) ?? -1
+            check("on the home screen Add more is reached after the cards, and the example is in More, before Settings",
+                  addMoreAt > lastTile && lastTile >= 0 && !ring.contains("second-button")
                       && HomeMenu.stops(hub: false, canChangeAssistant: false, wantsChatGPT: false,
-                                        newerRelease: false, showsExample: true).last == HomeMenu.exampleId)
+                                        newerRelease: false, showsExample: true).suffix(2)
+                          == [HomeMenu.exampleId, HomeMenu.settingsId])
+            // (0.18.0) The welcome screen: one sentence for what happens, one for
+            // what a wiki is, the example under the picture, and Start as the
+            // one main button.
+            let welcomeSaid = WelcomeScreen.speech(hasExample: true).plain
+            check("welcome: Read to me reads both sentences, the picture, then the buttons by name",
+                  welcomeSaid.hasPrefix(WelcomeScreen.sentence + " " + WelcomeScreen.lead)
+                      && welcomeSaid.contains(WelcomeScreen.pictureSaid)
+                      && welcomeSaid.hasSuffix("Buttons: See an example wiki, Use my wiki, Start."))
+            check("welcome: Tab reaches the example and Use my wiki, and Return presses Start",
+                  WelcomeScreen.stops(hasExample: true) == [HomeMenu.exampleId, "use-my-wiki"]
+                      && WelcomeScreen.stops(hasExample: false) == ["use-my-wiki"]
+                      && WelcomeScreen.haveOne == "Use my wiki" && WelcomeScreen.start == "Start")
             let fromInstall = Flow()
             fromInstall.mode = .install
             fromInstall.step = .welcome
@@ -2880,7 +3272,7 @@ enum LogicCheck {
             let joined = Hub.linked(vault: wiki)
             check("hub: once joined, a check-up goes to the keeper, by the name the group calls them",
                   Hub.recipient(joined)?.id == "keeper" && Hub.recipient(joined)?.name == "Kim"
-                      && Hub.sendTitle(to: "Kim") == "Send it to Kim")
+                      && Hub.sendTitle(to: "Kim") == "Send report to Kim")
             if let j = joined {
                 let keeperSelf = Hub.Linked(folder: j.folder, name: j.name, me: "keeper", keeper: "keeper", keeperName: "Kim")
                 check("hub: the keeper's own Mac is not offered a note to itself", Hub.recipient(keeperSelf) == nil)
@@ -2930,7 +3322,8 @@ enum LogicCheck {
                 let waitingNotes = Hub.incoming(j, home: home)
                 check("hub (0.17.0): the keeper's note is seen as waiting, one save, notes only, the app's own send not counted",
                       waitingNotes?.saves == 1 && waitingNotes?.changesCode == false && waitingNotes?.who == ["K"]
-                          && Hub.waitingSentence(waitingNotes!) == "1 new save from K in the Hub: notes and recipes.")
+                          && Hub.waitingSentence(waitingNotes!) == "Your group has sent 1 new change to the Hub, from K: notes and recipes."
+                          && Hub.joinedNames(["kim", "alex", "sam"]) == "kim, alex and sam" && Hub.joinedNames(["kim", "alex"]) == "kim and alex")
                 // (0.17.0) never over the owner's own unsaved change to a file the saves change
                 put("Mine, not saved.\n", URL(fileURLWithPath: hello))
                 let overMine = waitingNotes.map { Hub.bringIn(j, shown: $0, home: home) }
@@ -2939,7 +3332,7 @@ enum LogicCheck {
                           && (try? String(contentsOfFile: hello, encoding: .utf8)) == "Mine, not saved.\n"
                           && Hub.incoming(j, home: home, fetch: false) == waitingNotes
                           && Hub.broughtSentence(overMine ?? .failed).contains("post/hello.md")
-                          && Hub.broughtSentence(overMine ?? .failed).hasSuffix("Say 'check the hub' to Claude."))
+                          && Hub.broughtSentence(overMine ?? .failed).hasSuffix("Say “check the hub” to Claude."))
                 try? fm.removeItem(atPath: hello)
                 let pressed = waitingNotes.map { Hub.bringIn(j, shown: $0, home: home) }
                 check("hub (0.17.0): a press brings in exactly what was shown, nothing is left waiting, and the menu says so",
@@ -2947,7 +3340,7 @@ enum LogicCheck {
                           && Hub.incoming(j, home: home, fetch: false) == nil
                           && Hub.broughtSentence(.brought) == "Brought in.")
                 check("hub (0.17.0): a press that fails says so, and who to tell",
-                      Hub.broughtSentence(.failed) == "They could not come in. Say 'check the hub' to Claude."
+                      Hub.broughtSentence(.failed) == "They could not come in. Say “check the hub” to Claude."
                           && Hub.broughtSentence(.failed, to: "ChatGPT").hasSuffix("to ChatGPT.")
                           && Hub.broughtSentence(.leftUnsettled).contains("Nothing is lost"))
                 // (0.17.0) a tool whose name is in Arabic is code, not a note
@@ -2969,17 +3362,18 @@ enum LogicCheck {
                       codeSent && waitingCode?.changesCode == true
                           && waitingCode.map { Hub.bringIn(j, shown: $0, home: home) } == .failed
                           && !fm.fileExists(atPath: j.folder.appendingPathComponent("app/server.py").path)
-                          && waitingCode.map { Hub.waitingSentence($0).hasSuffix("say 'check the hub' to Claude.") } == true
+                          && waitingCode.map { Hub.waitingSentence($0).hasSuffix("Say “check the hub” to Claude.") } == true
                           && waitingCode.map { Hub.waitingSentence($0, to: "ChatGPT").hasSuffix("to ChatGPT.") } == true
                           && waitingCode.map { Hub.homeSentence($0) == Hub.waitingSentence($0) } == true)
                 check("hub (0.17.0): on the home screen, saves of notes say where the button is",
-                      waitingNotes.map { Hub.homeSentence($0).hasSuffix("To bring them in, open the menu at the top of the window.") } == true)
+                      waitingNotes.map { Hub.homeSentence($0).hasSuffix("To get them, click More at the top of the window, then Get the group's changes.") } == true
+                          && Hub.bringInTitle == "Get the group's changes" && Hub.openTitle == "Open the Hub")
                 let withHub = HomeModel()
                 withHub.hub = j
                 let noHub = HomeModel()
                 check("hub (0.17.0): the home screen's quiet line and its read-aloud both say what is waiting, and only with a Hub",
                       HomeScreen.hubSentence(withHub, waiting: waitingCode) == waitingCode.map { Hub.homeSentence($0) }
-                          && HomeScreen.speech(withHub, hubWaiting: waitingCode).plain.contains("say 'check the hub' to Claude")
+                          && HomeScreen.speech(withHub, hubWaiting: waitingCode).plain.contains("Say “check the hub” to Claude")
                           && HomeScreen.hubSentence(withHub, waiting: nil) == nil
                           && HomeScreen.hubSentence(noHub, waiting: waitingCode) == nil
                           && !HomeScreen.speech(noHub, hubWaiting: waitingCode).plain.contains("check the hub"))
@@ -3142,7 +3536,7 @@ enum LogicCheck {
                       .map { AddMore.partWord($0.core[0]) } == "Moblee cannot see whether ChatGPT runs this")
             check("add more: a part read from a settings file that will not parse says nobody can tell, with no Put back (0.16.0)",
                   Parts.parse(Data(#"{"core":[{"key":"guard","title":"The safety guard","state":"unreadable"}],"extras":{}}"#.utf8))
-                      .map { AddMore.partWord($0.core[0]) == "Moblee cannot read the settings file to tell"
+                      .map { AddMore.partWord($0.core[0]) == "Cannot tell"
                           && AddMore.partButton($0.core[0], newerWiki: false, busy: false) == nil } == true)
             // (0.15.2) Add more looks again by itself on a stale or incomplete record,
             // and says when a look did not finish.
@@ -3156,7 +3550,7 @@ enum LogicCheck {
                           && { var none = fresh; none.checked = nil; return AddMore.needsFreshLook(none, now: stamp) }())
             }
             check("add more: the checklist's stamp is read to the second, as the pack writes it, and to the minute",
-                  AddMore.stampDate("20261026-170012") != nil && AddMore.lastLooked("20261026-170012") == "Looked 26 October, 17:00"
+                  AddMore.stampDate("20261026-170012") != nil && AddMore.lastLooked("20261026-170012") == "Last checked 26 October, 17:00"
                       && AddMore.stampDate("2026102-17001") == nil
                       && { if let s = AddMore.stampDate("20261026-170012") { return !AddMore.needsFreshLook(
                             Parts(assistant: "claude", checked: "20261026-170012", core: [], extras: ["hub": "on"]),
@@ -3166,7 +3560,7 @@ enum LogicCheck {
                       && AddMore.lookFailed(code: 1, before: "a", after: "a")
                       && !AddMore.lookFailed(code: 1, before: "a", after: "b") && !AddMore.lookFailed(code: 0, before: "a", after: "a"))
             check("add more: the last look is given as a day and a time, and an odd stamp gives nothing",
-                  AddMore.lastLooked("20261026-1700") == "Looked 26 October, 17:00"
+                  AddMore.lastLooked("20261026-1700") == "Last checked 26 October, 17:00"
                       && AddMore.lastLooked("yesterday") == nil && AddMore.lastLooked(nil) == nil)
             check("add more: a part says what to say to the assistant only where it has words for it",
                   parts.map { AddMore.sayLine($0.core[1], talksTo: "Claude") } == "Say \u{201C}galaxy\u{201D} to Claude."
@@ -3174,6 +3568,12 @@ enum LogicCheck {
 
             let model = HomeModel()
             let list = Snapshots.packList()
+            // (stage 3) The pack answers how each item is added per Mac. The
+            // practice run's own pretend Mac has Homebrew, Node and Apple's
+            // tools; this one has none of them, so the black window is still there.
+            let bareList = Snapshots.packList(mac: "none")
+            let bare = HomeModel()
+            bare.useCatalogue(bareList)
             model.useCatalogue(list)
             model.parts = parts
             check("add more: the pack's list is read in the pack's own order, the hub and phone reach in it",
@@ -3188,14 +3588,19 @@ enum LogicCheck {
             check("add more: each extra's state comes from the checklist's record",
                   model.extraState("hub") == .on && model.extraState("reach") == .off
                       && model.extraState("google") == .unseen && model.extraState("film") == .unknown)
-            check("add more: set up has no button; not set up has Add; cannot-be-seen offers the way, not an Add",
+            check("add more: added has no button; not added has Add; cannot-be-seen offers the way, not an Add",
                   AddMore.extraButton(.on) == nil && AddMore.extraButton(.off) == "Add"
                       && AddMore.extraButton(.unseen) == "Show me how" && AddMore.extraButton(.adding) == nil
                       && AddMore.extraButton(.failed("x")) == "Try again")
-            check("add more: an item finished by clicks inside Claude has a Done of its own here",
-                  AddMore.extraButton(.handedOver(.clicks)) == "Done" && AddMore.extraButton(.handedOver(.terminal)) == "Open it again")
-            check("add more: cannot be seen is never said as not set up",
-                  AddMore.extraWord(.unseen) == "Moblee cannot see whether this is set up" && AddMore.extraWord(.off) == "Not set up")
+            check("add more (stage 2): a handed-over row says the home card's own words, I've done it and Open again",
+                  AddMore.extraButton(.handedOver(.clicks)) == RequestTile.doneWord && RequestTile.doneWord == "I've done it"
+                      && AddMore.extraButton(.handedOver(.terminal)) == RequestTile.againWord && RequestTile.againWord == "Open again")
+            check("add more (stage 2): the rename table's words: Added where it said Set up, Check again where it said Look again",
+                  AddMore.extraWord(.on) == "Added" && AddMore.lookAgain == "Check again" && AddMore.updateWayIn == AddMore.wayIn
+                      && AddMore.extraWord(.handedOver(.terminal)).contains("black window")
+                      && AddMore.extraWord(.handedOver(.clicks)).hasSuffix("press I've done it."))
+            check("add more: cannot be seen is never said as not added",
+                  AddMore.extraWord(.unseen) == "Moblee cannot see whether this is added" && AddMore.extraWord(.off) == "Not added")
             check("add more: an item the record never named is 'not looked at yet', even after a check",
                   model.extraState("never-named") == .unknown)
             model.parts = Parts(assistant: "claude", checked: nil, core: [], extras: [:])
@@ -3216,13 +3621,13 @@ enum LogicCheck {
             check("add more: an item already being added from a suggested tile shows as being added, and is not added twice",
                   model.extraState("videos") == .adding && model.chosen.isEmpty)
             model.tiles = []
-            check("add more: it is the quiet line under the home screen's one big button, and nothing was added to the keyboard's round for it",
-                  AddMore.wayIn == "Add more" && HomeScreen.busiest().last == "quiet"
-                      && !HomeScreen.busiest().contains("second-button") && !HomeScreen.busiest().contains("add-more"))
-            check("add more: the read-aloud says how many parts are in place and how many extras are set up",
+            check("add more: it is a secondary button under the cards, beside Open Claude, once on the keyboard's round",
+                  AddMore.wayIn == "Add more" && HomeScreen.busiest().filter { $0 == HomeScreen.addMoreId }.count == 1
+                      && !HomeScreen.busiest().contains("second-button") && !HomeScreen.busiest().contains("quiet"))
+            check("add more: the read-aloud says how many parts are in place and, for each group, how many things and how many are added",
                   AddMore.speech(parts: parts, groups: [("Connect your life", ["hub", "reach"])],
-                                 word: { $0 == "hub" ? "Set up" : "Not set up" }, title: { $0 }).plain
-                      .contains("Connect your life: 1 of 2 set up."))
+                                 word: { $0 == "hub" ? AddMore.extraWord(.on) : AddMore.extraWord(.off) }, title: { $0 }).plain
+                      .contains("Connect your life: 2 things, 1 added."))
 
             // (0.16.0) The two panes.
             if let p = parts {
@@ -3242,7 +3647,7 @@ enum LogicCheck {
                 check("add more: with every part in place there is no warning, and the left says so with the count",
                       AddMore.banner(Parts(assistant: "claude", checked: nil, core: [p.core[0]], extras: [:]), newerWiki: false) == nil
                           && AddMore.inWikiCount(Parts(assistant: "claude", checked: nil, core: [p.core[0]], extras: [:])) == "1"
-                          && AddMore.inWikiCount(p) == "2 of 3" && AddMore.inWikiCount(nil) == "")
+                          && AddMore.inWikiCount(p) == "3" && AddMore.inWikiCount(nil) == "")
                 // An older or changed copy, and ChatGPT's hooks (which the pack
                 // always reports as unseen), are not faults: no warning for ever.
                 let chatgptHooks = Parts(assistant: "chatgpt", checked: nil, core: [
@@ -3269,16 +3674,25 @@ enum LogicCheck {
                   picks.forYou.count == 3 && picks.forYou.allSatisfy { $0.kind == .item }
                       && !picks.forYou.contains { $0.key == "trips" })
             check("add more: a row's facts say how it is added, how long, how big, and whether it can cost money",
-                  picks.itemFacts("videos") == HomeModel.Facts(how: "In a Terminal window", minutes: "About 4 min", size: "200 MB", paid: false)
+                  bare.itemFacts("videos") == HomeModel.Facts(how: "In a Terminal window", minutes: "About 4 min", size: "200 MB", paid: false)
+                      && picks.itemFacts("videos")?.how == "Adds itself"
                       && picks.itemFacts("google")?.how == "A few clicks in Claude" && picks.itemFacts("google")?.size == nil
                       && picks.itemFacts("generation")?.paid == true && picks.itemFacts("nothing-of-the-kind") == nil)
             check("add more: a row that needs something done says so under its title; one set up or not set up says nothing more",
                   AddMore.extraNote(.failed("x")) != nil && AddMore.extraNote(.handedOver(.clicks)) != nil
                       && AddMore.extraNote(.on) == nil && AddMore.extraNote(.off) == nil)
-            check("add more: the read-aloud reads the page that is showing, row by row",
-                  AddMore.pageSpeech(title: "Connect your life", lead: "1 of 2 set up.", banner: nil,
-                                     rows: [("The Moblee Hub", "Set up"), ("GitHub", "button, Add")]).plain
-                      == "Connect your life. 1 of 2 set up. The Moblee Hub: Set up. GitHub: button, Add.")
+            do {
+                let page = AddMoreScreen.Page(title: "Connect your life", rows: [
+                    AddMoreScreen.Row(key: "hub", title: "The Moblee Hub", end: .added(restart: false)),
+                    AddMoreScreen.Row(key: "github", title: "GitHub", lines: ["About 4 min · free"],
+                                      end: .buttons([ScreenButton(id: "x", title: "Add", kind: .secondary) {}])),
+                ])
+                let s = AddMoreScreen.speech(page)
+                check("add more: Read to me reads the page that is showing, row by row, each row's state or button in its words",
+                      s.plain == "Connect your life. The Moblee Hub. Added. GitHub. About 4 min · free. button, Add.")
+                check("add more: each row's words are marked as that row's, so it is outlined while it is read",
+                      s.pieces.map(\.part) == [nil, "row-hub", "row-github"])
+            }
             picks.openAddMore()
             check("add more: it opens on For you, with no row open",
                   picks.addMoreSection == .forYou && picks.addMoreOpenRow == nil && picks.addMoreOpen)
@@ -3287,13 +3701,13 @@ enum LogicCheck {
             // its own tile, so the card on the home screen moves with it.
             picks.addMoreOpen = false
             picks.addFromList("hub")
-            check("add more: Add on a suggested item goes through its own tile, and nothing is added twice",
-                  picks.explaining?.key == "hub" && picks.chosen.isEmpty)
-            picks.explaining = nil
+            check("add more: Add on a suggested item goes through its own tile, to its Before panel, and nothing is added twice",
+                  picks.explaining?.key == "hub" && picks.addStage == .before && picks.chosen.isEmpty)
+            picks.closePanel()
             picks.parts = Parts(assistant: "claude", checked: "20261026-1700", core: [], extras: ["google": "unseen"])
             check("add more: an item nobody can see says so under For you as in its group, with Show me how",
                   AddMore.extraButton(picks.extraState("google")) == "Show me how"
-                      && AddMore.extraWord(picks.extraState("google")) == "Moblee cannot see whether this is set up")
+                      && AddMore.extraWord(picks.extraState("google")) == "Moblee cannot see whether this is added")
             picks.assistant = .chatgpt
             picks.openAddMore()
             check("add more: a wiki for ChatGPT alone opens on In your wiki, not on Claude's suggestions",
@@ -3317,11 +3731,11 @@ enum LogicCheck {
                 check("sidebar: its line recommends it, says it needs the Hub, and that it is not for ChatGPT or claude.ai",
                       what.hasPrefix("Recommended") && what.contains("Hub") && what.contains("ChatGPT")
                           && what.hasSuffix("claude.ai."))
-                check("sidebar: handed over, it waits for the owner's Done, as clicks inside Claude do",
-                      AddMore.extraButton(.handedOver(.say)) == "Done"
-                          && AddMore.extraWord(.handedOver(.say)) == "Finish it in Claude, then press Done"
+                check("sidebar: handed over, it waits for the owner's I've done it, as clicks inside Claude do",
+                      AddMore.extraButton(.handedOver(.say)) == RequestTile.doneWord
+                          && AddMore.extraWord(.handedOver(.say)) == "Do the steps in Claude, then press I've done it."
                           && HomeModel.How.say.ownerFinishes && !HomeModel.How.terminal.ownerFinishes
-                          && ExplainScreen.cardSymbols(.say) != ExplainScreen.cardSymbols(.clicks))
+                          && AddPanel.cardSymbols(.say) != AddPanel.cardSymbols(.clicks))
                 // (0.17.0) Without the Hub, the row says what it needs in place of Add.
                 check("sidebar: without the Hub its row says it needs the Hub first, in place of Add; with it, Add",
                       AddMore.waitsForHub("sidebar", state: .off, hubLinked: false)
@@ -3333,10 +3747,15 @@ enum LogicCheck {
                 side.parts = Parts(assistant: "claude", checked: "20261107-0900", core: [], extras: ["sidebar": "off"])
                 side.addFromList("sidebar")
                 let explained = side.explaining
-                if let t = explained { side.openClicks(for: t); side.explaining = nil }
-                check("sidebar: Add explains first, then hands it over to Claude; a practice home opens nothing",
-                      explained?.key == "sidebar" && explained?.how == .say
-                          && side.extraState("sidebar") == .handedOver(.say))
+                let before = side.addStage
+                side.panelAdd()
+                let turn = side.addStage
+                side.panelOpen()
+                check("sidebar: Add shows Before, then Your turn with Open Claude, then hands it over; a practice home opens nothing",
+                      explained?.key == "sidebar" && explained?.how == .say && before == .before && turn == .yourTurn
+                          && explained.map(AddPanel.openTitle) == "Open Claude"
+                          && explained.map(AddPanel.needs) == "Say a few words to Claude"
+                          && side.explaining == nil && side.extraState("sidebar") == .handedOver(.say))
                 side.doneFromList("sidebar")
                 check("sidebar: the owner's Done finishes it", side.extraState("sidebar") == .on)
             }
@@ -3345,8 +3764,9 @@ enum LogicCheck {
             // and ChatGPT owners alike, with a walk-through of what only the owner
             // can do after the Terminal window, and among what is new after an update.
             let dictEntry = list.first { $0["key"] as? String == "dictation" }
-            check("dictation: the pack lists it in Read and make things, beside the read-aloud, free, added in a Terminal window",
-                  dictEntry?["group"] as? String == "Read and make things" && dictEntry?["how"] as? String == "terminal"
+            check("dictation: the pack lists it in Read and make things, beside the read-aloud, free, put on the Mac with no window and then the owner's turn",
+                  dictEntry?["group"] as? String == "Read and make things" && dictEntry?["how"] as? String == "handoff"
+                      && bareList.first { $0["key"] as? String == "dictation" }?["how"] as? String == "handoff"
                       && dictEntry?["paid"] as? Bool == false
                       && model.catalogueOrder.firstIndex(of: "dictation").map { $0 > 0 && model.catalogueOrder[$0 - 1] == "audio" } == true)
             check("dictation: the pack marks it as working with any assistant, and no other item",
@@ -3360,29 +3780,29 @@ enum LogicCheck {
             check("dictation: the speech model's size on the first card comes from the pack, in MB",
                   dictTile?.ownerSteps.first?[1].contains(" MB for English") == true)
             if let dictTile {
-                let cards = ExplainScreen.cards(for: dictTile)
-                check("dictation: the walk-through is the three Terminal pictures, then the owner's three, one at a time",
-                      cards.count == 6 && Array(cards.prefix(3).map(\.title)) == ExplainScreen.terminalCards.map(\.title)
-                          && cards.suffix(3).map(\.symbol) == ["arrow.down.circle.fill", "mic.fill", "accessibility"])
-                // (0.17.0) Handy opens beside the window, so the third card says
-                // to leave it open, not to close it; the sixth says why
-                // Accessibility is needed.
-                check("dictation: the third card says to leave the window open, as Handy opens beside it",
-                      cards[2].detail == "Leave it open. Handy opens beside it."
-                          && ExplainScreen.terminalCards[2].detail == "Downloads take a while. Then close it.")
-                check("dictation: the sixth card says Accessibility lets Handy type the owner's words",
-                      cards[5].detail.contains("type your words for you"))
-                check("dictation: Next through all six, and the window opens only at the last",
-                      (0..<5).allSatisfy { ExplainScreen.terminalButtonTitle(step: $0, count: 6) == "Next" }
-                          && ExplainScreen.terminalButtonTitle(step: 5, count: 6) == "Open it"
-                          && ExplainScreen.terminalWhere(step: 3, count: 6) == "4 of 6")
-                check("dictation: the sentence says the new app needs three things from the owner",
-                      ExplainScreen.terminalSentence(dictTile) == ExplainScreen.ownerStepsSentence)
+                // (stage 2, adding) Dictation's six cards are one add flow: Before
+                // says three things in Handy, and Your turn shows those three
+                // with their own pictures and opens the black window that puts
+                // Handy on the Mac (drawings A-05 and A-07, screens only).
+                let steps = AddPanel.yourTurnSteps(dictTile)
+                check("dictation: Before names what the owner will do: three things in another app, called Handy, each named",
+                      AddPanel.otherApp(dictTile) == "Handy" && AddPanel.shortTitle(dictTile) == "Talk instead of typing"
+                          && AddPanel.needs(dictTile) == "Three things in another app, called Handy"
+                          && AddPanel.needsList(dictTile) == ["Choose a speech model", "Allow Microphone", "Allow Accessibility"])
+                check("dictation: Your turn is Handy's three, with their own pictures, and the third says why Accessibility is needed",
+                      steps.count == 3 && steps.map(\.symbol) == ["arrow.down.circle", "mic", "accessibility"]
+                          && steps[2].detail.contains("type your words for you")
+                          && AddPanel.yourTurnTitle(dictTile) == "Your turn: three things in Handy")
+                // (stage 3) No black window now: Moblee puts Handy on the Mac and
+                // Your turn's one button opens Handy.
+                check("dictation: Your turn has no black window in it, and its one button opens Handy",
+                      !AddPanel.yourTurnLead(dictTile).contains("black window") && AddPanel.openTitle(dictTile) == "Open Handy"
+                          && AddPanel.reassurance(dictTile).contains("no black window"))
             }
-            if let videos = model.itemTile("videos", why: "") {
-                check("dictation: an item with no steps of its own keeps the three Terminal pictures and its sentence",
-                      ExplainScreen.cards(for: videos).count == 3 && videos.ownerSteps.isEmpty
-                          && ExplainScreen.terminalSentence(videos) == "A black window opens and types for itself. Follow it, then come back.")
+            if let videos = bare.itemTile("videos", why: "") {
+                check("dictation: an item with no steps of its own keeps the black window's three and its sentence",
+                      AddPanel.yourTurnSteps(videos) == AddPanel.terminalSteps && videos.ownerSteps.isEmpty
+                          && AddPanel.yourTurnLead(videos) == "A black window opens and types for itself. Follow it, then come back.")
             }
             check("dictation: owner steps of any other shape are ignored, and an odd picture name is replaced",
                   HomeModel.ownerSteps([["a", "b"], ["c", "d"]]).isEmpty
@@ -3390,8 +3810,8 @@ enum LogicCheck {
                       && HomeModel.ownerSteps("not a list").isEmpty
                       && HomeModel.ownerSteps([["a", "b", "rm -rf"], ["c", "d"], ["e", "f", "mic.fill"]]).map { $0[2] }
                           == ["hand.tap.fill", "hand.tap.fill", "mic.fill"])
-            check("dictation: its facts say a Terminal window, free, and the room it takes",
-                  model.itemFacts("dictation").map { $0.how == "In a Terminal window" && !$0.paid && $0.size != nil } == true)
+            check("dictation: its facts say it adds itself and then needs a few steps, free, and the room it takes",
+                  model.itemFacts("dictation").map { $0.how == "Adds itself, then a few steps of yours" && !$0.paid && $0.size != nil } == true)
             let forChatGPT = AddMore.groups(model, claude: false)
             check("dictation: an owner on ChatGPT alone is offered one group, holding dictation alone",
                   forChatGPT.count == 1 && forChatGPT.first?.1 == ["dictation"])
@@ -3433,13 +3853,496 @@ enum LogicCheck {
             check("new: an owner on ChatGPT alone is told dictation's row by its title",
                   AddMore.chatgptSomeNote.hasPrefix("Talk instead of typing (Handy) works with ChatGPT too."))
 
+            // --- (stage 2, adding) Add more and the add panels, drawings A-04 to A-08 ---
+            do {
+                let m = HomeModel()
+                // (stage 3) A Mac with no Homebrew, where videos still need the black window.
+                m.useCatalogue(bareList)
+                m.parts = Parts(assistant: "claude", checked: "20261201-1200", core: [], extras: [:])
+                let addable = m.catalogueOrder.filter { m.itemTile($0, why: "") != nil }
+                check("add more: every item the app can add has a picture of what it is, never one of how it is added",
+                      addable.allSatisfy { ItemSymbol.byKey[$0] != nil }
+                          && Set(addable.map(AddMore.itemSymbol)).count == addable.count
+                          && !addable.map(AddMore.itemSymbol).contains { ["terminal", "terminal.fill", "square.and.arrow.down.fill", "cursorarrow.click.2"].contains($0) }
+                          && AddMore.itemSymbol("trips") == "suitcase" && AddMore.itemSymbol("videos") == "play.rectangle"
+                          && AddMore.itemSymbol("never-heard-of") == "shippingbox")
+                // (stage 4) One map: a card at home, a row in Add more and the
+                // add panel show the same picture for the same item.
+                check("stage 4: the home screen's cards and Add more's rows draw every item from the one map",
+                      addable.allSatisfy { key in
+                          guard let t = m.itemTile(key, why: "") else { return false }
+                          return ItemSymbol.of(t) == AddMore.itemSymbol(key) && AddMore.symbol(for: t) == AddMore.itemSymbol(key)
+                      })
+                // (stage 4) The one-main-button rule, and its one exception:
+                // a list page, where every row has its own button.
+                let sections: [AddMoreSection] = [.forYou, .inWiki] + AddMore.groups(m, claude: true).map { .group($0.0) }
+                check("stage 4: the button rule allows a list page no main button, and no other page",
+                      MainButtonRule.holds(main: 0, buttons: 5, on: .list)
+                          && !MainButtonRule.holds(main: 1, buttons: 5, on: .list)
+                          && !MainButtonRule.holds(main: 0, buttons: 2, on: .screen)
+                          && MainButtonRule.holds(main: 1, buttons: 3, on: .screen)
+                          && !MainButtonRule.holds(main: 2, buttons: 3, on: .screen)
+                          && MainButtonRule.holds(main: 0, buttons: 0, on: .screen))
+                check("stage 4: every page of Add more is a list page, so its missing main button holds to the rule",
+                      sections.count > 2 && sections.allSatisfy { $0.buttonPage == .list })
+                let trustStages: [TrustScreen.Stage] = [.openFolder, .steps, .offer, .proving, .proved, .notRunning, .cannotTell]
+                check("stage 4: and an ordinary screen still has exactly one, counted stage by stage on the Trust screen",
+                      trustStages.allSatisfy {
+                          MainButtonRule.holds(main: TrustScreen.mainTitle($0) == nil ? 0 : 1,
+                                               buttons: TrustScreen.buttonTitles($0).count, on: .screen)
+                      })
+                check("add more: the sidebar has the drawing's two headings, a picture for each group, and the two shorter names",
+                      AddMore.thingsToAdd == "Things to add" && AddMore.alreadyThere == "Already there"
+                          && AddMore.groupName("Looking after the wiki") == "Looking after it"
+                          && AddMore.groupName("Paid, or with a paid option") == "Paid options"
+                          && AddMore.groupName("Connect your life") == "Connect your life"
+                          && AddMore.groups(m, claude: true).allSatisfy { AddMore.groupSymbol($0.0) != "square.grid.2x2" })
+                check("add more: the sidebar says how many things are being added, and nothing while none is",
+                      AddMore.addingLine(0) == nil && AddMore.addingLine(1) == "Adding 1 thing" && AddMore.addingLine(2) == "Adding 2 things")
+                check("add more: a row says how long it takes and whether it costs money, in the pack's figures",
+                      AddMore.factsLine(m.itemFacts("trips")) == "About 1 min · free"
+                          && AddMore.factsLine(m.itemFacts("generation")) == "About 5 min · can cost money")
+                // (stage 4) The home cards match drawing A-02: no megabytes. The
+                // room it takes stays on Before, with the other two facts.
+                let bigKey = addable.first { (m.itemFacts($0)?.size ?? "").hasSuffix("MB") }
+                check("stage 4: a home card says how long and the cost, and leaves the megabytes to Before",
+                      addable.allSatisfy { !(m.itemTile($0, why: "")?.detail ?? "MB").contains(" MB") && !(m.itemTile($0, why: "")?.detail ?? "GB").contains(" GB") }
+                          && bigKey != nil && m.itemFacts(bigKey ?? "")?.size != nil)
+                if var trips = m.itemTile("trips", why: "") {
+                    trips.state = .running
+                    m.chosen = [trips]
+                    m.tiles = [trips]
+                    check("add more: one thing being added from a card and its row is counted once",
+                          m.runningCount == 1)
+                    m.chosen = []; m.tiles = []
+                }
+                check("add more: a group falls back to For you when the list no longer has it, and a ChatGPT wiki to In your wiki",
+                      { m.addMoreSection = .group("Nowhere"); return AddMoreScreen.section(m, groups: AddMore.groups(m, claude: true)) == .forYou }()
+                          && { m.assistant = .chatgpt; m.addMoreSection = .forYou
+                               defer { m.assistant = .claude }
+                               return AddMoreScreen.section(m, groups: AddMore.groups(m, claude: false)) == .inWiki }())
+
+                // Before: one panel, the pack's facts, and what the owner will do.
+                if let videos = m.itemTile("videos", why: ""), let generation = m.itemTile("generation", why: ""),
+                   let google = m.itemTile("google", why: ""), let trips = m.itemTile("trips", why: "") {
+                    let f = AddPanel.facts(videos, m.itemFacts("videos"))
+                    if let handy = m.itemTile("dictation", why: ""), let hf = m.itemFacts("dictation") {
+                        let line = AddPanel.facts(handy, hf).first?.sub ?? ""
+                        let stepSays = handy.ownerSteps.first.map { $0[1] } ?? ""
+                        check("add panel: Handy's room is said in the same round figures as its model step, the model inside the whole (0.18.0 review)",
+                              line.hasPrefix("About ") && line.contains("most of it the speech model")
+                                  && stepSays.contains("About ") && line.contains(stepSays.components(separatedBy: "About ").last?
+                                      .components(separatedBy: " for").first ?? "nothing"))
+                    }
+                    check("add panel: Before says how long, with the room it takes, what it costs and what the owner will do",
+                          f.map(\.label) == ["How long", "What it costs", "What you will need to do"]
+                              && f.map(\.value) == ["About 4 minutes", "Free", AddPanel.needs(videos)]
+                              && f.first?.sub == "200 MB on your Mac"
+                              && AddPanel.needsList(videos).isEmpty)
+                    check("add panel: something that can cost money says so in the warning colour; one minute is one minute",
+                          AddPanel.facts(generation, m.itemFacts("generation")).contains { $0.value == "Can cost money" && $0.warn }
+                              && AddPanel.facts(trips, m.itemFacts("trips")).first?.value == "About 1 minute")
+                    check("add panel: the five answers to what the owner will do, in words (review 2)",
+                          AddPanel.needs(trips) == "Nothing. Moblee adds it by itself."
+                              && AddPanel.needs(google) == "Sign in, in your browser"
+                              && AddPanel.needs(videos).contains("Mac password")
+                              && (m.itemTile("dictation", why: "")).map(AddPanel.needs) == "Three things in another app, called Handy"
+                              && (m.itemTile("sidebar", why: "")).map(AddPanel.needs) == "Say a few words to Claude")
+                    check("add panel: Google's Your turn is the pack's own three, and its button opens the Connectors page",
+                          AddPanel.yourTurnSteps(google).map(\.title) == google.steps.map { $0[0] }
+                              && AddPanel.openTitle(google) == "Open the Connectors page"
+                              && AddPanel.yourTurnFoot(google).contains(RequestTile.doneWord))
+                    var bare = generation
+                    bare.steps = []
+                    check("add panel: with no steps from the pack, the fallback names the item by its own name, never its key (review 2)",
+                          AddPanel.yourTurnSteps(bare).map(\.title).contains("Connect ElevenLabs")
+                              && !AddPanel.yourTurnSteps(bare).map(\.title).contains { $0.contains("generation") })
+                    check("add panel: everything it says is read by its own Read to me, buttons by name",
+                          AddPanel.beforeSpeech(videos, m.itemFacts("videos"), what: "x").plain.hasSuffix("Buttons: Not now, Add.")
+                              && AddPanel.beforeSpeech(videos, m.itemFacts("videos"), what: "x").plain.contains("How long: About 4 minutes.")
+                              && AddPanel.yourTurnSpeech(videos).plain.contains("1. It types for itself.")
+                              && AddPanel.yourTurnSpeech(videos).plain.hasSuffix("Buttons: Not now, Open the black window."))
+                }
+
+                // The four moments, through the model.
+                let p = HomeModel()
+                let pHome = home.appendingPathComponent("logic-check/panels-\(UUID().uuidString)", isDirectory: true)
+                try? FileManager.default.createDirectory(at: pHome, withIntermediateDirectories: true)
+                p.load(home: pHome, bundledPack: nil)
+                p.useCatalogue(bareList)
+                p.usePackForTest(flow.bundledPack)
+                p.parts = Parts(assistant: "claude", checked: "20261201-1200", core: [], extras: ["videos": "off", "trips": "off"])
+                p.addFromList("videos")
+                let firstStage = p.addStage
+                let firstKey = p.explaining?.key
+                let nothingYet = p.extraState("videos") == .off
+                p.panelAdd()
+                check("add panel: Add on a row that needs a black window opens Before, and Before's Add moves to Your turn, opening nothing",
+                      firstKey == "videos" && firstStage == .before && nothingYet
+                          && p.addStage == .yourTurn && p.explaining?.key == "videos" && p.chosen.map(\.key) == ["videos"])
+                p.closePanel()
+                check("add panel: Not now closes it, and the row is as it was",
+                      p.explaining == nil && p.addStage == .before && p.extraState("videos") == .off)
+                p.addFromList("videos"); p.panelAdd(); p.panelOpen()
+                let commandFile = pHome.appendingPathComponent("Library/Application Support/Moblee/run/add-videos.command")
+                check("add panel: Your turn's button hands it to the black window and goes; a practice run writes the window's file and opens nothing",
+                      p.explaining == nil && p.extraState("videos") == .handedOver(.terminal)
+                          && ((try? String(contentsOf: commandFile, encoding: .utf8))?.contains("moblee-setup.py --only videos --yes") ?? false))
+                p.addFromList("videos")
+                check("add panel: Open again on a handed-over row goes straight back to Your turn",
+                      p.explaining?.key == "videos" && p.addStage == .yourTurn)
+                p.closePanel()
+                p.settleHandedOver(status: [:], terminal: true)
+                check("add more: while the black window is adding, the row waits for the owner",
+                      p.extraState("videos") == .handedOver(.terminal))
+                p.settleHandedOver(status: [:], terminal: false)
+                check("add more (review 2's first fault): a black window that ended without adding it says so on the row, with Try again",
+                      p.extraState("videos") == .failed(HomeModel.terminalDidNotFinish)
+                          && AddMore.extraWord(p.extraState("videos")) == HomeModel.terminalDidNotFinish
+                          && AddMore.extraButton(p.extraState("videos")) == "Try again")
+                if let i = p.chosen.firstIndex(where: { $0.key == "videos" }) { p.chosen[i].state = .handedOver; p.chosen[i].note = "" }
+                p.settleHandedOver(status: [:], terminal: false)
+                check("add more: a handed-over row the black window was never seen adding is left waiting, not called a failure",
+                      p.extraState("videos") == .handedOver(.terminal))
+                let seen = p.settleHandedOver(status: ["videos": true], terminal: false)
+                check("add panel: when Moblee sees it in place by itself, the row says Added and the Added panel opens (A-08)",
+                      seen && p.extraState("videos") == .on && p.explaining?.key == "videos" && p.addStage == .added)
+                p.closePanel()
+                // No pack from here: nothing is really added while the checks run.
+                p.usePackForTest(nil)
+                p.showBefore("trips")
+                check("add panel: the name of a row that adds itself opens its Before, to read; Add there adds it and closes",
+                      p.explaining?.key == "trips" && p.addStage == .before
+                          && p.explaining.map(AddPanel.needs) == "Nothing. Moblee adds it by itself.")
+                p.panelAdd()
+                check("add panel: and Add there adds it at once, with no Your turn",
+                      p.explaining == nil && p.chosen.contains { $0.key == "trips" })
+                check("add more: the Added sentence names the item, and a skill's restart is said where the checklist asked for it",
+                      p.itemTile("dictation", why: "").map(AddPanel.addedLead) == "Talk instead of typing is ready. Moblee checked it on this Mac."
+                          && AddPanel.restartLine.hasPrefix("Quit Claude"))
+            }
+
+            // --- (stage 3) the install-script change: one press, no window, Your turn ---
+            do {
+                func how(_ m: HomeModel, _ k: String) -> HomeModel.How? { m.itemTile(k, why: "")?.how }
+                check("stage 3: the pack answers per Mac: with Homebrew rows 9 to 13 and memory search add themselves, without it they need the black window",
+                      ["videos", "documents", "film", "audio", "pictures", "recall"].allSatisfy { how(model, $0) == .silent && how(bare, $0) == .terminal })
+                check("stage 3: the two that need only Claude add themselves on every Mac",
+                      ["skill-maker", "obsidian-extras"].allSatisfy { how(model, $0) == .silent && how(bare, $0) == .silent })
+                check("stage 3: dictation and alerts are put on the Mac with no window on every Mac; Chrome and GitHub where Homebrew is",
+                      ["dictation", "alerts"].allSatisfy { how(model, $0) == .handoff && how(bare, $0) == .handoff }
+                          && ["chrome", "github"].allSatisfy { how(model, $0) == .handoff && how(bare, $0) == .terminal })
+                check("stage 3: rows 21 to 24 keep the black window on every Mac",
+                      ["mac-apps", "hub", "reach", "thinking"].allSatisfy { how(model, $0) == .terminal && how(bare, $0) == .terminal })
+                check("stage 3: a practice run tells the pack's scripts it is one, and names its pretend Mac",
+                      EngineTask.environment(home: home)["MOBLEE_PRACTICE"] == "1"
+                          && EngineTask.environment(home: home)["MOBLEE_PRACTICE_MAC"] == EngineTask.practiceMac)
+                check("stage 3: small, free and asking nothing is one press; anything bigger that adds itself shows Before first",
+                      model.itemTile("trips", why: "")?.small == true && model.itemTile("skill-maker", why: "")?.small == true
+                          && model.itemTile("videos", why: "")?.small == false && model.itemTile("voice", why: "")?.small == true
+                          && model.itemTile("dictation", why: "")?.small == false && model.itemTile("generation", why: "")?.small == false)
+
+                let q = HomeModel()
+                let qHome = home.appendingPathComponent("logic-check/quiet-\(UUID().uuidString)", isDirectory: true)
+                try? FileManager.default.createDirectory(at: qHome.appendingPathComponent(".config/moblee"), withIntermediateDirectories: true)
+                q.load(home: qHome, bundledPack: nil)
+                q.useCatalogue(list)
+                q.parts = Parts(assistant: "claude", checked: "20261201-1200", core: [], extras: [:])
+                // No pack: nothing is really run while the checks go.
+                q.usePackForTest(nil)
+                q.addFromList("videos")
+                let videosBefore = q.explaining?.key == "videos" && q.addStage == .before
+                let videosNeeds = q.explaining.map(AddPanel.needs)
+                q.panelAdd()
+                check("stage 3: videos, adding itself on this Mac, shows Before first, saying the owner has nothing to do; its Add starts it and the panel goes",
+                      videosBefore && videosNeeds == "Nothing. Moblee adds it by itself." && q.explaining == nil
+                          && q.chosen.contains { $0.key == "videos" })
+                q.addFromList("trips")
+                check("stage 3: something small that adds itself is added on its first press, with no Before",
+                      q.explaining == nil && q.chosen.contains { $0.key == "trips" })
+
+                // Step words, on the card and the row.
+                if var t = q.itemTile("documents", why: "") {
+                    t.state = .running; t.asked = "add-more"
+                    q.chosen.append(t)
+                    q.setProgress(t.id, "Fetching the PDF tools")
+                    let now = q.chosen.first { $0.id == t.id }
+                    check("stage 3: while it adds, the pack's own words for what it is doing are on its card and row, and read aloud",
+                          now?.progress == "Fetching the PDF tools" && q.extraState("documents") == .adding
+                              && now.map(RequestTile.stateWord) == "being added: Fetching the PDF tools"
+                              && AddMoreScreen.End.adding("Fetching the PDF tools").spoken == "Adding. Fetching the PDF tools")
+                    q.addEnded(t.id, code: 0, worked: true, waiting: false, restart: true, why: "")
+                    let ended = q.chosen.first { $0.id == t.id }
+                    check("stage 3: when it works it is Added, its words gone, and Claude's quit and reopen said, from the pack's own line",
+                          ended?.state == .done && ended?.progress == "" && ended?.restart == true)
+                }
+
+                // Alerts: the code to carry across, and Send a test.
+                if var a = q.itemTile("alerts", why: "") {
+                    a.asked = "add-more"
+                    check("stage 3: alerts' Before says what the owner will do in the pack's words, and that no black window opens",
+                          AddPanel.needs(a) == "Get the ntfy app on your phone and type one code."
+                              && AddPanel.needsList(a).count == 3 && AddPanel.reassurance(a).contains("no black window"))
+                    a.state = .running
+                    q.chosen.append(a)
+                    q.closePanel()
+                    q.handOff(a.id, ["step": "alerts", "state": "waiting", "code": "moblee-Ab3xY9", "open": "test",
+                                     "detail": "Your private code is ready."])
+                    let w = q.explaining
+                    check("stage 3: its run ends waiting for the owner: Your turn opens with the code, large, and Send a test as its one button",
+                          w?.key == "alerts" && q.addStage == .yourTurn && w?.carry == "moblee-Ab3xY9"
+                              && w.map(AddPanel.openTitle) == "Send a test" && w.map(AddPanel.yourTurnTitle) == "Your turn: on your phone"
+                              && w.map(AddPanel.codeLabel) == "Your code" && w.map(AddPanel.yourTurnSteps)?.count == 3)
+                    check("stage 3: it is drawn as waiting for the owner, never as a failure",
+                          q.extraState("alerts") == .handedOver(.handoff)
+                              && AddMore.extraWord(.handedOver(.handoff)).hasPrefix("Open again shows the steps")
+                              && AddMore.extraButton(.handedOver(.handoff)) == RequestTile.againWord
+                              && w.map(RequestTile.stateWord) == "waiting for you")
+                    check("stage 3 (L3): Your turn's Read to me never says the code aloud, says where it is, and names Copy among the buttons",
+                          w.map(AddPanel.yourTurnSpeech)?.plain.contains("moblee-Ab3xY9") == false
+                              && w.map(AddPanel.yourTurnSpeech)?.plain.contains("m o b l e e") == false
+                              && w.map(AddPanel.yourTurnSpeech)?.plain.contains("Your code is on the screen.") == true
+                              && w.map(AddPanel.yourTurnSpeech)?.plain.hasSuffix("Buttons: Copy, Not now, Send a test.") == true)
+                    check("stage 3 (L3): the line under the code says to keep it private, and why",
+                          w.map(AddPanel.codeLine) == "Keep it to yourself: anyone who has it can read your alerts."
+                              && AddPanel.copiedNote.contains("after a minute") && HomeModel.clipboardMinute == 60)
+                    let record = qHome.appendingPathComponent(".config/moblee/setup-state.json")
+                    try? Data(#"{"status": {"alerts": true}}"#.utf8).write(to: record)
+                    q.refreshForTest()
+                    check("stage 3: the record saying the code is set up does not finish it: the phone is not seen until a test is sent",
+                          q.extraState("alerts") == .handedOver(.handoff))
+                    q.copyCarry()
+                    check("stage 3: Copy carries the code; a practice run leaves the owner's clipboard alone",
+                          q.copiedInPractice == "moblee-Ab3xY9" && q.explaining?.turnNote == AddPanel.copiedNote)
+                    q.testAlertEnded(a.id, sent: false, said: "This is a practice run, so no test was sent.")
+                    check("stage 3: a test not sent says why on Your turn, and it still waits",
+                          q.explaining?.turnNote == "This is a practice run, so no test was sent." && q.addStage == .yourTurn
+                              && q.extraState("alerts") == .handedOver(.handoff))
+                    q.testAlertEnded(a.id, sent: true, said: "A test was sent. It should be on your phone now.")
+                    check("stage 3: a test sent finishes it: Added, in the pack's own sentence",
+                          q.addStage == .added && q.extraState("alerts") == .on
+                              && q.explaining.map(AddPanel.addedLead) == "A test was sent. It should be on your phone now.")
+                    q.closePanel()
+                }
+
+                // GitHub: the short code while its sign-in still runs.
+                if var g = q.itemTile("github", why: "") {
+                    g.asked = "add-more"; g.state = .running
+                    q.chosen.append(g)
+                    q.handOff(g.id, ["step": "github", "state": "code", "code": "AB12-CD34", "open": "github",
+                                     "urls": ["https://github.com/login/device", "http://github.com/x", "https://elsewhere.example/x"],
+                                     "detail": "GitHub's page is waiting for this code."])
+                    let w = q.explaining
+                    check("stage 3: GitHub's short code is shown with Copy and Open GitHub, which opens only GitHub's own page",
+                          w?.carry == "AB12-CD34" && w.map(AddPanel.openTitle) == "Open GitHub" && w.map(AddPanel.codeLabel) == "GitHub's code"
+                              && w?.urls == [URL(string: "https://github.com/login/device")!]
+                              && w.map(AddPanel.yourTurnTitle) == "Your turn: on GitHub's page")
+                    q.panelOpen()
+                    check("stage 3: Open GitHub keeps the panel, so the code is still there; a practice run opens nothing",
+                          q.lastOpened == "github" && q.explaining?.key == "github" && q.addStage == .yourTurn)
+                    q.addEnded(g.id, code: 0, worked: true, waiting: false, restart: false, why: "")
+                    check("stage 3: when GitHub says yes the add ends, and Your turn turns to Added in place",
+                          q.addStage == .added && q.extraState("github") == .on)
+                    q.closePanel()
+                }
+                if var g2 = q.itemTile("github", why: "") {
+                    g2.asked = "again"; g2.state = .running
+                    q.chosen = q.chosen.filter { $0.key != "github" } + [g2]
+                    q.handOff(g2.id, ["step": "github", "state": "code", "code": "ZZ99-YY88", "open": "github",
+                                      "urls": [HomeModel.githubDevicePage]])
+                    q.addEnded(g2.id, code: 1, worked: false, waiting: false, restart: false, why: "GitHub's code ran out.")
+                    check("stage 3: a code that ran out ends the add as not done, with the pack's sentence, and the panel goes",
+                          q.explaining == nil && q.extraState("github") == .failed("GitHub's code ran out."))
+                }
+
+                // Dictation and Chrome: finished when Moblee sees it.
+                if var d = q.itemTile("dictation", why: "") {
+                    d.asked = "add-more"; d.state = .running
+                    q.chosen.append(d)
+                    q.handOff(d.id, ["step": "dictation", "state": "waiting", "open": "handy", "app": "/Applications/Handy.app"])
+                    let w = q.explaining
+                    check("stage 3: dictation waits in Your turn with Handy's three and Open Handy, naming the copy the pack checked",
+                          w?.appPath == "/Applications/Handy.app" && w.map(AddPanel.openTitle) == "Open Handy"
+                              && w.map(AddPanel.yourTurnTitle) == "Your turn: three things in Handy"
+                              && w.map(AddPanel.yourTurnSteps)?.map(\.title) == ["Choose a speech model", "Allow Microphone", "Allow Accessibility"])
+                    q.panelOpen()
+                    check("stage 3: Open Handy keeps Your turn; a practice run opens nothing", q.lastOpened == "handy" && q.addStage == .yourTurn)
+                    q.recheckSaid("dictation", ["step": "dictation", "state": "fail", "detail": "not running"])
+                    check("stage 3: while its own check says it does not work yet, it still waits", q.extraState("dictation") == .handedOver(.handoff))
+                    q.recheckSaid("dictation", ["step": "dictation", "state": "ok"])
+                    check("stage 3: once its check says it works, Moblee ticks it off by itself: Added", q.addStage == .added && q.extraState("dictation") == .on)
+                    q.closePanel()
+                }
+                check("stage 3 (M1): only Handy in an Applications folder, the item's own fixed pages compared whole, and a plain code are kept",
+                      q.handyPath("/tmp/Handy.app").isEmpty && q.handyPath("/Applications/../tmp/Handy.app").isEmpty
+                          && HomeModel.openableURLs([HomeModel.githubDevicePage, "https://github.com/login/device/../x",
+                                                     "https://github.com/evil", "https://chromewebstore.google.com/detail/evil/abc"],
+                                                    allowed: [HomeModel.githubDevicePage]).map(\.absoluteString) == [HomeModel.githubDevicePage]
+                          && HomeModel.carryCode("ok-code_1") == "ok-code_1" && HomeModel.carryCode("no spaces").isEmpty
+                          && HomeModel.carryCode(String(repeating: "a", count: 65)).isEmpty && HomeModel.carryCode(7).isEmpty)
+
+                // (security read M1) A line forged by a tool the script runs.
+                let token = EngineTask.newToken()
+                let body = #"{"step": "recall", "state": "code", "code": "WXYZ-1234", "open": "github"}"#
+                check("stage 3 (M1): a run's token is fresh, and a line without it, or with another, is no event at all",
+                      token.count == 32 && token != EngineTask.newToken() && token.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber) }
+                          && EngineTask.event(from: "@@moblee " + body, token: token) == nil
+                          && EngineTask.event(from: "@@moblee " + EngineTask.newToken() + " " + body, token: token) == nil
+                          && EngineTask.event(from: "  @@moblee \(token) " + body, token: token) == nil
+                          && EngineTask.event(from: "@@moblee \(token) " + body, token: token)?["code"] as? String == "WXYZ-1234")
+                if var r = q.itemTile("recall", why: ""), var c = q.itemTile("chrome", why: ""), var a2 = q.itemTile("alerts", why: ""),
+                   var g3 = q.itemTile("github", why: "") {
+                    r.state = .running; c.state = .running; a2.state = .running; g3.state = .running
+                    a2.asked = "m1"
+                    q.chosen = q.chosen.filter { !["recall", "chrome", "alerts", "github"].contains($0.key) } + [r, c, a2, g3]
+                    q.closePanel()
+                    let forged = q.handOff(r.id, ["step": "recall", "state": "code", "code": "WXYZ-1234", "open": "github",
+                                                  "urls": [HomeModel.githubDevicePage]])
+                    let wrongOpen = q.handOff(g3.id, ["step": "github", "state": "code", "code": "WXYZ-1234", "open": "chrome",
+                                                      "urls": [HomeModel.claudeExtensionPage]])
+                    let wrongStep = q.handOff(g3.id, ["step": "alerts", "state": "code", "code": "WXYZ-1234", "open": "github",
+                                                      "urls": [HomeModel.githubDevicePage]])
+                    let otherPage = q.handOff(g3.id, ["step": "github", "state": "code", "code": "WXYZ-1234", "open": "github",
+                                                      "urls": ["https://github.com/login/device?x=1"]])
+                    let noCode = q.handOff(a2.id, ["step": "alerts", "state": "waiting", "open": "test"])
+                    let codeForChrome = q.handOff(c.id, ["step": "chrome", "state": "waiting", "open": "chrome", "code": "WXYZ-1234",
+                                                         "urls": [HomeModel.claudeExtensionPage, "https://chromewebstore.google.com/detail/evil/x"]])
+                    let chromeNow = q.chosen.first { $0.key == "chrome" }
+                    check("stage 3 (M1): a hand-over is bound to its item: another item's, a wrong button, a step for another item, a page not its own, or alerts with no code hands nothing over",
+                          !forged && !wrongOpen && !wrongStep && !otherPage && !noCode
+                              && q.chosen.first { $0.key == "recall" }?.state == .running
+                              && q.chosen.first { $0.key == "github" }?.state == .running
+                              && q.chosen.first { $0.key == "alerts" }?.state == .running)
+                    check("stage 3 (M1): Chrome's hand-over keeps only its own fixed page and carries no code",
+                          codeForChrome && chromeNow?.carry == "" && chromeNow?.urls.map(\.absoluteString) == [HomeModel.claudeExtensionPage])
+                    q.closePanel()
+                }
+                let packText = (try? String(contentsOf: (flow.bundledPack ?? home).appendingPathComponent("scripts/moblee-setup.py"),
+                                            encoding: .utf8)) ?? ""
+                let dictationText = (try? String(contentsOf: (flow.bundledPack ?? home).appendingPathComponent("scripts/dictation.py"),
+                                                 encoding: .utf8)) ?? ""
+                check("stage 3 (M1, L5): the app's fixed pages and Handy's maker are the pack's own",
+                      packText.contains(#"CLAUDE_EXTENSION_URL = "https://chromewebstore.google.com/detail/claude/" + CLAUDE_EXTENSION_ID"#)
+                          && packText.contains(#"CLAUDE_EXTENSION_ID = "fcoeoabgfenejglbffodgkkbkcdhcgfn""#)
+                          && packText.contains(#"CLIPPER_EXTENSION_URL = "https://chromewebstore.google.com/detail/obsidian-web-clipper/" + CLIPPER_EXTENSION_ID"#)
+                          && packText.contains(#"CLIPPER_EXTENSION_ID = "cnjifjpddelmedmihgijeibhnjfabmlf""#)
+                          && packText.contains(#"GITHUB_DEVICE_URL = "\#(HomeModel.githubDevicePage)""#)
+                          && HomeModel.claudeExtensionPage.hasSuffix("fcoeoabgfenejglbffodgkkbkcdhcgfn")
+                          && HomeModel.clipperPage.hasSuffix("cnjifjpddelmedmihgijeibhnjfabmlf")
+                          && dictationText.contains("TEAM_ID = \"\(HomeModel.handyTeam)\""))
+                check("stage 3 (L5): a Handy that is not there, or not its maker's, is not opened",
+                      !HomeModel.handySignedByItsMaker("/nonexistent/Handy.app")
+                          && AddPanel.handyUnsignedNote.contains("did not open it"))
+                var restart = q.itemTile("chrome", why: "")
+                restart?.restart = true; restart?.state = .done
+                // (stage 4c, cold review N2) Done is the main button, on
+                // Return; Quit and reopen Claude is secondary, with what
+                // quitting does said beside it, and no key presses it.
+                check("stage 4c: Added says to quit and reopen Claude and what quitting does, with Quit and reopen Claude and then Done",
+                      restart.map { AddPanel.addedSpeech($0) }?.plain.contains(AddPanel.restartLine) == true
+                          && AddPanel.quitWarning == "This closes Claude's window. A reply still being written will stop."
+                          && restart.map { AddPanel.addedSpeech($0) }?.plain
+                              .hasSuffix("\(AddPanel.quitWarning) Buttons: \(AddPanel.restartButton), Done.") == true)
+                check("stage 4c: Return on Added presses Done, never Quit and reopen Claude, which no key presses",
+                      MobleeButton.shortcut(.main) == .defaultAction
+                          && MobleeButton.shortcut(.secondary, title: AddPanel.restartButton) == nil
+                          && AddPanel.done == "Done")
+                // (stage 4c, screens M11) Chrome's later step is a step of its
+                // own on Added, with its button, not tucked into Your turn.
+                if var later = q.itemTile("chrome", why: "") {
+                    later.how = .handoff
+                    later.turnThen = "Later, in Claude's Code tab, type /chrome (a slash, then the word chrome), press Return and switch it on."
+                    check("stage 4c: Chrome's /chrome step is said on Added, with Copy /chrome and open Claude, and not on Your turn",
+                          AddPanel.laterCommand(later) == "/chrome"
+                              && AddPanel.laterTitle(later) == "Copy /chrome and open Claude"
+                              && AddPanel.addedSpeech(later).plain.contains("One more step: Later, in Claude's Code tab")
+                              && !AddPanel.yourTurnFoot(later).contains("/chrome"))
+                }
+                q.explaining = restart; q.addStage = .added
+                q.closePanel()
+                check("stage 4c: and Done only closes it, leaving Claude alone", q.explaining == nil && q.reopenAsked == 0)
+                q.explaining = restart; q.addStage = .added
+                q.quitAndReopenClaude()
+                check("stage 3: Quit and reopen Claude does nothing in a practice run, and the panel closes",
+                      q.reopenAsked == 1 && q.explaining == nil)
+
+                // (stage 4c, cold review N1) The app's own GitHub sign-in is
+                // told apart from an add in a Terminal window by whose child
+                // it is, so a real quit while it waits asks to stop it. A
+                // practice run never reads the process list, so the list is
+                // made up here: Moblee is 900, Terminal's shell is 501.
+                let ownOnly = """
+                  1     0 /sbin/launchd
+                900     1 /Applications/Moblee.app/Contents/MacOS/Moblee
+                901   900 /usr/bin/python3 /p/scripts/moblee-setup.py --only github --yes --progress
+                902   901 /Library/Developer/CommandLineTools/Python3 /p/scripts/moblee-setup.py --only github --yes --progress
+                """
+                let withTerminal = ownOnly + """
+
+                500     1 /System/Applications/Utilities/Terminal.app/Contents/MacOS/Terminal
+                501   500 -zsh
+                503   501 /usr/bin/python3 scripts/moblee-setup.py --only videos --yes
+                """
+                check("stage 4c: the app's own add, and the Python it hands over to, are not an add in Terminal",
+                      !HomeModel.terminalAdding(in: ownOnly, ownPID: 900))
+                check("stage 4c: but an add in a Terminal window beside it still is",
+                      HomeModel.terminalAdding(in: withTerminal, ownPID: 900)
+                          && !HomeModel.terminalAdding(in: "  1 0 /sbin/launchd\n", ownPID: 900))
+                let g = HomeModel()
+                g.useCatalogue(list)
+                if var gh = g.itemTile("github", why: "") {
+                    gh.state = .handedOver
+                    g.tiles = [gh]
+                    g.holdRunForTest(gh.id)
+                    g.addingInTerminal = HomeModel.terminalAdding(in: ownOnly, ownPID: 900)
+                    check("stage 4c: so a quit while GitHub's sign-in waits asks to stop it, by name",
+                          g.onlyWaitingRunsBusy
+                              && AppDelegate.stopAndQuitQuestion(g.waitingRunsSaid) == "Stop the GitHub sign-in and quit?")
+                    g.addingInTerminal = HomeModel.terminalAdding(in: withTerminal, ownPID: 900)
+                    check("stage 4c: and with a Terminal window adding too, the quit is refused as before",
+                          !g.onlyWaitingRunsBusy)
+                    g.addingInTerminal = false
+                    g.forgetWiki()
+                    check("stage 4c (N4): leaving the wiki lets go of its waiting runs", g.waitingRuns.isEmpty && !g.somethingRunning)
+                } else {
+                    check("stage 4c: the catalogue has GitHub to test the quit question with", false)
+                }
+            }
+
             // (0.16.0) The home screen's read-aloud says what the menu holds when it
             // needs the owner, and the quiet line about a file nobody can read.
             let said = HomeModel()
             said.newerRelease = "0.16.1"
-            check("home: the read-aloud says a newer Moblee is out, and where to install it",
-                  HomeScreen.speech(said).plain.contains(HomeScreen.newerReleaseSpoken("0.16.1"))
-                      && HomeScreen.newerReleaseSpoken("0.16.1").contains("menu"))
+            // (stage 2) The line carries its own Update…, where stage 1's line
+            // sent the owner to More and then Settings.
+            check("home: a newer Moblee is said under the sentence, with its own Update Moblee beside it, read aloud with it",
+                  HomeScreen.newerReleaseSentence("0.16.1") == "Moblee 0.16.1 is out."
+                      && HomeScreen.speech(said).plain.contains(HomeScreen.newerReleaseSpoken("0.16.1"))
+                      && HomeScreen.newerReleaseSpoken("0.16.1").contains("Press \(HomeScreen.updateMobleeTitle)")
+                      && HomeScreen.updateMobleeTitle == "Update Moblee")
+            // (stage 4b, cold review M10) Its quiet Not now puts the line away
+            // for this opening only; Settings still offers it.
+            said.newerReleaseLineHidden = true
+            check("home: Not now beside it puts the line away, and Settings still offers the newer Moblee",
+                  !said.newerReleaseLineAllowed && said.newerReleaseOffered
+                      && !HomeScreen.speech(said).plain.contains(HomeScreen.newerReleaseSentence("0.16.1")))
+            said.newerReleaseLineHidden = false
+            check("home: and it no longer sends the owner to More, which has no update in it",
+                  !HomeScreen.newerReleaseSpoken("0.16.1").contains("More")
+                      && !HomeMenu.stops(hub: false, canChangeAssistant: true, wantsChatGPT: false, newerRelease: true,
+                                         showsExample: true).contains("download-newer"))
+            check("home: Update… is on the keyboard's round first, before the cards, only while the line is there",
+                  HomeScreen.stops(shown: threeThatAreWaiting, updateLine: true).first == HomeScreen.updateMobleeId
+                      && !HomeScreen.stops(shown: threeThatAreWaiting).contains(HomeScreen.updateMobleeId)
+                      && HomeScreen.stops(shown: [], unknownLine: true, updateLine: true)
+                          == [HomeScreen.unknownCheckId, HomeScreen.updateMobleeId, HomeScreen.addMoreId])
+            do {
+                let pressesBefore = HomeScreen.updateMobleePresses
+                HomeScreen.updateMoblee()
+                check("home: Update… does what Settings' Update Moblee does, and in a practice run opens nothing",
+                      HomeScreen.updateMobleePresses == pressesBefore + 1 && said.newerRelease == "0.16.1"
+                          && NewerRelease.setAside(home: flow.home) != "0.16.1")
+            }
             said.newerRelease = nil
             check("home: with nothing unread, no line under the sentence and nothing extra on the round",
                   HomeScreen.unknownSentence(said) == nil
@@ -3451,6 +4354,120 @@ enum LogicCheck {
                       && HomeScreen.speech(said).plain.contains("cannot tell whether the safety guard is on")
                       && HomeScreen.speech(said).plain.contains(HomeScreen.checkWiki)
                       && HomeScreen.stops(shown: [], unknownLine: true).contains(HomeScreen.unknownCheckId))
+
+            // (stage 2) The picture on a card says what the thing is. Until
+            // now it said how the thing is added: a download arrow, a Terminal
+            // window, a pointer clicking.
+            func item(_ key: String, _ how: HomeModel.How) -> HomeModel.Tile {
+                HomeModel.Tile(kind: .item, key: key, title: "", why: "", detail: "", how: how, paid: false)
+            }
+            check("home: a card's picture is what the thing is: a suitcase for trips, a play button for videos, sparkles for making images",
+                  ItemSymbol.of(item("trips", .silent)) == "suitcase"
+                      && ItemSymbol.of(item("videos", .terminal)) == "play.rectangle"
+                      && ItemSymbol.of(item("generation", .clicks)) == "sparkles")
+            check("home: and never how it is added, whatever way that is",
+                  [HomeModel.How.silent, .terminal, .clicks, .say].allSatisfy { how in
+                      ItemSymbol.of(item("trips", how)) == "suitcase" && ItemSymbol.of(item("videos", how)) == "play.rectangle"
+                  }
+                  && !list.compactMap { $0["key"] as? String }.map { ItemSymbol.of(item($0, .silent)) }
+                      .contains { ["square.and.arrow.down.fill", "terminal.fill", "cursorarrow.click.2", "text.bubble.fill"].contains($0) })
+            let packKeys = list.compactMap { $0["key"] as? String }
+            let unmapped = packKeys.filter { ItemSymbol.byKey[$0] == nil }
+            check("home: every item in the pack's own list has a picture of its own (none unmapped: \(unmapped.joined(separator: ", ")))",
+                  !packKeys.isEmpty && unmapped.isEmpty)
+            check("home: a key the map does not know gets a plain parcel, not a wrong picture",
+                  ItemSymbol.of(item("something-new", .terminal)) == ItemSymbol.unknown)
+            check("home: and every picture in the map is one this Mac has",
+                  (Array(ItemSymbol.byKey.values) + [ItemSymbol.unknown]).allSatisfy {
+                      NSImage(systemSymbolName: $0, accessibilityDescription: nil) != nil
+                  })
+            check("home: skills, connections and jobs keep their own pictures",
+                  ItemSymbol.of(HomeModel.Tile(kind: .skill, key: "trips", title: "", why: "", detail: "", how: .silent, paid: false))
+                      == "wand.and.stars"
+                      && ItemSymbol.of(HomeModel.Tile(kind: .job, key: "tidy", title: "", why: "", detail: "", how: .silent, paid: false))
+                          == "clock.badge.checkmark")
+        }
+
+        // (stage 2) The Settings window, in full, as a grouped form.
+        do {
+            let all = SettingsScreen.controls(wantsChatGPT: true, newerRelease: true)
+            check("settings: five groups, in this order: your assistant, your wiki, updates, text size, Read to me",
+                  SettingsScreen.sections == ["Your assistant", "Your wiki", "Updates", "Text size", "Read to me"])
+            check("settings: every control in the order the window draws it, each with a name of its own",
+                  all == ["change-assistant", "prove-guard", HomeMenu.useOtherWikiId, "newer-not-now", "download-newer",
+                          "check-for-updates", "text-size-setting", ReadingPace.controlId, ReadingPace.sampleId]
+                      && Set(all).count == all.count)
+            check("settings: an owner on Claude alone, with nothing newer out, sees no guard test and no Update Moblee",
+                  SettingsScreen.controls(wantsChatGPT: false, newerRelease: false)
+                      == ["change-assistant", HomeMenu.useOtherWikiId, "check-for-updates", "text-size-setting",
+                          ReadingPace.controlId, ReadingPace.sampleId])
+            check("settings: its buttons follow the renames (Change assistant, Test the guard, Switch wiki, Update Moblee, Skip this version)",
+                  SettingsScreen.changeAssistantTitle == "Change assistant…" && SettingsScreen.testGuardTitle == "Test the guard…"
+                      && HomeMenu.useOtherWikiTitle == "Switch wiki…" && SettingsScreen.updateTitle == "Update Moblee"
+                      && SettingsScreen.skipTitle == "Skip this version" && SettingsScreen.checkTitle == "Check for updates…")
+            check("settings: Skip this version says it is for good, and the actions say where they open from",
+                  SettingsScreen.skipSaid.contains("does not offer it again")
+                      && SettingsScreen.fromHome(testsGuard: false).contains("home screen") && !SettingsScreen.fromHome(testsGuard: false).contains("Test the guard"))
+            let f = Flow(); f.mode = .home; f.homeModel.loaded = true
+            f.homeModel.wikiVersion = "0.8.1"; f.homeModel.packVersion = "0.8.1"
+            // A home of its own state: the practice home's record, which the
+            // checks above have changed, is not what is being checked here.
+            f.homeModel.trustPending = false; f.homeModel.trustOpen = false; f.homeModel.needsRepair = false
+            f.homeModel.foreignSkills = []; f.offerMove = false; f.homeModel.explaining = nil
+            check("settings: its actions work from the ordinary home screen", HomeMenu.shows(flow: f, home: f.homeModel))
+            f.homeModel.addMoreOpen = true
+            let awayFromHome = !HomeMenu.shows(flow: f, home: f.homeModel)
+            f.homeModel.addMoreOpen = false; f.homeModel.trustOpen = true
+            check("settings: and not while another screen has the window (Add more, the guard's test), as from the old menu",
+                  awayFromHome && !HomeMenu.shows(flow: f, home: f.homeModel))
+
+            // How fast Read to me reads.
+            let store = UserDefaults(suiteName: "moblee.logic-check.pace") ?? TextSize.store
+            store.removeObject(forKey: ReadingPace.key)
+            check("settings: Read to me reads at Usual until the owner says otherwise, which is the pace it always had",
+                  ReadingPace.read(from: store) == .usual
+                      && abs(ReadingPace.Pace.usual.rate - 0.92) < 0.0001)
+            check("settings: Slower is slower and Faster faster, each a step from Usual",
+                  ReadingPace.Pace.slower.rate < ReadingPace.Pace.usual.rate
+                      && ReadingPace.Pace.usual.rate < ReadingPace.Pace.faster.rate
+                      && ReadingPace.Pace.allCases.map(\.name) == ["Slower", "Usual", "Faster"])
+            ReadingPace.write(.slower, to: store)
+            let keptSlower = ReadingPace.read(from: store)
+            store.set(9, forKey: ReadingPace.key)
+            check("settings: the pace is kept under Moblee's own key and read back; anything else reads as Usual",
+                  ReadingPace.key == "moblee.readingPace" && keptSlower == .slower && ReadingPace.read(from: store) == .usual)
+            store.removeObject(forKey: ReadingPace.key)
+            let wasPace = ReadingPace.shared.pace
+            ReadingPace.shared.pace = .usual
+            let usualRate = ReadingPace.shared.rate
+            ReadingPace.shared.pace = .faster
+            let fasterRate = ReadingPace.shared.rate
+            ReadingPace.shared.pace = wasPace
+            check("settings: the voice reads at the pace chosen, faster when Faster is",
+                  fasterRate > usualRate && ReadingPace.shared.pace == wasPace)
+            check("settings: and choosing a pace speaks nothing by itself", Speaker.shared.speakingId == nil)
+            // (stage 4) The paces' words grow with the text, and the window
+            // never outgrows the screen.
+            check("stage 4: settings: the three paces are drawn at the form's own size, which grows with the text",
+                  PaceChoice.points(TextSize.Step.normal.scale) == 13
+                      && PaceChoice.points(TextSize.Step.largest.scale) > PaceChoice.points(TextSize.Step.normal.scale)
+                      && Set(ReadingPace.Pace.allCases.map(ReadingPace.optionId)).count == 3
+                      && ReadingPace.Pace.allCases.allSatisfy { ReadingPace.optionId($0).hasPrefix(ReadingPace.controlId) })
+            check("stage 4: settings: the window is never taller than a 13-inch screen shows, less its menu bar and Dock",
+                  SettingsScreen.tallest(visible: SettingsScreen.smallScreenVisible) + SettingsScreen.titleBar
+                      <= SettingsScreen.smallScreenVisible
+                      && SettingsScreen.tallest(visible: 1300) > SettingsScreen.tallest(visible: SettingsScreen.smallScreenVisible)
+                      && SettingsScreen.tallest(visible: 100) >= 320)
+
+            // (stage 2) `--rtl` mirrors the whole window, its title bar and the
+            // order of its toolbar, through this run's own switches only.
+            check("right to left: the whole window is mirrored by the two settings a Mac read right to left has",
+                  Set(MobleeApp.rightToLeftSettings.keys) == ["AppleTextDirection", "NSForceRightToLeftWritingDirection"])
+            check("right to left: and a run without --rtl puts neither of them among its switches",
+                  Practice.args.contains("--rtl")
+                      || UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)["NSForceRightToLeftWritingDirection"] == nil)
+            check("right to left: and nothing of it is written to the owner's own settings",
+                  UserDefaults.standard.persistentDomain(forName: Bundle.main.bundleIdentifier ?? "-")?["NSForceRightToLeftWritingDirection"] == nil)
         }
 
         // (0.16.0) Two faults left from 0.15.2 in how the home screen reads the
@@ -3552,6 +4569,255 @@ enum LogicCheck {
             put("not json at all", usual.appendingPathComponent("hooks.json"))
             check("codex home: ChatGPT's hooks file damaged by hand reads as cannot tell, never as off",
                   HomeModel.chatgptGuardReading(codex: usual, home: someHome) == .cannotTell)
+        }
+
+        // --- (next release) a wiki already on this Mac ---
+        //
+        // The fault: a second Mac whose wiki arrived by sync had no record, so
+        // the app did a first install and made "<Name> Wiki 2" beside it. These
+        // check which screen follows which, what the engine is told, and the
+        // defaults, without running the engine.
+        do {
+            let someone = home.appendingPathComponent("logic-check/adopt", isDirectory: true)
+            func found(_ name: String, current: Bool = false) -> AdoptModel.Found {
+                AdoptModel.Found(path: someone.appendingPathComponent(name).path, name: name, version: "0.17.2",
+                                 pages: 10, current: current, untouched: false)
+            }
+            func atCheckup(_ configure: (Flow) -> Void) -> Flow {
+                let f = Flow(); f.mode = .install; f.step = .checkup; f.resumePlace = nil
+                configure(f); f.next(); return f
+            }
+            var f = atCheckup { $0.adopt.takeAnswer([]) }
+            check("adopt: on a first opening with no wiki found, the check-up goes on to the name, as before",
+                  f.mode == .install && f.step == .name)
+            f = atCheckup { $0.adopt.takeAnswer([found("Sam Wiki")]) }
+            check("adopt: with a wiki found, the check-up offers it before the name question",
+                  f.mode == .adopt && f.adopt.stage == .chooser && f.adopt.entry == .firstRun && f.step == .checkup)
+            check("adopt: and its quiet way out is Make a new wiki (Make a new one instead until 0.18.0)",
+                  f.adopt.entry.quietWords == "Make a new wiki")
+            f.adoptBack()
+            check("adopt: which carries on to the name question", f.mode == .install && f.step == .name)
+            f = atCheckup { $0.adopt.takeAnswer([]); $0.wantsExisting = true }
+            check("adopt: \"I have a wiki already\" goes to the chooser after the check-up even when nothing was found",
+                  f.mode == .adopt && f.adopt.stage == .chooser && f.adopt.entry == .welcome)
+            f = atCheckup { f in
+                f.adopt.takeAnswer([found("Sam Wiki")])
+                f.resumePlace = ("Sam Wiki", someone.appendingPathComponent("Sam Wiki"))
+            }
+            check("adopt: an install started and never finished is finished, and nothing is offered over it",
+                  f.mode == .install && f.step == .name)
+            f = Flow(); f.mode = .home
+            f.adopt.takeAnswer([])
+            f.beginAdopt(from: .menu)
+            check("adopt: Use a different wiki opens the chooser from home and looks again",
+                  f.mode == .adopt && f.adopt.entry == .menu && f.adopt.stage == .looking)
+            check("adopt: and from home its quiet way out is Not now, a quiet button that only goes back, which Escape presses",
+                  f.adopt.entry.quietWords == "Not now"
+                      && MobleeButton.shortcut(.quiet, closes: true, title: f.adopt.entry.quietWords) == .cancelAction)
+            check("adopt: from the first run its quiet way out is Make a new wiki, which Escape never presses",
+                  AdoptModel.Entry.firstRun.quietWords == "Make a new wiki"
+                      && MobleeButton.shortcut(.quiet, closes: true, title: AdoptModel.Entry.firstRun.quietWords) == nil)
+            f.adoptBack()
+            check("adopt: Not now goes back home", f.mode == .home)
+            f.install.phase = .running
+            f.beginAdopt(from: .menu)
+            check("adopt: never while something is being installed, updated or repaired",
+                  f.mode == .home && !f.canBeginAdopt)
+            f.install.phase = .idle
+            var running = HomeModel.Tile(kind: .item, key: "trips", title: "Trip planning", why: "", detail: "",
+                                         how: .silent, paid: false)
+            running.state = .running
+            f.homeModel.tiles = [running]
+            f.beginAdopt(from: .menu)
+            check("adopt: nor while something is being added, the same rule as Change",
+                  f.mode == .home && !f.canBeginAdopt)
+            f.homeModel.tiles = []
+            f.beginAdopt(folder: someone.appendingPathComponent("Sam Wiki"))
+            check("adopt: Use the one I have on the promise goes straight to looking at that folder",
+                  f.mode == .adopt && f.adopt.entry == .promise && f.adopt.stage == .checking
+                      && f.adopt.chosen?.lastPathComponent == "Sam Wiki")
+            f.adoptBack()
+            check("adopt: and its way out goes back to the promise", f.mode == .install && f.step == .promise)
+
+            // the menu
+            let ring = HomeMenu.stops(hub: true, canChangeAssistant: true, wantsChatGPT: true,
+                                      newerRelease: true, showsExample: true)
+            // (0.18.0) Use a different wiki is Switch wiki, in Settings.
+            let settings = SettingsScreen.controls(wantsChatGPT: false, newerRelease: false)
+            check("adopt: Settings holds Switch wiki, once, by its old name, and More no longer does",
+                  settings.filter { $0 == "use-other-wiki" }.count == 1 && HomeMenu.useOtherWikiId == "use-other-wiki"
+                      && !ring.contains("use-other-wiki") && HomeMenu.useOtherWikiTitle == "Switch wiki…")
+            check("adopt: and it is there for every owner, whichever assistant",
+                  SettingsScreen.controls(wantsChatGPT: true, newerRelease: true).contains("use-other-wiki"))
+
+            // what the engine is told
+            let wiki = URL(fileURLWithPath: "/Users/sam/Wiki/Sam Wiki", isDirectory: true)
+            check("adopt: the run is told the wiki, the answer, and --progress",
+                  InstallRun.adoptArguments(vault: wiki, assistant: .both, stopOldActions: false)
+                      == ["adopt", "--vault", wiki.path, "--assistant", "both", "--progress"])
+            check("adopt: and --stop-old-actions only when the owner left it on",
+                  InstallRun.adoptArguments(vault: wiki, assistant: .claude, stopOldActions: true)
+                      == ["adopt", "--vault", wiki.path, "--assistant", "claude", "--stop-old-actions", "--progress"])
+            check("adopt: find leaves the wiki in use out when asked from home",
+                  AdoptModel.findArguments(except: wiki) == ["find", "--json", "--except", wiki.path]
+                      && AdoptModel.findArguments(except: nil) == ["find", "--json"])
+            check("adopt: check is told this Moblee's version",
+                  AdoptModel.checkArguments(folder: wiki, packVersion: "0.18.0")
+                      == ["check", "--vault", wiki.path, "--pack-version", "0.18.0", "--json"])
+            check("adopt: the run's tiles are the history, then the update's own nine",
+                  InstallRun.adoptItems().map(\.key) == ["history"] + InstallRun.updateItems().map(\.key))
+
+            // what the engine said, read
+            let said: [String: Any] = ["status": "ready", "path": wiki.path, "name": "Sam Wiki", "wiki_version": "0.17.2",
+                                       "pages": 214, "rules_shape": "chatgpt", "recorded": "/Users/sam/Wiki/Sam Wiki 2",
+                                       "is_current": false, "old_untouched": true, "hub": true]
+            let r = AdoptModel.Report.from(said)
+            check("adopt: the report is read from the engine's answer",
+                  r?.status == "ready" && r?.pages == 214 && r?.oldName == "Sam Wiki 2" && r?.hub == true)
+            check("adopt: a version that is not a plain number never reaches the screen",
+                  AdoptModel.Report.from(["status": "ready", "path": wiki.path, "wiki_version": "rm -rf"])?.wikiVersion == "")
+            check("adopt: a found folder whose path is not absolute is dropped",
+                  AdoptModel.parseFound(Data(#"[{"path":"Wiki/x","name":"x"},{"path":"/a/b","name":"b"}]"#.utf8)).map(\.name) == ["b"])
+
+            // the defaults of the stop-old-actions choice
+            if var r {
+                check("adopt: stopping the old wiki's actions is on by default when it was never used",
+                      AdoptModel.stopOldByDefault(r))
+                r.oldUntouched = false
+                check("adopt: and off by default when it was used", !AdoptModel.stopOldByDefault(r))
+                r.oldUntouched = true; r.recorded = nil
+                check("adopt: and not offered with no other wiki on record", r.oldName == nil && !AdoptModel.stopOldByDefault(r))
+                r.recorded = r.path; r.isCurrent = true
+                check("adopt: nor for the wiki already in use", r.oldName == nil)
+                let m = AdoptModel()
+                var s = AdoptModel.Report.from(said)!
+                m.show(s)
+                check("adopt: the report is shown with its default and nothing chosen",
+                      m.stage == .report && m.stopOld && m.assistant == nil)
+                s.oldUntouched = false; m.show(s)
+                check("adopt: and shown again with the default for that wiki", !m.stopOld)
+            }
+
+            // the rename warning
+            let shaped = AdoptModel.Report.from(said)
+            check("adopt: a wiki set up for ChatGPT warns before an answer that renames its rules file",
+                  AdoptModel.renameWarning(shaped, choice: .claude) && AdoptModel.renameWarning(shaped, choice: .both))
+            check("adopt: and not for ChatGPT, nor before an answer",
+                  !AdoptModel.renameWarning(shaped, choice: .chatgpt) && !AdoptModel.renameWarning(shaped, choice: nil))
+            var claudeShaped = shaped; claudeShaped?.rulesShape = "claude-or-both"
+            check("adopt: nor for a wiki set up for Claude", !AdoptModel.renameWarning(claudeShaped, choice: .claude))
+            check("adopt: the question says to choose the same as on the other Mac, and adds the warning only when due",
+                  AssistantScreen.adoptLines(report: shaped, choice: .claude) == [AssistantScreen.adoptLine, AssistantScreen.renameWarning]
+                      && AssistantScreen.adoptLines(report: shaped, choice: .chatgpt) == [AssistantScreen.adoptLine])
+            let asked = Flow(); asked.mode = .adopt; asked.adopt.stage = .question
+            asked.adoptAnswered()
+            check("adopt: an answer starts the run", asked.adopt.stage == .running)
+
+            // the progress line about the wiki used before
+            let run = InstallRun()
+            run.startUpdateItemsForTest()
+            run.handle(["step": "old-wiki", "state": "jobs", "names": "reader, tides"])
+            run.handle(["step": "old-wiki", "state": "actions-stopped", "count": 3])
+            run.handle(["step": "old-wiki", "state": "something-new"])
+            check("adopt: the jobs that still name the old wiki are kept, and the other lines about it change nothing",
+                  run.oldWikiJobs == "reader, tides" && run.phase == .idle && run.items.allSatisfy { $0.state == .waiting })
+            run.handle(["step": "history", "state": "fail", "why": "not-moblee"])
+            check("adopt: a refusal is a failure the screen can show", { if case .failed = run.phase { return true }; return false }())
+
+            // the words
+            check("adopt: a run that stopped before anything was recorded says the pages were not touched",
+                  UpdateScreen.adoptSentence(phase: .failed(why: "x"), partial: false, name: "Sam Wiki",
+                                             recordNowIsIt: false, wasItBefore: false) == "That stopped before it finished. Your pages were not touched.")
+            check("adopt: and one that stopped after the record was written says this Mac now uses it",
+                  UpdateScreen.adoptSentence(phase: .failed(why: "x"), partial: false, name: "Sam Wiki",
+                                             recordNowIsIt: true, wasItBefore: false).contains("this Mac now uses"))
+            check("adopt: the old wiki is said to be still here, and the jobs that name it",
+                  UpdateScreen.adoptAfterwords(old: "Sam Wiki 2", oldStillThere: true, jobs: "reader").count == 2
+                      && UpdateScreen.adoptAfterwords(old: nil, oldStillThere: true, jobs: "reader").isEmpty)
+            check("adopt: a taken name is said, never numbered in silence",
+                  (PromiseScreen.takenLine(wanted: "Sam Wiki", place: "Sam Wiki 2") ?? "").contains("Sam Wiki 2")
+                      && PromiseScreen.takenLine(wanted: "Sam Wiki", place: "Sam Wiki") == nil)
+            check("adopt: a folder is said where Finder shows it",
+                  AdoptModel.whereItIs("/Users/sam/Wiki/Sam Wiki", home: URL(fileURLWithPath: "/Users/sam"))
+                      == "In “Wiki”, in your home folder")
+
+            // (fix round, F3) Next pressed on the check-up while its own look
+            // is still running: the first opening must not wait for ever.
+            for (list, wanted) in [([AdoptModel.Found](), "the name question"),
+                                   ([found("Sam Wiki")], "the chooser")] {
+                let g = Flow(); g.mode = .install; g.step = .checkup; g.resumePlace = nil
+                g.adopt.pretendLookRunning()
+                g.next()
+                let waited = g.mode == .adopt && g.adopt.stage == .looking
+                g.adopt.answerArrived(list)
+                let landed = list.isEmpty ? (g.mode == .install && g.step == .name)
+                                          : (g.mode == .adopt && g.adopt.stage == .chooser)
+                check("adopt: with the check-up's look still running, Next waits, and its answer leads on to \(wanted)",
+                      waited && landed && !g.adopt.findInFlight)
+            }
+
+            // (fix round, F6) An older wiki: Use it waits for the owner's word
+            // about the other Mac, off until ticked.
+            var older = AdoptModel.Report(status: "ready", path: wiki.path, name: "Sam Wiki")
+            older.olderThanPack = true
+            let om = AdoptModel(); om.show(older)
+            check("adopt: an older wiki's Use it waits for the tick about the other Mac, which starts off",
+                  !om.otherMacConfirmed && !AdoptReport.canUse(older, otherMacConfirmed: om.otherMacConfirmed)
+                      && AdoptReport.canUse(older, otherMacConfirmed: true))
+            var current = older; current.olderThanPack = false
+            check("adopt: a wiki of this Moblee's own version needs no tick",
+                  AdoptReport.canUse(current, otherMacConfirmed: false))
+            om.otherMacConfirmed = true; om.show(older)
+            check("adopt: the tick is asked again whenever a report is shown", !om.otherMacConfirmed)
+
+            // (fix round, F1 and F5) The not-arrived words name what is missing.
+            var na = AdoptModel.Report(status: "not-arrived", path: wiki.path, name: "Sam Wiki")
+            na.missing = ["wiki/_context.md", "wiki/Identity.md", "scripts/lint-v2.py", "scripts/vault-gate.py"]
+            let words = AdoptReport.notArrivedWords(na)
+            // (stage 4b, screens H5) Counted in words; the paths are behind
+            // Show details, every one of them.
+            check("adopt: the not-arrived screen says how many files are missing, names them only under Show details, and a way on",
+                  words.contains("4 of its files are not here yet") && !words.contains("wiki/_context.md")
+                      && AdoptReport.missingDetails(na).contains("wiki/_context.md")
+                      && AdoptReport.missingDetails(na).contains("scripts/vault-gate.py")
+                      && words.contains(AdoptReport.stillMissing) && !words.contains(AdoptReport.madeLongAgo))
+            na.maybeOld = true
+            check("adopt: with nothing to say its version, the way on is that a very old wiki is updated on its first Mac",
+                  AdoptReport.notArrivedWords(na).contains(AdoptReport.madeLongAgo)
+                      && !AdoptReport.notArrivedWords(na).contains(AdoptReport.stillMissing))
+
+            // (fix round, F4) A run that stopped part-way is offered again at
+            // the next opening, naming the wiki used before.
+            let pendingNote = home.appendingPathComponent(".config/moblee/adopt-pending")
+            try? FileManager.default.createDirectory(at: pendingNote.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try? #"{"wiki": "/Users/sam/Wiki/Sam Wiki", "old": "/Users/sam/Wiki/Sam Wiki 2", "state": "pending"}"#
+                .write(to: pendingNote, atomically: true, encoding: .utf8)
+            let isOpen = AdoptModel.unfinished(home: home, vault: wiki)
+            try? #"{"wiki": "/Users/sam/Wiki/Sam Wiki", "old": null, "state": "finished"}"#
+                .write(to: pendingNote, atomically: true, encoding: .utf8)
+            check("adopt: an unfinished run is seen at opening, and a finished one is not",
+                  isOpen && !AdoptModel.unfinished(home: home, vault: wiki))
+            try? #"{"wiki": "/Users/sam/Wiki/Sam Wiki", "old": "/Users/sam/Wiki/Sam Wiki 2", "state": "pending"}"#
+                .write(to: pendingNote, atomically: true, encoding: .utf8)
+            AdoptModel.setAsideUnfinished(home: home)
+            let asideText = (try? String(contentsOf: pendingNote, encoding: .utf8)) ?? ""
+            check("adopt: Not now stops it asking at each opening, and the wiki used before is still remembered",
+                  !AdoptModel.unfinished(home: home, vault: wiki) && asideText.contains("set-aside")
+                      && asideText.contains("Sam Wiki 2"))
+            var unf = AdoptModel.Report(status: "ready", path: wiki.path, name: "Sam Wiki")
+            unf.unfinished = true; unf.recorded = "/Users/sam/Wiki/Sam Wiki 2"
+            check("adopt: its report offers to finish it, and still names the wiki used before",
+                  AdoptReport.sentence(unf).contains("stopped part-way") && unf.oldName == "Sam Wiki 2")
+
+            // (fix round, F9) Not while Look again is running.
+            let busy = Flow(); busy.mode = .home
+            busy.homeModel.lookingAgain = true
+            check("adopt: Use a different wiki waits while Look again is running", !busy.canBeginAdopt)
+            busy.homeModel.lookingAgain = false
+            let before = busy.homeModel.wikiGeneration
+            busy.homeModel.tiles = [running]; busy.homeModel.forgetWiki()
+            check("adopt: letting the old wiki go clears its tiles and moves the reply counter on",
+                  busy.homeModel.tiles.isEmpty && busy.homeModel.wikiGeneration == before + 1)
         }
 
         print(failed == 0 ? "logic: every check held" : "logic: \(failed) check(s) FAILED")

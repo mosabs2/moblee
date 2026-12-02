@@ -27,15 +27,20 @@ import SwiftUI
 /// buttons, one for each page this one links to, which Tab reaches and Space
 /// presses. Both routes call `ExampleReader.follow`, so neither can offer a link
 /// the other does not.
+///
+/// (0.18.0, stage 2) Rebuilt to the Mac redesign. The page's title, a quiet
+/// line saying whose wiki this is, the page on a card that fills the window
+/// and scrolls by itself, the row of links, and the buttons: All pages beside
+/// Close the example, which is the one filled button. The way back is the
+/// toolbar's, and moves back through the example, never through the install.
+/// Read to me reads the whole page, then the links, then the buttons; the
+/// small speakers are gone.
 struct ExampleScreen: View {
     @ObservedObject var reader: ExampleReader
     @EnvironmentObject var flow: Flow
-    /// Drawn again when the owner presses "Bigger text". (v0.9.4)
-    @ObservedObject private var textSize = TextSize.shared
-    /// The reading area grows with the window, which is the whole point of a
-    /// window that can be dragged bigger. (v0.9.4)
-    @ObservedObject private var shape = WindowShape.shared
     @Environment(\.stillPicture) private var still
+    @Environment(\.textScale) private var scale
+    @ObservedObject private var speaker = Speaker.shared
 
     /// Moblee's own scheme, and the only thing the words on this screen may ever
     /// carry as a link. A wikilink is drawn as this scheme and the number of the
@@ -60,77 +65,149 @@ struct ExampleScreen: View {
     /// which is one of the example's and never anything of the owner's.
     static func linkId(_ page: String) -> String { "example-link-" + page }
     static func pageId(_ page: String) -> String { "example-page-" + page }
-
-    /// How much of the window the frame round the reading area takes: the
-    /// heading, the two gaps, the big button and the quiet words under it. The
-    /// rest is the page, so a window dragged taller is a page with more of it on
-    /// screen. Generous rather than exact, because the heading may take two
-    /// lines and a page that overran the bottom of the window would be worse
-    /// than one with a little room to spare. 170 is what was left over when the
-    /// four screens were drawn at all three text sizes and looked at: 200 left a
-    /// finger's width of empty window under the row of link buttons.
-    static let furniture: CGFloat = 170
-
-    /// The reading area, in the units `ScreenFrame` multiplies by the text size.
-    /// The window's own least size is the floor, so a screen drawn to a picture
-    /// file — where no window has said how big it is — is drawn with the room
-    /// the window would really have at that text size.
-    private var bodyHeight: CGFloat {
-        let room = max(shape.size.height, Theme.leastHeight) - Theme.topStrip - Theme.pt(Self.furniture)
-        return max(200, room / Theme.scale)
-    }
+    static let allPagesId = "all-pages"
+    static let closeId = "main-button"
 
     private var page: String? {
         if case .page(let name) = reader.showing { return name }
         return nil
     }
 
+    private var headline: String { page.map { reader.title(of: $0) } ?? ExampleReader.pagesSentence }
+
+    private var buttons: [ScreenButton] {
+        var out: [ScreenButton] = []
+        if page != nil {
+            out.append(ScreenButton(id: Self.allPagesId, title: ExampleReader.pagesWords, symbol: "list.bullet",
+                                    kind: .secondary) { reader.openPages() })
+        }
+        out.append(ScreenButton(id: Self.closeId, title: ExampleReader.closeWords, kind: .main) {
+            flow.closeExample()
+        })
+        return out
+    }
+
+    /// Everything Read to me says: the line saying whose wiki this is, the
+    /// whole page (its heading is the page's own first line, and the page is
+    /// one block of words) or the list of every page, the line about a page
+    /// that is missing, the links, then the buttons by name.
+    static func speech(page: String?, reader: ExampleReader) -> Speech {
+        var said = Speech(ExampleReader.chrome)
+        if reader.missing != nil { said = said + Speech(ExampleReader.notInTheExample) }
+        if let page {
+            said = said + Speech(reader.spoken(of: page))
+            let links = reader.linksOn(page)
+            if !links.isEmpty { said = said + Speech(linksSaid(links)) }
+            said = said + Speech("Buttons: \(ExampleReader.pagesWords), and \(ExampleReader.closeWords).")
+        } else {
+            said = said + Speech(ExampleReader.pagesSentence + "\n"
+                + reader.pages.inOrder.map { "\($0). \(reader.title(of: $0))" }.joined(separator: "\n"))
+            said = said + Speech("Button: \(ExampleReader.closeWords).")
+        }
+        return said
+    }
+
+    /// The height of everything on the screen but the page: the headline and
+    /// its line, the line about a missing page, the links and the buttons,
+    /// measured as they are drawn. The page is given what is left.
+    @State private var furniture: CGFloat = 0
+
+    private struct FurnitureKey: PreferenceKey {
+        static let defaultValue: CGFloat = 0
+        static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value += nextValue() }
+    }
+
+    private struct Measured: ViewModifier {
+        func body(content: Content) -> some View {
+            content.background(GeometryReader { g in Color.clear.preference(key: FurnitureKey.self, value: g.size.height) })
+        }
+    }
+
     var body: some View {
-        ScreenFrame(
-            sentence: page.map { reader.title(of: $0) } ?? ExampleReader.pagesSentence,
-            buttonTitle: ExampleReader.closeWords,
-            showsBack: reader.canGoBack,
-            quietTitle: page == nil ? nil : ExampleReader.pagesWords,
-            quietAction: page == nil ? nil : { reader.openPages() },
-            // The listen control beside the heading reads the whole page, since
-            // the heading is the page's own first line and the page is one block
-            // of words. Asked of the very blocks that are drawn.
-            speech: Speech(page.map { reader.spoken(of: $0) } ?? pagesSpoken),
-            reads: page == nil ? "the list of pages" : "this page",
-            // Back inside the example moves back through the example, and must
-            // never move the install on or back. (v0.9.6)
-            backAction: { reader.back() },
-            pictureHeight: bodyHeight,
-            action: { flow.closeExample() }
-        ) {
-            // The reading area is given a definite size and the page is held
-            // inside it. Without that, a page is as tall as its own words — the
-            // welcome page is about three windows tall — and SwiftUI lets a
-            // child overrun a frame it was given rather than squeezing it: the
-            // first drawing of this screen had the heading pushed off the top of
-            // the window and the page's words running underneath the big button.
-            GeometryReader { room in
-                let missing = reader.missing != nil
-                let links = page.map { reader.linksOn($0) } ?? []
-                let wide = min(room.size.width, Theme.pt(620))
-                let tall = cardHeight(in: room.size.height, missing: missing, links: !links.isEmpty)
-                VStack(spacing: Theme.pt(10)) {
-                    if missing { missingLine.frame(width: wide, alignment: .leading) }
-                    if let page {
-                        pageCard(page, width: wide, height: tall)
-                        if !links.isEmpty { linkRow(links).frame(width: wide, alignment: .leading) }
-                    } else {
-                        pageList(width: wide, height: tall)
-                    }
+        let links = page.map { reader.linksOn($0) } ?? []
+        let gap = Room.of(10, scale)
+        let parts = 3 + (reader.missing != nil ? 1 : 0) + (links.isEmpty ? 0 : 1)
+        // The reading area takes whatever the window has left, so a window
+        // dragged taller is a page with more of it on screen; the page scrolls
+        // inside it. When the words are so big that even the least page does
+        // not fit, the whole screen scrolls instead, and the headline above is
+        // never made smaller.
+        // (stage 4c, screens H1) The buttons are pinned at the foot, and only
+        // what is above them scrolls: on 23d the line about a missing page
+        // and three rows of links pushed Close the example under the window's
+        // edge. The window also grows, where the screen allows, to give the
+        // page a fair height (`RootContent.withScreen`).
+        GeometryReader { room in
+            let width = min(640 * scale, max(200, room.size.width - 56))
+            let height = max(140 * scale, room.size.height - furniture - gap * CGFloat(parts - 1))
+            let overflows = furniture + gap * CGFloat(parts - 1) + 140 * scale > room.size.height + 1
+            VStack(spacing: 0) {
+                ScrollView(.vertical) {
+                    screen(links: links, gap: gap, width: width, height: height)
+                        .frame(maxWidth: .infinity)
                 }
-                .frame(width: room.size.width, height: room.size.height, alignment: .top)
+                .scrollBounceBehavior(.basedOnSize)
+                // (0.18.0 review) On a line of its own, never over words.
+                if overflows { MoreBelow(shown: true) }
+                ButtonRow(buttons: buttons)
+                    .padding(.horizontal, 28)
+                    .padding(.top, gap)
+                    .padding(.bottom, Room.of(16, scale))
+                    .modifier(Measured())
+            }
+            .frame(width: room.size.width, height: room.size.height)
+        }
+        .onPreferenceChange(FurnitureKey.self) { h in
+            MainActor.assumeIsolated {
+                furniture = h
+                WindowShape.shared.screen(measureId, needs: h + gap * CGFloat(parts - 1) + 220 * scale)
             }
         }
-        // The one quiet line that says whose wiki this is, in the corner the
-        // reading ends at, on every screen of the example. Once from the frame
-        // rather than nine times from the pages. (v0.9.6)
-        .overlay(alignment: Layout.assistantCorner) { chromeLine }
+        .onDisappear { WindowShape.shared.screenGone(measureId) }
+        .preference(key: ScreenSpeechKey.self, value: Self.speech(page: page, reader: reader))
+        .onDisappear { speaker.stop() }
+        .toolbar {
+            if reader.canGoBack {
+                // Back inside the example moves back through the example, and
+                // must never move the install on or back. (v0.9.6)
+                ToolbarItem(placement: .navigation) { BackButton { speaker.stop(); reader.back() } }
+            }
+        }
     }
+
+    private func screen(links: [String], gap: CGFloat, width: CGFloat, height: CGFloat) -> some View {
+        VStack(spacing: gap) {
+            VStack(spacing: Room.of(4, scale)) {
+                Text(headline)
+                    .words(.headline)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityAddTraits(.isHeader)
+                    .accessibilityIdentifier("headline")
+                // The one quiet line that says whose wiki this is, on every
+                // screen of the example. Once from the frame rather than nine
+                // times from the pages. (v0.9.6)
+                Text(ExampleReader.chrome)
+                    .words(.small)
+                    .foregroundStyle(.secondary)
+                    .accessibilityIdentifier("example-chrome")
+            }
+            .padding(.top, Room.of(12, scale))
+            .modifier(Measured())
+            if reader.missing != nil { missingLine.modifier(Measured()) }
+            Group {
+                if let page { pageCard(page, width: width, height: height) }
+                else { pageList(width: width, height: height) }
+            }
+            .frame(width: width, height: height, alignment: .top)
+            if !links.isEmpty {
+                linkRow(links).frame(width: width, alignment: .leading).modifier(Measured())
+            }
+        }
+        .padding(.horizontal, 28)
+    }
+
+    @State private var measureId = UUID()
 
     // --- the page ------------------------------------------------------------
 
@@ -154,13 +231,11 @@ struct ExampleScreen: View {
             case .heading(let level, let spans):
                 rows.append(Row(id: at, kind: level == 1 ? .big : .small,
                                 text: attributed(spans, &targets,
-                                                 size: level == 1 ? 20 : 17, weight: .semibold)))
+                                                 style: level == 1 ? .title : .lead, bold: true)))
             case .paragraph(let spans):
-                rows.append(Row(id: at, kind: .words,
-                                text: attributed(spans, &targets, size: 15, weight: .regular)))
+                rows.append(Row(id: at, kind: .words, text: attributed(spans, &targets, style: .body, bold: false)))
             case .bullet(let spans):
-                rows.append(Row(id: at, kind: .bullet,
-                                text: attributed(spans, &targets, size: 15, weight: .regular)))
+                rows.append(Row(id: at, kind: .bullet, text: attributed(spans, &targets, style: .body, bold: false)))
             }
         }
         return (rows, targets)
@@ -169,22 +244,24 @@ struct ExampleScreen: View {
     /// One line's pieces as one run of words, with each style put on the piece
     /// it belongs to and each link made pressable. The links are numbered as
     /// they are met, and their pages are added to `targets` in the same order,
-    /// which is what lets a press be turned back into a page.
+    /// which is what lets a press be turned back into a page. Sized from the
+    /// screen's own named sizes, at the size the owner reads at.
     private func attributed(_ spans: [Markdown.Span], _ targets: inout [String],
-                            size: CGFloat, weight: Font.Weight) -> AttributedString {
+                            style: Words, bold: Bool) -> AttributedString {
         var whole = AttributedString()
+        let size = (style.points * scale).rounded()
         for span in spans {
             var piece = AttributedString(span.words)
-            var font = Theme.font(size, span.bold ? .semibold : weight,
-                                  span.code ? .monospaced : .rounded)
+            var font = Font.system(size: size, weight: span.bold || bold ? .semibold : .regular,
+                                   design: span.code ? .monospaced : .default)
             if span.italic { font = font.italic() }
             piece.font = font
             if span.struck { piece.strikethroughStyle = .single }
-            if span.code { piece.foregroundColor = Theme.accent.opacity(0.85) }
+            if span.code { piece.foregroundColor = Theme.blue.opacity(0.85) }
             if let link = span.link {
                 targets.append(Markdown.pageName(ofLink: link))
                 piece.link = Self.url(forLinkNumber: targets.count - 1)
-                piece.foregroundColor = Theme.accent
+                piece.foregroundColor = Theme.blue
                 piece.underlineStyle = .single
             }
             whole += piece
@@ -201,44 +278,34 @@ struct ExampleScreen: View {
     /// begin on the left, and right-aligning them would take every line's
     /// beginning away from where it is. The card, the buttons, the way back and
     /// the corner line all mirror with the rest of the app.
-    /// What is left of the reading area once the quiet line about a missing page
-    /// and the row of link buttons have had their share. Both are one line tall
-    /// and both come and go, so the page grows and shrinks with them rather than
-    /// being drawn at a size that only suits one of the four states.
-    private func cardHeight(in room: CGFloat, missing: Bool, links: Bool) -> CGFloat {
-        var left = room
-        if missing { left -= Theme.pt(26) + Theme.pt(10) }
-        if links { left -= Theme.pt(32) + Theme.pt(10) }
-        return max(Theme.pt(120), left)
-    }
-
     private func pageCard(_ page: String, width: CGFloat, height: CGFloat) -> some View {
         let drawn = rows(of: page)
-        return VStack(alignment: .leading, spacing: Theme.pt(9)) {
+        return VStack(alignment: .leading, spacing: Room.of(9, scale)) {
             ForEach(drawn.rows) { row in
                 switch row.kind {
                 case .rule:
-                    Divider().padding(.vertical, Theme.pt(2))
+                    Divider().padding(.vertical, 2)
                 case .big, .small:
                     Text(row.text).fixedSize(horizontal: false, vertical: true)
-                        .padding(.top, Theme.pt(4))
+                        .padding(.top, Room.of(4, scale))
                         .accessibilityAddTraits(.isHeader)
                 case .words:
                     Text(row.text).fixedSize(horizontal: false, vertical: true)
                 case .bullet:
-                    HStack(alignment: .firstTextBaseline, spacing: Theme.pt(8)) {
-                        Text("•").font(Theme.font(15, .semibold))
+                    HStack(alignment: .firstTextBaseline, spacing: Room.of(8, scale)) {
+                        Text("•").words(.body)
                         Text(row.text).fixedSize(horizontal: false, vertical: true)
                     }
-                    .padding(.leading, Theme.pt(6))
+                    .padding(.leading, Room.of(6, scale))
                 }
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(Theme.pt(16))
+        .padding(Room.of(18, scale))
         .modifier(Scrolls(still: still, width: width, height: height))
         .environment(\.layoutDirection, .leftToRight)
-        .background(CardBackground(corner: 20))
+        .background(ContentCard(corner: 14))
+        .accessibilityIdentifier("example-page")
         // Every link the owner presses inside the words comes through here, and
         // NOTHING is ever handed on to macOS: an address that is not one of
         // Moblee's own is refused rather than opened, so there is no way for a
@@ -251,10 +318,8 @@ struct ExampleScreen: View {
         })
     }
 
-    /// A page can be longer than the window, and a scrolling area cannot be
-    /// drawn to a picture file, so a drawn screen shows the top of the page
-    /// standing still and the window scrolls it. The same two-way choice the
-    /// skill preview makes.
+    /// A page can be longer than the window. A picture file shows the top of
+    /// the page standing still; the window scrolls it.
     private struct Scrolls: ViewModifier {
         let still: Bool
         let width: CGFloat
@@ -270,47 +335,90 @@ struct ExampleScreen: View {
             // A page longer than the window is cut off at the bottom of the card
             // rather than drawn over whatever is under it.
             .clipped()
+            // (stage 4c, screens L2) And it fades into the card's foot, so a
+            // line is never hard-cut in two at the card's edge.
+            .overlay(alignment: .bottom) {
+                LinearGradient(colors: [Theme.card.opacity(0), Theme.card], startPoint: .top, endPoint: .bottom)
+                    .frame(height: 22)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
         }
     }
 
     /// The pages this one links to, as buttons: the way a link is followed from
     /// the keyboard, and the plainest way to follow one at all for an owner who
     /// would rather press a labelled button than find a coloured word in a
-    /// paragraph.
+    /// paragraph. One row, or the words above the buttons when they no longer
+    /// fit beside them.
     private func linkRow(_ targets: [String]) -> some View {
-        HStack(spacing: Theme.pt(8)) {
-            Text(Self.linksHere)
-                .font(Theme.font(12, .semibold))
-                .foregroundStyle(.secondary)
-            ForEach(targets, id: \.self) { target in
-                Button(action: { reader.follow(target) }) {
-                    Text(target)
-                        .font(Theme.font(13, .semibold))
-                        .padding(.horizontal, Theme.pt(9)).padding(.vertical, Theme.pt(4))
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .foregroundStyle(Theme.accent)
-                .accessibilityLabel("Open the page " + target)
-                .keyboardReachable(Self.linkId(target), corner: 8,
-                                   press: { reader.follow(target) })
+        let chips = ForEach(targets, id: \.self) { target in
+            MobleeButton(title: ExampleReader.shown(target), symbol: "doc.text", kind: .secondary, id: Self.linkId(target)) {
+                reader.follow(target)
             }
-            // (v0.9.6) One control for the whole row, its buttons included, the
-            // way the two quiet lines in the corners of the home screen each
-            // have one. The names on these buttons are the only thing saying
-            // where the page goes next, and an owner who would rather be told
-            // than read would otherwise never learn there was a row there at
-            // all. At the end of the row, so it stands beside its own words on
-            // the keyboard's round and never beside the way back.
-            ListenButton(id: Self.linksListenId, speech: Speech(Self.linksSaid(targets)),
-                         what: "the pages this one links to", size: 13)
-                .padding(.leading, Theme.pt(4))
+            .accessibilityLabel("Open the page " + target)
         }
-        .frame(maxWidth: Theme.pt(620), alignment: .leading)
+        let label = Text(Self.linksHere).words(.small).foregroundStyle(.secondary)
+        return ViewThatFits(in: .horizontal) {
+            HStack(spacing: Room.of(10, scale)) { label; chips }
+            VStack(alignment: .leading, spacing: Room.of(6, scale)) {
+                label
+                LinkFlow(gap: Room.of(10, scale)) { chips }
+            }
+        }
+    }
+
+    /// The link buttons in as many rows as they need, left to right (right to
+    /// left when mirrored), like words in a line.
+    private struct LinkFlow: SwiftUI.Layout {
+        let gap: CGFloat
+
+        private struct Placed { let index: Int; let size: CGSize }
+
+        private func rows(_ subviews: LayoutSubviews, width: CGFloat) -> [[Placed]] {
+            var out: [[Placed]] = [[]]
+            var x: CGFloat = 0
+            for i in subviews.indices {
+                let size = subviews[i].sizeThatFits(.unspecified)
+                if x > 0 && x + size.width > width { out.append([]); x = 0 }
+                out[out.count - 1].append(Placed(index: i, size: size))
+                x += size.width + gap
+            }
+            return out
+        }
+
+        func sizeThatFits(proposal: ProposedViewSize, subviews: LayoutSubviews, cache: inout ()) -> CGSize {
+            let width = proposal.width ?? .infinity
+            var height: CGFloat = 0
+            var widest: CGFloat = 0
+            for (n, row) in rows(subviews, width: width).enumerated() {
+                var across: CGFloat = 0
+                var tall: CGFloat = 0
+                for p in row { across += p.size.width; tall = max(tall, p.size.height) }
+                across += gap * CGFloat(max(0, row.count - 1))
+                widest = max(widest, across)
+                height += tall + (n > 0 ? gap : 0)
+            }
+            return CGSize(width: min(width, widest), height: height)
+        }
+
+        func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: LayoutSubviews, cache: inout ()) {
+            var y = bounds.minY
+            for row in rows(subviews, width: bounds.width) {
+                var x = bounds.minX
+                var tall: CGFloat = 0
+                for p in row {
+                    subviews[p.index].place(at: CGPoint(x: x, y: y), proposal: ProposedViewSize(p.size))
+                    x += p.size.width + gap
+                    tall = max(tall, p.size.height)
+                }
+                y += tall + gap
+            }
+        }
     }
 
     static let linksHere = "Pages this one links to:"
-    static let linksListenId = "listen-example-links"
 
     static func linksSaid(_ targets: [String]) -> String {
         linksHere + " " + targets.joined(separator: ", ") + "."
@@ -321,96 +429,72 @@ struct ExampleScreen: View {
     /// The list of every page, built from the same map the links resolve
     /// against, so a reader who has lost the thread can start again anywhere.
     private func pageList(width: CGFloat, height: CGFloat) -> some View {
-        VStack(alignment: .leading, spacing: Theme.pt(3)) {
+        VStack(alignment: .leading, spacing: Room.of(2, scale)) {
             ForEach(reader.pages.inOrder, id: \.self) { name in
                 Button(action: { reader.follow(name) }) {
-                    HStack(spacing: Theme.pt(10)) {
+                    HStack(spacing: Room.of(10, scale)) {
                         Image(systemName: "doc.text")
-                            .font(Theme.font(14, .regular, .default))
-                            .foregroundStyle(Theme.accent)
+                            .foregroundStyle(Theme.blue)
                             .accessibilityHidden(true)
-                        Text(name)
-                            .font(Theme.font(15, .semibold))
-                            .foregroundStyle(Theme.accent)
+                        Text(ExampleReader.shown(name)).words(.label).foregroundStyle(Theme.blue)
                         // The page's own heading, but only where it is not the
                         // page's name over again: six of the nine say the same
                         // thing twice, and a list that reads "Bicycle Bicycle"
                         // nine times over is a list nobody reads.
-                        if reader.title(of: name) != name {
-                            Text(reader.title(of: name))
-                                .font(Theme.font(13))
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
+                        if reader.title(of: name) != ExampleReader.shown(name) {
+                            Text(reader.title(of: name)).words(.small).foregroundStyle(.secondary).lineLimit(1)
                         }
-                        Spacer(minLength: Theme.pt(0))
+                        Spacer(minLength: 0)
+                        Image(systemName: "chevron.forward")
+                            .foregroundStyle(.tertiary)
+                            .accessibilityHidden(true)
                     }
-                    .padding(.horizontal, Theme.pt(8)).padding(.vertical, Theme.pt(4))
+                    .words(.body)
+                    .padding(.horizontal, Room.of(10, scale)).padding(.vertical, Room.of(6, scale))
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Open the page " + name)
                 .keyboardReachable(Self.pageId(name), corner: 8, press: { reader.follow(name) })
+                if name != reader.pages.inOrder.last { Divider().padding(.leading, Room.of(36, scale)) }
             }
         }
-        .padding(Theme.pt(10))
+        .padding(Room.of(8, scale))
         .modifier(Scrolls(still: still, width: width, height: height))
-        .background(CardBackground(corner: 20))
+        .background(ContentCard(corner: 14))
+        .accessibilityIdentifier("example-pages")
     }
 
-    /// What the list of pages reads: every page's name and its own title.
-    private var pagesSpoken: String {
-        ExampleReader.pagesSentence + "\n"
-            + reader.pages.inOrder.map { "\($0). \(reader.title(of: $0))" }.joined(separator: "\n")
-    }
-
-    // --- the two quiet lines -------------------------------------------------
+    // --- the quiet line ------------------------------------------------------
 
     /// A link that led nowhere. The owner stays exactly where they were and one
     /// line appears above the page. It says nothing about files, nothing about
     /// what went wrong, and nothing to tell an assistant: the example is a thing
     /// to read, and a missing page in it is not the owner's problem to fix.
     private var missingLine: some View {
-        HStack(spacing: Theme.pt(6)) {
-            Image(systemName: "questionmark.circle.fill")
-                .font(Theme.font(15, .regular, .default))
-                .foregroundStyle(Theme.waitingText)
-                .accessibilityHidden(true)
-            Text(ExampleReader.notInTheExample)
-                .font(Theme.font(14, .semibold))
-                .foregroundStyle(Theme.waitingText)
-            ListenButton(id: "listen-example-missing",
-                         speech: Speech(ExampleReader.notInTheExample),
-                         what: "the line about the missing page", size: 13)
-        }
-        .frame(maxWidth: Theme.pt(620), alignment: .leading)
+        Label(ExampleReader.notInTheExample, systemImage: "questionmark.circle")
+            .words(.body)
+            .foregroundStyle(Theme.waitingText)
+            .accessibilityIdentifier("example-missing")
     }
 
-    private var chromeLine: some View {
-        HStack(spacing: Theme.pt(2)) {
-            Text(ExampleReader.chrome)
-                .foregroundStyle(.secondary)
-            ListenButton(id: "listen-example-chrome", speech: Speech(ExampleReader.chrome),
-                         what: "the line saying this is an example", size: 13)
-                .padding(.leading, Theme.pt(4))
-        }
-        .font(Theme.font(12, .semibold))
-        .padding(.trailing, Theme.pt(12)).padding(.bottom, Theme.pt(4))
-    }
-
-    /// (v0.9.6) Every control the keyboard stops at on a page of the example, in
-    /// the order Tab reaches them, written here beside the code that draws them —
+    /// (v0.9.6) Every control the keyboard stops at on the example, in the
+    /// order Tab reaches them, written here beside the code that draws them —
     /// the same arrangement `HomeScreen.stops` has, and for the same reason: a
     /// list of names typed into a check is a list of what somebody believed.
+    ///
+    /// (0.18.0) The screen's own controls only: on a page, its links, then All
+    /// pages; on the list, every page by name. Close the example, the main
+    /// button, is pressed by Return and is not on the round. Back, Read to me
+    /// and the text size are in the toolbar (`toolbarItems`).
     static func stops(linksOnThePage: [String], canGoBack: Bool,
-                      showingAPage: Bool, missing: Bool) -> [String] {
-        var ring = ["bigger-text", "read-aloud"]
-        if missing { ring.append("listen-example-missing") }
-        if showingAPage, !linksOnThePage.isEmpty {
-            ring += linksOnThePage.map(linkId) + [linksListenId]
-        }
-        if canGoBack { ring.append("back") }
-        if showingAPage { ring += ["quiet", "listen-quiet"] }
-        ring.append("listen-example-chrome")
-        return ring
+                      showingAPage: Bool, missing: Bool, pagesListed: [String] = []) -> [String] {
+        if showingAPage { return linksOnThePage.map(linkId) + [allPagesId] }
+        return pagesListed.map(pageId)
+    }
+
+    /// The toolbar on the example, leading to trailing.
+    static func toolbarItems(canGoBack: Bool) -> [String] {
+        (canGoBack ? ["back"] : []) + [ScreenReader.id, "text-smaller", "bigger-text"]
     }
 }

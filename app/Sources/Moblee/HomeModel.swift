@@ -25,6 +25,11 @@ final class HomeModel: ObservableObject {
         /// (0.17.0) Set up by the assistant in conversation: the owner says the
         /// words on the pack's cards in Claude's Code tab (the sidebar setup).
         case say
+        /// (stage 3) Put on the Mac by the pack with no window, and then the
+        /// owner's turn somewhere else (Handy, Chrome, the phone, GitHub's
+        /// page): its run ends "waiting", which is neither done nor failed,
+        /// and Moblee sees by itself when it is done (alerts: the test sent).
+        case handoff
         /// Finished where Moblee cannot see, inside Claude, so the owner's own
         /// Done is what finishes it.
         var ownerFinishes: Bool { self == .clicks || self == .say }
@@ -57,6 +62,30 @@ final class HomeModel: ObservableObject {
         /// A job tile the app made itself from the job's pin, with no request
         /// behind it: kept while it is being switched on, then let go.
         var fromPin: Bool = false
+        /// (0.18.0) The checklist said, on adding it, that Claude must be quit
+        /// and opened again to see it (its last progress line, `restart`).
+        var restart: Bool = false
+        /// (stage 3) What the pack says it is doing while it adds this, in its
+        /// own words ("Fetching the video tools"); empty when it has said nothing.
+        var progress: String = ""
+        /// (stage 3) The pack's line on what the owner will do, for Before.
+        var signin: String = ""
+        /// (stage 3) Small, free and asking nothing: its Add needs no Before.
+        var small: Bool = false
+        /// (stage 3) What the run that put it on the Mac left for Your turn:
+        /// the code to carry across (the ntfy code, GitHub's short code), what
+        /// the one button opens, the pages or the app it opens, the pack's
+        /// sentence, and a line for later.
+        var carry: String = ""
+        var openWord: String = ""
+        var urls: [URL] = []
+        var appPath: String = ""
+        var turnLead: String = ""
+        var turnThen: String = ""
+        /// (stage 3) What came of Send a test, or of a press on Your turn.
+        var turnNote: String = ""
+        /// (stage 3) The pack's own sentence for Added, where it has one.
+        var addedNote: String = ""
         var id: String { kind.rawValue + ":" + key }
         var doneKey: String { asked.isEmpty ? id : id + "@" + asked }
 
@@ -71,6 +100,7 @@ final class HomeModel: ObservableObject {
                 case .terminal: return "terminal.fill"
                 case .clicks: return "cursorarrow.click.2"
                 case .say: return "text.bubble.fill"
+                case .handoff: return "hand.raised.fill"
                 case .hidden: return "questionmark"
                 }
             }
@@ -92,7 +122,11 @@ final class HomeModel: ObservableObject {
     /// look found one and the owner has not said Not now to it (see `NewerRelease`).
     @Published var newerRelease: String?
     @Published var loaded = false
+    /// The item whose add panel is open (AddPanels.swift), over whichever
+    /// screen it was pressed on, and which of its moments the panel shows.
     @Published var explaining: Tile?
+    enum AddStage: Equatable { case before, yourTurn, added }
+    @Published var addStage: AddStage = .before
     /// (0.14.0) The "Add more" screen is open: everything the wiki can have,
     /// what is in place and what is not. Opened from the home screen and from
     /// the end of an update; closed by its own Done.
@@ -126,10 +160,6 @@ final class HomeModel: ObservableObject {
     /// requests.json every few seconds; these are the owner's own presses and
     /// would be wiped by that reading.
     @Published var chosen: [Tile] = []
-    /// (v0.9.4) Which of the Terminal explanation's three pictures to open at.
-    /// Only the picture-file drawing sets this; an owner always starts at the
-    /// first, and the screen itself moves on from there.
-    var explainTerminalStep = 0
     /// Which assistant this wiki is for, as the pack's scripts will read it:
     /// the word on record, and Claude when there is none.
     @Published var assistant: Assistant = .claude
@@ -159,6 +189,13 @@ final class HomeModel: ObservableObject {
     var repairIsForANewerMoblee: Bool { safetyOff && wikiIsNewerThanApp }
 
     private(set) var vault: URL?
+
+    /// (0.18.0) The wiki's name, as the window's subtitle shows it under
+    /// "Moblee". `pictureName` is set only by the picture-file drawing, whose
+    /// made-up wikis are not on any disk.
+    var pictureName: String?
+    var titleName: String? { pictureName ?? vault?.lastPathComponent }
+
     private var home: URL = FileManager.default.homeDirectoryForCurrentUser
     private var pack: URL?
     private var catalogue: [String: [String: Any]] = [:]
@@ -211,10 +248,80 @@ final class HomeModel: ObservableObject {
 
         guard let bundledPack else { readRequests(); loaded = true; return }
         // Copying the pack into place is file work, so it happens off the main thread.
+        let asked = wikiGeneration
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let settled = try? InstallRun.settlePack(bundledPack, home: home)
-            DispatchQueue.main.async { MainActor.assumeIsolated { self?.packSettled(settled) } }
+            DispatchQueue.main.async { MainActor.assumeIsolated {
+                guard let self, self.wikiGeneration == asked else { return }
+                self.packSettled(settled)
+            } }
         }
+    }
+
+    /// (next release) Moves on each time the wiki shown is let go of, so a
+    /// reply asked about the old wiki is told apart from one about the new.
+    private(set) var wikiGeneration = 0
+
+    /// (next release) Everything this model holds about the wiki it was
+    /// showing, let go of, so that a Mac which has just taken on a different
+    /// wiki shows that one and nothing left over from the other: its tiles and
+    /// the owner's own presses, its parts, its Hub, its repair and safety
+    /// findings, what was open, and the timer reading its requests. `load`
+    /// then reads the new wiki afresh. What the owner said is done (the app's
+    /// own state file, `doneFile`) is about this Mac and is read from the file
+    /// each time, so nothing of it is held here to let go of.
+    func forgetWiki() {
+        // Answers still on their way about the wiki shown before (the pack
+        // settling, the list, the parts, a skill's description, the Hub)
+        // see the number has moved on and drop themselves.
+        wikiGeneration += 1
+        HubWatch.shared.forget()
+        stopWatching()
+        vault = nil
+        pack = nil
+        tiles = []
+        chosen = []
+        parts = nil
+        hub = nil
+        wikiVersion = ""
+        explaining = nil
+        addStage = .before
+        terminalSeen = []
+        needsRepair = false
+        repairFailed = false
+        safetyOff = false
+        guardStale = false
+        safetyUnknown = false
+        unreadableSettingsOf = nil
+        listUnreadable = false
+        partsUnreadable = false
+        updateSetAside = false
+        addMoreOpen = false
+        addMoreOpenRow = nil
+        addMoreSection = .forYou
+        menuOpen = false
+        trustOpen = false
+        lookingAgain = false
+        lookFailed = false
+        addingInTerminal = false
+        trustPending = false
+        trustSetAside = false
+        foreignSkills = []
+        foreignSkillsSetAside = false
+        repairSetAside = false
+        lookedThisOpening = false
+        describing = []
+        rechecking = []
+        // (stage 4b, cold review M1) Runs for the wiki being left are let go
+        // of here; their endings, when they come, see the generation has moved
+        // on and touch nothing of the next wiki's.
+        // (stage 4c, cold review N4) And stopped first: let go of unstopped,
+        // a GitHub sign-in or an install for the wiki being left ran on
+        // unseen, with no card and no Stop.
+        for t in tasks.values { t.stop() }
+        tasks = [:]
+        stoppedByOwner = []
+        loaded = false
     }
 
     /// Only ever reached with a wiki already in place: an install never asks.
@@ -250,9 +357,17 @@ final class HomeModel: ObservableObject {
     /// Whether the newer-Moblee line may be on the screen: never over an
     /// explanation, an update this app can make, or a repair. (The home screen
     /// also keeps it off the Trust steps, which are the screen's own state.)
-    var newerReleaseLineAllowed: Bool {
+    var newerReleaseLineAllowed: Bool { newerReleaseOffered && !newerReleaseLineHidden }
+
+    /// Settings offers it whether or not the home line was put away.
+    var newerReleaseOffered: Bool {
         newerRelease != nil && explaining == nil && !updateAvailable && !needsRepair && !repairIsForANewerMoblee
     }
+
+    /// (stage 4b, cold review M10) The home line's quiet Not now: the line
+    /// goes for this opening of the app only, and nothing is written. Skip
+    /// this version, in Settings, is the lasting one.
+    @Published var newerReleaseLineHidden = false
 
     /// Not now: this version is not offered again; a newer one will be.
     func setAsideNewerRelease() {
@@ -265,10 +380,11 @@ final class HomeModel: ObservableObject {
         pointAtPack()
         checkSafety()      // now that the pack is known, the guard and the skills can be compared too
         guard let pack else { listUnreadable = true; loaded = true; return }
+        let asked = wikiGeneration
         EngineTask.output(of: "/usr/bin/python3",
                           [pack.appendingPathComponent("scripts/moblee-setup.py").path, "--list", "--json"],
                           home: home) { [weak self] code, data in
-            guard let self else { return }
+            guard let self, self.wikiGeneration == asked else { return }
             let list = (try? JSONSerialization.jsonObject(with: data)) as? [[String: Any]]
             if code == 0, let list, !list.isEmpty {
                 for entry in list { if let k = entry["key"] as? String { self.catalogue[k] = entry } }
@@ -287,7 +403,14 @@ final class HomeModel: ObservableObject {
     func startWatching() {
         timer?.invalidate()
         timer = Timer.scheduledTimer(withTimeInterval: 4, repeats: true) { [weak self] _ in
-            Task { @MainActor in self?.readRequests() }
+            Task { @MainActor in
+                guard let self else { return }
+                self.readRequests()
+                // (stage 3) Every twenty seconds or so, a look at anything
+                // waiting for the owner in another app.
+                self.watchTicks += 1
+                if self.watchTicks % 5 == 0 { self.checkHandedOver() }
+            }
         }
         if activeObserver == nil {
             activeObserver = NotificationCenter.default.addObserver(
@@ -295,7 +418,9 @@ final class HomeModel: ObservableObject {
             ) { [weak self] _ in
                 // (0.15.2) The Hub too: joined while Moblee was open, "Open the
                 // hub" stayed missing until the owner went home or relaunched.
-                Task { @MainActor in self?.checkSafety(); self?.readRequests(); self?.refreshHub() }
+                // (stage 3) And whatever waited for the owner in another app:
+                // they are back, so it may be done.
+                Task { @MainActor in self?.checkSafety(); self?.readRequests(); self?.refreshHub(); self?.checkHandedOver() }
             }
         }
     }
@@ -508,6 +633,15 @@ final class HomeModel: ObservableObject {
 
     /// Which skill, and what to do about it. At most three are named; an owner
     /// who reads little is not helped by a list of eight.
+    /// (stage 4b, screens H4) The words the owner takes to their assistant,
+    /// put on the clipboard by "Copy the words and open Claude".
+    static func foreignSkillWords(_ names: [String]) -> String {
+        let shown = names.map { "“\($0)”" }.joined(separator: ", ")
+        return names.count == 1
+            ? "Please rename the skill \(shown) in my skills folder. Its name is one of Moblee's own, so Moblee cannot put its own back."
+            : "Please rename these skills in my skills folder: \(shown). Their names are Moblee's own, so Moblee cannot put its own back."
+    }
+
     static func foreignSkillSentence(_ names: [String], talksTo: String) -> String {
         let shown = names.prefix(3).map { "“\($0)”" }
         let rest = names.count - shown.count
@@ -774,11 +908,11 @@ final class HomeModel: ObservableObject {
         let how = How(rawValue: c["how"] as? String ?? "terminal") ?? .terminal
         if how == .hidden { return nil }
         let mb = c["space_mb"] as? Int ?? 0
-        let size = mb >= 1000 ? String(format: "%.1f GB", Double(mb) / 1000) : "\(mb) MB"
         let paid = c["paid"] as? Bool ?? false
-        // Something that takes no room (a connection) says nothing about room: "0 MB" is noise.
-        let detail = "About \(c["minutes"] as? Int ?? 1) min · " + (mb > 0 ? "\(size) · " : "")
-            + (paid ? "can cost money" : "free")
+        // (stage 4) The card says how long and whether it costs money, as
+        // drawing A-02 has it; the room it takes is on the Before page, with
+        // the other two facts (`itemFacts`), where the owner decides.
+        let detail = "About \(c["minutes"] as? Int ?? 1) min · " + (paid ? "can cost money" : "free")
         var tile = Tile(kind: .item, key: key, title: c["title"] as? String ?? key,
                         why: why, detail: detail, how: how, paid: paid)
         // The pack's own words for the three cards; a list of any other shape is ignored.
@@ -786,7 +920,19 @@ final class HomeModel: ObservableObject {
             tile.steps = steps
         }
         tile.ownerSteps = Self.ownerSteps(c["owner_steps"])
+        tile.signin = Self.plain(c["signin"] as? String ?? "", limit: 120)
+        tile.small = Self.isSmall(how: how, minutes: c["minutes"] as? Int ?? 99, mb: mb, paid: paid)
         return tile
+    }
+
+    /// (stage 3, review 2's "one add flow") An item that adds itself, takes a
+    /// minute or so and almost no room, and is free, is added on its first
+    /// press with no Before; anything bigger shows Before first, even when it
+    /// adds itself, so ten minutes of downloads never start on a stray click.
+    static let smallMB = 50
+    static let smallMinutes = 3
+    static func isSmall(how: How, minutes: Int, mb: Int, paid: Bool) -> Bool {
+        how == .silent && !paid && mb <= smallMB && minutes <= smallMinutes
     }
 
     /// (0.17.0) The pack's three cards for what only the owner can do in the
@@ -819,6 +965,10 @@ final class HomeModel: ObservableObject {
         catalogueOrder = list.compactMap { $0["key"] as? String }
     }
 
+    /// (stage 2, adding) For the logic checks only: a pack for the black
+    /// window's command file to name, without settling one into place.
+    func usePackForTest(_ url: URL?) { pack = url }
+
     /// (0.14.0) The checklist's own line on what an item is for, and its group.
     func itemWhat(_ key: String) -> String { Self.plain(catalogue[key]?["what"] as? String ?? "", limit: 200) }
     func itemGroup(_ key: String) -> String { catalogue[key]?["group"] as? String ?? "" }
@@ -827,10 +977,11 @@ final class HomeModel: ObservableObject {
     /// run but the report itself.
     func loadParts(afterLook: (code: Int32, before: String?)? = nil) {
         guard let pack else { return }
+        let asked = wikiGeneration
         EngineTask.output(of: "/usr/bin/python3",
                           [pack.appendingPathComponent("scripts/moblee-setup.py").path, "--parts"],
                           home: home, timeout: 120) { [weak self] code, data in
-            guard let self else { return }
+            guard let self, self.wikiGeneration == asked else { return }
             if code == 0, let fresh = Parts.parse(data) {
                 self.partsUnreadable = false
                 if fresh != self.parts { self.parts = fresh }
@@ -864,11 +1015,15 @@ final class HomeModel: ObservableObject {
         lookingAgain = true
         lookFailed = false
         let before = parts?.checked
+        let asked = wikiGeneration
         // (0.15.2) Stopped after ten minutes, so the screen never waits for ever.
         EngineTask.output(of: "/usr/bin/python3",
                           [pack.appendingPathComponent("scripts/moblee-setup.py").path, "--check"],
                           home: home, timeout: 600) { [weak self] code, _ in
             guard let self else { return }
+            // (stage 4b) The generation first: a look for the wiki left behind
+            // must not clear the flag of a look for the wiki now open.
+            guard self.wikiGeneration == asked else { return }
             self.lookingAgain = false
             self.refreshStates()
             self.loadParts(afterLook: (code: code, before: before))
@@ -885,23 +1040,66 @@ final class HomeModel: ObservableObject {
     /// record: until 0.15.1 Look again could start while that window was still
     /// adding, and whichever finished last won.
     var somethingRunning: Bool {
+        // (stage 3) Or one of the pack's runs that has handed over and is still
+        // going: GitHub's sign-in waits for the owner on GitHub's page.
+        // (security read L1) And the app's own look at something handed over,
+        // which writes the same record an add writes.
         tiles.contains { $0.state == .running } || chosen.contains { $0.state == .running } || addingInTerminal
+            || !tasks.isEmpty || !rechecking.isEmpty
     }
 
     /// (0.15.1) Whether the checklist is adding an item anywhere on this Mac:
     /// a Terminal window's `moblee-setup.py --only`, which is the only way one
     /// runs outside the app. A practice run asks nothing of the real Mac.
-    static func checklistAdding() -> Bool {
+    /// (stage 4c, cold review N1) Only a run Moblee did not start itself. The
+    /// app's own adds (GitHub's sign-in above all, which waits up to sixteen
+    /// minutes) run the same `moblee-setup.py --only`, and until now they were
+    /// counted as a Terminal window's, so a real quit during GitHub's sign-in
+    /// met the plain "busy" refusal and never the offer to stop it. A run is
+    /// the app's own when Moblee is among its parents (the script itself, or
+    /// the Python it hands over to); anything else is a Terminal window's.
+    static func checklistAdding(ownPID: Int32 = ProcessInfo.processInfo.processIdentifier) -> Bool {
         guard !Practice.on else { return false }
         let p = Process()
-        p.executableURL = URL(fileURLWithPath: "/usr/bin/pgrep")
-        p.arguments = ["-f", "moblee-setup.py --only"]
-        p.standardOutput = FileHandle.nullDevice
+        p.executableURL = URL(fileURLWithPath: "/bin/ps")
+        p.arguments = ["-axww", "-o", "pid=,ppid=,command="]
+        let out = Pipe()
+        p.standardOutput = out
         p.standardError = FileHandle.nullDevice
         do { try p.run() } catch { return false }
+        let table = out.fileHandleForReading.readDataToEndOfFile()
         p.waitUntilExit()
-        return p.terminationStatus == 0
+        return terminalAdding(in: String(decoding: table, as: UTF8.self), ownPID: ownPID)
     }
+
+    /// Reads a process list (`pid ppid command` per line, as `ps` gives it):
+    /// whether any `moblee-setup.py --only` in it is not a child, or a
+    /// grandchild, of `ownPID`. Not private, so the logic check can hand it a
+    /// made-up list, which is the only way to see the real-run path.
+    nonisolated static func terminalAdding(in table: String, ownPID: Int32) -> Bool {
+        var parent: [Int32: Int32] = [:]
+        var adds: [Int32] = []
+        for line in table.split(separator: "\n") {
+            let parts = line.split(separator: " ", maxSplits: 2, omittingEmptySubsequences: true)
+            guard parts.count == 3, let pid = Int32(parts[0]), let ppid = Int32(parts[1]) else { continue }
+            parent[pid] = ppid
+            if parts[2].contains("moblee-setup.py --only") { adds.append(pid) }
+        }
+        return adds.contains { pid in
+            var at = pid
+            for _ in 0..<64 {
+                guard let up = parent[at] else { break }
+                if up == ownPID { return false }
+                if up <= 1 { break }
+                at = up
+            }
+            return true
+        }
+    }
+
+    /// For the logic check: a run that waits for the owner elsewhere, as
+    /// GitHub's sign-in does, held without starting anything.
+    func holdRunForTest(_ id: String) { tasks[id] = EngineTask() }
     var canLookAgain: Bool { !lookingAgain && !somethingRunning }
 
     /// (0.14.0) Opened from the home screen or the end of an update.
@@ -921,6 +1119,18 @@ final class HomeModel: ObservableObject {
     var showsMainHome: Bool {
         explaining == nil && !addMoreOpen && !updateAvailable && !repairIsForANewerMoblee
             && !needsRepair && !showsForeignSkills && !((trustPending && !trustSetAside) || trustOpen)
+    }
+
+    /// (0.18.0) The home screen is showing one of its own states, all rebuilt
+    /// to the Mac redesign: the ordinary screen, the update, the repair and the
+    /// two refusals, and (stage 2) Add more. The Trust steps are a screen of
+    /// their own, not yet rebuilt.
+    var showsRebuiltHome: Bool {
+        // (stage 2, adding) Add more is rebuilt too, and the add panel is a
+        // sheet over the screen it was opened on, which stays the same screen.
+        if addMoreOpen { return true }
+        if updateAvailable || repairIsForANewerMoblee || needsRepair || showsForeignSkills { return true }
+        return !((trustPending && !trustSetAside) || trustOpen)
     }
 
     /// (0.16.0) "For you" in Add more: the checklist's own items among Claude's
@@ -965,6 +1175,7 @@ final class HomeModel: ObservableObject {
         case .terminal: return "In a Terminal window"
         case .clicks: return "A few clicks in Claude"
         case .say: return "Said to Claude in its Code tab"
+        case .handoff: return "Adds itself, then a few steps of yours"
         case .hidden: return ""
         }
     }
@@ -972,7 +1183,9 @@ final class HomeModel: ObservableObject {
     /// (0.14.0) The owner pressed Add on one of the checklist's items in the Add
     /// more screen: the same three ways in as a suggested tile (on its own, in a
     /// Terminal window, or by clicks inside Claude), with the same explanations.
-    func addFromList(_ key: String) {
+    /// (stage 3) `confirmed`: the owner has pressed Add on Before, so an item
+    /// that adds itself is started now rather than shown Before again.
+    func addFromList(_ key: String, confirmed: Bool = false) {
         // Not while the checklist is looking, and not a second time while the
         // same item is already being added from a suggested tile.
         guard !lookingAgain else { return }
@@ -989,20 +1202,22 @@ final class HomeModel: ObservableObject {
         // its own tile, so the card on the home screen moves with the row.
         if let t = tiles.first(where: { $0.kind == .item && $0.key == key && ($0.state == .waiting || $0.state == .failed) }),
            !chosen.contains(where: { $0.key == key }) {
-            press(t)
+            press(t, confirmed: confirmed)
             return
         }
         if let i = chosen.firstIndex(where: { $0.key == key }) {
             guard chosen[i].state == .waiting || chosen[i].state == .failed || chosen[i].state == .handedOver else { return }
+            // (0.18.0) Open again goes straight back to the Your turn panel.
+            if chosen[i].state == .handedOver { press(chosen[i]); return }
             chosen[i].state = .waiting
             chosen[i].note = ""
-            press(chosen[i])
+            press(chosen[i], confirmed: confirmed)
             return
         }
         guard var tile = itemTile(key, why: itemWhat(key)) else { return }
         tile.asked = "add-more"
         chosen.append(tile)
-        press(tile)
+        press(tile, confirmed: confirmed)
     }
 
     /// (0.14.0) What the Add more screen shows for one of the checklist's items:
@@ -1041,6 +1256,430 @@ final class HomeModel: ObservableObject {
     }
 
     enum ExtraState: Equatable { case on, off, unseen, unknown, adding, handedOver(How), failed(String) }
+
+    // MARK: (stage 2, adding) the add panel
+
+    /// The tile an Add more row stands for: Claude's suggestion of it, a press
+    /// on this screen, or, for neither, a new one in the pack's own words.
+    func rowTile(_ key: String) -> Tile? {
+        if let t = tiles.first(where: { $0.kind == .item && $0.key == key }) { return t }
+        if let t = chosen.first(where: { $0.key == key }) { return t }
+        guard var t = itemTile(key, why: itemWhat(key)) else { return nil }
+        t.asked = "add-more"
+        return t
+    }
+
+    /// The row's name was pressed: its Before panel, to read, for any item,
+    /// one that adds itself included.
+    func showBefore(_ key: String) {
+        guard !lookingAgain, let t = rowTile(key) else { return }
+        explaining = t
+        addStage = t.state == .handedOver ? .yourTurn : .before
+    }
+
+    /// Add, on the Before panel. Something that adds itself is added, and the
+    /// panel goes; something done elsewhere moves to Your turn.
+    func panelAdd() {
+        guard let t = explaining else { return }
+        switch (t.kind, t.how) {
+        case (.skill, _): closePanel(); addSkill(t)
+        case (.job, _): closePanel(); press(t)
+        // (stage 3) Something the pack adds with no window, including one that
+        // then needs the owner elsewhere: started now; Your turn comes when
+        // the pack says it is the owner's turn.
+        case (_, .silent), (_, .hidden), (_, .handoff): closePanel(); addFromList(t.key, confirmed: true)
+        default:
+            // An item first met here is the owner's own press, kept with the
+            // rest of them so its row follows what happens to it.
+            if t.kind == .item, !tiles.contains(where: { $0.id == t.id }), !chosen.contains(where: { $0.id == t.id }) {
+                chosen.append(t)
+            }
+            addStage = .yourTurn
+        }
+    }
+
+    /// The one button on Your turn: opens the black window, the browser at
+    /// Claude's connectors, or the Claude app. A practice run opens nothing.
+    func panelOpen() {
+        guard let t = explaining else { return }
+        if t.how == .handoff {
+            // (stage 3) The panel stays: the code is still needed once the
+            // place is open, and Moblee ticks it off here when it sees it done.
+            if t.openWord == "test" { sendTestAlert() } else { openPlace(t) }
+            return
+        }
+        closePanel()
+        if t.how == .terminal { openTerminal(for: t) } else { openClicks(for: t) }
+    }
+
+    // MARK: (stage 3) what the pack hands over with no window
+
+    /// What the last Open on Your turn opened, or would have in a practice
+    /// run, which opens nothing: for the logic checks and the walk.
+    private(set) var lastOpened: String?
+    /// The last code Copy carried, in a practice run (which leaves the
+    /// owner's clipboard alone): for the logic checks and the walk.
+    private(set) var copiedInPractice: String?
+    /// The owner pressed Quit and reopen Claude (a practice run does nothing).
+    private(set) var reopenAsked = 0
+
+    private var realRun: Bool { !Practice.on && home == FileManager.default.homeDirectoryForCurrentUser }
+
+    /// Every copy of one tile, on the home screen, on Add more and in the
+    /// open panel, changed together, so what is drawn never lags what is so.
+    private func updateTile(_ id: String, _ change: (inout Tile) -> Void) {
+        for i in tiles.indices where tiles[i].id == id { change(&tiles[i]) }
+        for i in chosen.indices where chosen[i].id == id { change(&chosen[i]) }
+        if var e = explaining, e.id == id { change(&e); explaining = e }
+    }
+
+    /// The pack's words while it adds something, shown on its card and row.
+    func setProgress(_ id: String, _ words: String) {
+        let plain = Self.plain(words, limit: 60)
+        updateTile(id) { $0.progress = plain }
+    }
+
+    /// (stage 3, security read M1) What each item may hand over, and nothing
+    /// else: the one button it may have, whether it may carry a code, and the
+    /// only pages it may open, compared whole. A line for any other item, or
+    /// naming anything else, hands nothing over. The pages are the pack's own
+    /// fixed ones (moblee-setup.py's CLAUDE_EXTENSION_URL, CLIPPER_EXTENSION_URL
+    /// and GITHUB_DEVICE_URL), which a logic check holds equal.
+    struct HandOver {
+        let open: String; let code: Bool; let urls: [String]; let app: Bool
+        /// "code" for GitHub's, sent while its sign-in still runs; "waiting" for the rest.
+        var state = "waiting"
+    }
+    static let claudeExtensionPage = "https://chromewebstore.google.com/detail/claude/fcoeoabgfenejglbffodgkkbkcdhcgfn"
+    static let clipperPage = "https://chromewebstore.google.com/detail/obsidian-web-clipper/cnjifjpddelmedmihgijeibhnjfabmlf"
+    static let githubDevicePage = "https://github.com/login/device"
+    static let handOvers: [String: HandOver] = [
+        "dictation": HandOver(open: "handy", code: false, urls: [], app: true),
+        "chrome": HandOver(open: "chrome", code: false, urls: [claudeExtensionPage, clipperPage], app: false),
+        "alerts": HandOver(open: "test", code: true, urls: [], app: false),
+        "github": HandOver(open: "github", code: true, urls: [githubDevicePage], app: false, state: "code"),
+    ]
+
+    nonisolated static func carryCode(_ raw: Any?) -> String {
+        guard let s = raw as? String, !s.isEmpty, s.count <= 64,
+              s.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_") }) else { return "" }
+        return s
+    }
+
+    /// The pages a line names, each kept only when it is, whole, one of the
+    /// pages this item may open.
+    static func openableURLs(_ raw: Any?, allowed: [String]) -> [URL] {
+        ((raw as? [String]) ?? []).prefix(4).compactMap { s in
+            allowed.contains(s) ? URL(string: s) : nil
+        }
+    }
+
+    func handyPath(_ raw: Any?) -> String {
+        guard let s = raw as? String, s.hasSuffix("/Handy.app"), !s.contains("..") else { return "" }
+        let ok = s == "/Applications/Handy.app" || s == home.appendingPathComponent("Applications/Handy.app").path
+        return ok ? s : ""
+    }
+
+    /// The pack says it has done its part and it is the owner's turn: the
+    /// tile waits for them (drawn as Your turn, never as a failure), and Your
+    /// turn opens unless another panel is already open. False, and nothing
+    /// changed, when the line is not one this item may send. Not private, so
+    /// the logic check can hand it a line without a run.
+    @discardableResult
+    func handOff(_ id: String, _ e: EngineTask.Event) -> Bool {
+        guard let tile = (tiles + chosen).first(where: { $0.id == id }), tile.kind == .item, tile.how == .handoff,
+              e["step"] as? String == tile.key, let rule = Self.handOvers[tile.key],
+              e["state"] as? String == rule.state, e["open"] as? String == rule.open else { return false }
+        let code = rule.code ? Self.carryCode(e["code"]) : ""
+        if rule.code && code.isEmpty { return false }      // its code is the point; none, nothing to hand over
+        let urls = Self.openableURLs(e["urls"], allowed: rule.urls)
+        if rule.open == "chrome" || rule.open == "github", urls.isEmpty { return false }
+        let app = rule.app ? handyPath(e["app"]) : ""
+        if rule.app && app.isEmpty { return false }
+        let open = rule.open
+        let lead = Self.plain(e["detail"] as? String ?? "", limit: 200)
+        let then = Self.plain(e["then"] as? String ?? "", limit: 160)
+        updateTile(id) { t in
+            t.state = .handedOver
+            t.progress = ""
+            t.openWord = open; t.carry = code; t.urls = urls; t.appPath = app
+            t.turnLead = lead; t.turnThen = then; t.turnNote = ""
+        }
+        if explaining == nil, let t = (tiles + chosen).first(where: { $0.id == id }) {
+            explaining = t
+            addStage = .yourTurn
+        } else if explaining?.id == id {
+            addStage = .yourTurn
+        }
+        return true
+    }
+
+    /// Something handed over is seen to be done: Added, in place of its Your turn.
+    private func finishHandedOver(_ id: String, note: String = "") {
+        updateTile(id) { t in t.state = .done; t.progress = ""; if !note.isEmpty { t.addedNote = note } }
+        if explaining?.id == id { addStage = .added }
+        else if explaining == nil, let t = (tiles + chosen).first(where: { $0.id == id }) { explaining = t; addStage = .added }
+        if addMoreOpen { loadParts() }
+    }
+
+    /// The one button on Your turn, for Handy, Chrome and GitHub's page. A
+    /// practice run opens nothing, and says what it would have opened.
+    func openPlace(_ t: Tile) {
+        lastOpened = t.openWord
+        guard realRun else { return }
+        let ws = NSWorkspace.shared
+        switch t.openWord {
+        case "handy":
+            // (security read L5) The panel can be opened again days later, and
+            // the copy in ~/Applications is the owner's to change: its maker's
+            // signature is looked at again now, and only then is it opened.
+            guard !t.appPath.isEmpty else { return }
+            let path = t.appPath
+            DispatchQueue.global(qos: .userInitiated).async {
+                let signed = Self.handySignedByItsMaker(path)
+                DispatchQueue.main.async {
+                    MainActor.assumeIsolated {
+                        if signed {
+                            NSWorkspace.shared.openApplication(at: URL(fileURLWithPath: path), configuration: NSWorkspace.OpenConfiguration())
+                        } else {
+                            self.updateTile(t.id) { $0.turnNote = AddPanel.handyUnsignedNote }
+                        }
+                    }
+                }
+            }
+        case "chrome":
+            if let chrome = ws.urlForApplication(withBundleIdentifier: "com.google.Chrome"), !t.urls.isEmpty {
+                ws.open(t.urls, withApplicationAt: chrome, configuration: NSWorkspace.OpenConfiguration())
+            } else {
+                t.urls.forEach { ws.open($0) }
+            }
+        case "github":
+            t.urls.first.map { _ = ws.open($0) }
+        default:
+            break
+        }
+    }
+
+    /// Handy's maker's team, as scripts/dictation.py has it (TEAM_ID); a logic
+    /// check holds the two equal.
+    static let handyTeam = "UWFLB4GC25"
+
+    /// Whether this copy is Handy's maker's. (0.18.0 review) codesign must
+    /// prove a requirement, an Apple-issued certificate of the maker's team
+    /// (scripts/dictation.py's MAKER_REQUIREMENT), and Gatekeeper must accept
+    /// the app. Never read from `codesign -dv`'s lines, which an ad-hoc
+    /// signature can fill with a TeamIdentifier line of its own. Called off
+    /// the main thread.
+    nonisolated static func handySignedByItsMaker(_ path: String) -> Bool {
+        func exitCode(_ tool: String, _ args: [String]) -> Int32 {
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: tool)
+            p.arguments = args
+            p.standardOutput = FileHandle.nullDevice
+            p.standardError = FileHandle.nullDevice
+            p.standardInput = FileHandle.nullDevice
+            do { try p.run() } catch { return -1 }
+            p.waitUntilExit()
+            return p.terminationStatus
+        }
+        let requirement = "=anchor apple generic and certificate leaf[subject.OU] = \"" + handyTeam + "\""
+        guard exitCode("/usr/bin/codesign", ["--verify", "--strict", "-R", requirement, path]) == 0 else { return false }
+        return exitCode("/usr/sbin/spctl", ["--assess", "--type", "execute", path]) == 0
+    }
+
+    /// Copy, beside the code on Your turn. A practice run leaves the owner's
+    /// clipboard as it is. (Security read L3) The code is taken off the
+    /// clipboard again after a minute, if nothing else has been copied since.
+    private(set) var clipboardCleared = 0
+    static let clipboardMinute: TimeInterval = 60
+    func copyCarry() {
+        guard let t = explaining, !t.carry.isEmpty else { return }
+        let code = t.carry
+        if Practice.on {
+            copiedInPractice = code
+        } else {
+            let board = NSPasteboard.general
+            board.clearContents()
+            board.setString(code, forType: .string)
+            let mark = board.changeCount
+            DispatchQueue.main.asyncAfter(deadline: .now() + Self.clipboardMinute) { [weak self] in
+                MainActor.assumeIsolated {
+                    if board.changeCount == mark, board.string(forType: .string) == code {
+                        board.clearContents()
+                        self?.clipboardCleared += 1
+                    }
+                }
+            }
+        }
+        updateTile(t.id) { $0.turnNote = AddPanel.copiedNote }
+    }
+
+    /// Send a test, on alerts' Your turn: the pack sends one line to the
+    /// owner's own channel. A test that arrives finishes it, as Return did in
+    /// the black window; a practice run sends nothing and says so.
+    func sendTestAlert() {
+        guard let pack, let t = explaining, t.key == "alerts", tasks["test:" + t.id] == nil else { return }
+        updateTile(t.id) { $0.turnNote = AddPanel.sendingNote }
+        let task = EngineTask()
+        tasks["test:" + t.id] = task
+        let asked = wikiGeneration
+        var sent = false
+        var said = ""
+        task.run("/usr/bin/python3", [pack.appendingPathComponent("scripts/moblee-setup.py").path, "--test-alert", "--progress"],
+                 home: home, token: EngineTask.newToken(),
+                 onEvent: { e in
+                     guard e["step"] as? String == "alerts" else { return }
+                     sent = e["state"] as? String == "sent"
+                     said = Self.plain(e["detail"] as? String ?? "", limit: 160)
+                 },
+                 onEnd: { [weak self] code in
+                     guard let self, self.wikiGeneration == asked else { return }
+                     self.tasks["test:" + t.id] = nil
+                     self.testAlertEnded(t.id, sent: sent && code == 0, said: said)
+                 })
+    }
+
+    /// Not private, so the logic check can hand it an answer without a run.
+    func testAlertEnded(_ id: String, sent: Bool, said: String) {
+        if sent { finishHandedOver(id, note: said) }
+        else { updateTile(id) { $0.turnNote = said.isEmpty ? AddPanel.notSentNote : said } }
+    }
+
+    /// (stage 3) Moblee looks again, by itself, at what was handed over to
+    /// another app (Handy, Chrome), when the owner comes back to its window
+    /// and every so often while one waits: the pack's own check of that one
+    /// item, which changes nothing. Never beside an add or Check again, which
+    /// write the same record; never in a practice run, which asks nothing of
+    /// the real Mac's tools.
+    private var rechecking: Set<String> = []
+    private var watchTicks = 0
+    func checkHandedOver() {
+        guard let pack, !Practice.on, !somethingRunning, !lookingAgain else { return }
+        let keys = Set((tiles + chosen).filter {
+            $0.kind == .item && $0.how == .handoff && $0.state == .handedOver && $0.openWord != "test"
+        }.map(\.key))
+        let asked = wikiGeneration
+        for key in keys where !rechecking.contains(key) {
+            rechecking.insert(key)
+            let token = EngineTask.newToken()
+            EngineTask.output(of: "/usr/bin/python3",
+                              [pack.appendingPathComponent("scripts/moblee-setup.py").path, "--check", "--only", key, "--progress"],
+                              home: home, timeout: 300, token: token) { [weak self] _, data in
+                // (stage 4b, cold review M1) A look at the wiki left behind
+                // touches nothing of the one open now: not its looks, not its cards.
+                guard let self, self.wikiGeneration == asked else { return }
+                self.rechecking.remove(key)
+                for line in String(data: data, encoding: .utf8)?.split(separator: "\n") ?? [] {
+                    if let obj = EngineTask.event(from: String(line), token: token) { self.recheckSaid(key, obj) }
+                }
+            }
+        }
+    }
+
+    /// One line of that check: a handed-over item it says works is Added.
+    func recheckSaid(_ key: String, _ e: EngineTask.Event) {
+        guard e["step"] as? String == key, e["state"] as? String == "ok" else { return }
+        for t in (tiles + chosen) where t.kind == .item && t.key == key && t.how == .handoff && t.state == .handedOver {
+            finishHandedOver(t.id)
+        }
+    }
+
+    /// (stage 4) The height the open add panel needs for all of it, its words
+    /// and its buttons, as it last measured itself; the window grows to hold
+    /// it (`RootContent.withPanel`).
+    @Published var panelNeeds: CGFloat = 0
+
+    /// (stage 4c, cold review N2) The Added panel's Quit and reopen Claude,
+    /// a secondary button with what quitting does said beside it. It is never
+    /// on Return, which presses Done: a Return meant to dismiss the panel must
+    /// not cut off a reply Claude is writing. Pressed, it quits and reopens
+    /// Claude and the panel closes, its work done.
+    func quitAndReopenClaude() {
+        reopenClaude()
+        closePanel()
+    }
+
+    /// Quit and reopen Claude, beside the Added panel's line that says Claude
+    /// must be opened again to see what was added, once the owner has been
+    /// told what quitting does and pressed it (`quitAndReopenClaude`). Claude is
+    /// asked to quit as its own Quit would, with the system's ordinary quit
+    /// request (it may ask the owner first, and may refuse), never forced; it
+    /// is opened again once it has gone. A practice run does nothing.
+    func reopenClaude() {
+        reopenAsked += 1
+        guard realRun else { return }
+        let id = "com.anthropic.claudefordesktop"
+        let ws = NSWorkspace.shared
+        guard let app = ws.urlForApplication(withBundleIdentifier: id) else { return }
+        let running = NSRunningApplication.runningApplications(withBundleIdentifier: id)
+        running.forEach { $0.terminate() }
+        func openWhenGone(_ tries: Int) {
+            if NSRunningApplication.runningApplications(withBundleIdentifier: id).isEmpty || tries == 0 {
+                if tries > 0 || running.isEmpty { ws.openApplication(at: app, configuration: NSWorkspace.OpenConfiguration()) }
+                return
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { MainActor.assumeIsolated { openWhenGone(tries - 1) } }
+        }
+        openWhenGone(running.isEmpty ? 1 : 40)
+    }
+
+    func closePanel() {
+        explaining = nil
+        addStage = .before
+    }
+
+    /// How many things are being added this moment, for "Adding 1 thing".
+    var runningCount: Int {
+        (tiles.filter { $0.state == .running }.map(\.id) + chosen.filter { $0.state == .running }.map(\.id))
+            .reduce(into: Set<String>()) { $0.insert($1) }.count
+    }
+
+    /// (stage 2, adding; review 2's first fault) An item handed to the black
+    /// window used to stay "Open again" for good when the window's add failed,
+    /// because the app only ever watched for success. The checklist's own
+    /// process is looked for every few seconds (`checklistAdding`): an item
+    /// seen being added there, and then no longer, that the record does not
+    /// call added, did not finish, and says so.
+    static let terminalDidNotFinish = "That did not finish. The black window says why; nothing is broken."
+    /// (stage 4b, screens H6) The same for an item put on the Mac with no
+    /// black window, which has no window to point at.
+    static let handoffDidNotFinish = "Moblee could not put it on your Mac. Nothing is broken. Try again, or send the details to your helper."
+    private var terminalSeen: Set<String> = []
+
+    /// Every item handed to the black window, settled against the checklist's
+    /// record and whether its process is running; the Added panel for the
+    /// first seen to be in place. True when one was. Not private, so that the
+    /// logic check can hand it a record and a reading without a Terminal.
+    @discardableResult
+    func settleHandedOver(status: [String: Bool], terminal: Bool) -> Bool {
+        var seen: [Tile] = []
+        for i in chosen.indices where settleTerminal(&chosen[i], status: status, terminal: terminal) { seen.append(chosen[i]) }
+        for i in tiles.indices where settleTerminal(&tiles[i], status: status, terminal: terminal) { seen.append(tiles[i]) }
+        if let first = seen.first { showAdded(first) }
+        return !seen.isEmpty
+    }
+
+    /// Settles one handed-over Terminal item; true when it has just been seen
+    /// to be added.
+    private func settleTerminal(_ t: inout Tile, status: [String: Bool], terminal: Bool) -> Bool {
+        guard t.kind == .item, t.how == .terminal, t.state == .handedOver else { return false }
+        if status[t.key] == true {
+            t.state = .done
+            terminalSeen.remove(t.id)
+            return true
+        }
+        if terminal { terminalSeen.insert(t.id) }
+        else if terminalSeen.remove(t.id) != nil { t.state = .failed; t.note = Self.terminalDidNotFinish }
+        return false
+    }
+
+    /// Something handed to the black window is in place: the Added panel, if
+    /// no other panel is open (drawing A-08).
+    private func showAdded(_ t: Tile) {
+        guard explaining == nil else { return }
+        explaining = t
+        addStage = .added
+    }
 
     private func readRequests() {
         guard let vault else { return }
@@ -1082,7 +1721,11 @@ final class HomeModel: ObservableObject {
             // keep what is already known about this asking; the same thing asked again on a
             // later date is a new asking and starts as waiting, even while the app is open
             if let old = tiles.first(where: { $0.id == t.id && $0.asked == t.asked }) {
-                t.state = old.state; t.note = old.note
+                t.state = old.state; t.note = old.note; t.restart = old.restart
+                // (stage 3) and what its run said while adding and handing over
+                t.progress = old.progress; t.carry = old.carry; t.openWord = old.openWord; t.urls = old.urls
+                t.appPath = old.appPath; t.turnLead = old.turnLead; t.turnThen = old.turnThen
+                t.turnNote = old.turnNote; t.addedNote = old.addedNote
                 if t.kind == .skill { t.detail = old.detail; t.files = old.files; t.body = old.body }
             }
             if t.kind == .job { Self.markAgain(&t, vault: vault, home: home) }
@@ -1117,11 +1760,12 @@ final class HomeModel: ObservableObject {
     private func describe(_ tile: Tile, then: (@MainActor () -> Void)? = nil) {
         guard let pack, let vault, !describing.contains(tile.id) else { return }
         describing.insert(tile.id)
+        let asked = wikiGeneration
         EngineTask.output(of: "/usr/bin/python3",
                           [pack.appendingPathComponent("scripts/add-made-skill.py").path, tile.key,
                            "--vault", vault.path, "--describe", "--json"],
                           home: home) { [weak self] _, data in
-            guard let self else { return }
+            guard let self, self.wikiGeneration == asked else { return }
             self.describing.remove(tile.id)
             guard let i = self.tiles.firstIndex(where: { $0.id == tile.id }) else { return }
             guard let info = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
@@ -1163,6 +1807,9 @@ final class HomeModel: ObservableObject {
     /// The tile the big button acts on: the first one that can simply be added.
     var nextTile: Tile? { tiles.first { $0.state == .waiting || $0.state == .failed } }
 
+    /// (stage 3) For the logic checks: one reading of the record, as the timer makes.
+    func refreshForTest() { refreshStates() }
+
     /// An item added in a Terminal window finishes out of the app's sight, so
     /// the saved state is looked at every few seconds.
     private func refreshStates() {
@@ -1174,8 +1821,13 @@ final class HomeModel: ObservableObject {
                        as? [String: Any]) ?? [:]).compactMapValues { $0 as? Bool }
         // (0.14.0) An item chosen on the Add more screen and finished in a
         // Terminal window is seen to be done the same way as a suggested one.
-        var newlyDone = false
-        for i in chosen.indices where chosen[i].state != .running && chosen[i].state != .done {
+        var newlyDone = settleHandedOver(status: status, terminal: terminal)
+        // (stage 3) Something put on the Mac and waiting for the owner elsewhere
+        // is finished by what Moblee itself sees (its own check, or the test
+        // reaching the phone), not by the record: alerts' record says "set up"
+        // the moment its code is written, before the phone has it.
+        func waitsForOwner(_ t: Tile) -> Bool { t.how == .handoff && t.state == .handedOver }
+        for i in chosen.indices where chosen[i].state != .running && chosen[i].state != .done && !waitsForOwner(chosen[i]) {
             if status[chosen[i].key] == true { chosen[i].state = .done; newlyDone = true }
             else if chosen[i].how.ownerFinishes, ownerSaidDone().contains(chosen[i].doneKey) { chosen[i].state = .done; newlyDone = true }
         }
@@ -1183,7 +1835,7 @@ final class HomeModel: ObservableObject {
         for i in tiles.indices where tiles[i].state != .running {
             switch tiles[i].kind {
             case .item:
-                if status[tiles[i].key] == true, tiles[i].state != .done { tiles[i].state = .done }
+                if status[tiles[i].key] == true, tiles[i].state != .done, !waitsForOwner(tiles[i]) { tiles[i].state = .done }
                 // Clicks inside Claude happen where neither Moblee nor the pack's
                 // check can see, so there the owner's word is what finishes it.
                 if tiles[i].how.ownerFinishes, tiles[i].state != .done,
@@ -1252,7 +1904,7 @@ final class HomeModel: ObservableObject {
         case unchecked   // switched on before 0.17.0: runs its job with no check
     }
 
-    static let jobChangedLine = "Your job changed. Switch it on again so it runs."
+    static let jobChangedLine = "Moblee paused it to be safe, because its program changed. Switch it on again to let it run."   // (0.18.0 review) "Your job changed" read as the owner's fault
     static let jobUncheckedLine = "Switch it on again so Moblee checks its files before each run."
 
     static func jobPin(_ key: String, vault: URL, home: URL) -> JobPin {
@@ -1305,7 +1957,8 @@ final class HomeModel: ObservableObject {
               (last["ok"] as? Bool) == false, (last["refused"] as? Bool) == true,
               let message = last["message"] as? String else { return "" }
         let first = message.components(separatedBy: ". ").first ?? message
-        let line = plain(first, limit: 110)
+        // (stage 4b, screens H5) The program's file name, said in words.
+        let line = plain(first, limit: 110).replacingOccurrences(of: "job.py", with: "its program")
         return line.isEmpty ? "" : (line.hasSuffix(".") ? line : line + ".")
     }
 
@@ -1345,6 +1998,10 @@ final class HomeModel: ObservableObject {
         if t.state == .done { t.state = .waiting; t.note = "" }
     }
 
+    private func markRestart(_ id: String) {
+        updateTile(id) { $0.restart = true }
+    }
+
     private func setState(_ id: String, _ s: TileState, note: String = "") {
         if let i = tiles.firstIndex(where: { $0.id == id }) {
             withAnimation(.spring(response: 0.4, dampingFraction: 0.75)) {
@@ -1362,12 +2019,20 @@ final class HomeModel: ObservableObject {
 
     // MARK: pressing a tile's button
 
-    func press(_ tile: Tile) {
+    func press(_ tile: Tile, confirmed: Bool = false) {
         // (0.15.1) Never beside Look again: both write the checklist's record.
         // The home screen's tiles reached here without asking, until 0.15.1.
         guard !lookingAgain else { return }
         switch (tile.kind, tile.how) {
-        case (.item, .silent): addSilently(tile)
+        case (.item, .silent):
+            // (stage 3) One press for what is small and free; Before first for
+            // the rest, which adds itself too once the owner presses Add there.
+            if confirmed || tile.small { addSilently(tile) }
+            else { explaining = tile; addStage = .before }
+        case (.item, .handoff):
+            if tile.state == .handedOver { explaining = tile; addStage = .yourTurn }
+            else if confirmed { addSilently(tile) }
+            else { explaining = tile; addStage = .before }
         case (.job, _): switchOnJob(tile)
         case (.skill, _):
             // Look at the draft again at this moment, so that what the owner is
@@ -1376,33 +2041,153 @@ final class HomeModel: ObservableObject {
                 guard let self, let fresh = self.tiles.first(where: { $0.id == tile.id }),
                       fresh.state != .blocked else { return }
                 self.explaining = fresh
+                self.addStage = .before
             }
-        default: explaining = tile        // a Terminal window or clicks: explain first
+        default:
+            // A Terminal window or clicks: the Before panel first. (0.18.0) One
+            // handed over already goes straight back to Your turn ("Open again").
+            explaining = tile
+            addStage = tile.state == .handedOver ? .yourTurn : .before
         }
     }
 
-    private func addSilently(_ tile: Tile) {
+    /// (stage 4b, cold review H2) Return on the home screen, on its top card:
+    /// the card's Before panel, always, and never the add itself. A click on
+    /// Add keeps its one press for a small item; Return, which an owner
+    /// coming back presses out of habit, only ever opens the panel, where Add
+    /// is pressed. A job is never switched on by Return either.
+    func openBefore(_ tile: Tile) {
+        guard !lookingAgain, tile.state == .waiting else { return }
+        if tile.kind == .skill { press(tile); return }     // a skill always shows it first
+        explaining = tile
+        addStage = .before
+    }
+
+    private func addSilently(_ tile: Tile, tries: Int = 0) {
         guard let pack, !lookingAgain else { return }
+        // (security read L1) Never beside the app's own look at something
+        // handed over: both write the checklist's record. That look takes a
+        // few seconds, so the add waits for it rather than racing it.
+        // (stage 4b, cold review M2) For as long as the look runs, with no
+        // count of tries: the look's own five-minute limit is the bound. Until
+        // now the add started beside it after sixty seconds.
+        let asked = wikiGeneration
+        if !rechecking.isEmpty {
+            setState(tile.id, .running)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
+                MainActor.assumeIsolated {
+                    guard let self, self.wikiGeneration == asked else { return }
+                    self.addSilently(tile, tries: tries + 1)
+                }
+            }
+            return
+        }
         setState(tile.id, .running)
         let t = EngineTask()
         tasks[tile.id] = t
         var worked = false
+        var waiting = false
         var why = ""
+        var restart = false
         t.run("/usr/bin/python3",
               [pack.appendingPathComponent("scripts/moblee-setup.py").path,
                "--only", tile.key, "--yes", "--progress"],
-              home: home,
-              onEvent: { e in
+              home: home, token: EngineTask.newToken(),
+              onEvent: { [weak self] e in
+                  // (0.18.0) The last line says whether Claude must be opened
+                  // again to see it, which only the black window said before.
+                  // (stage 3) The pack says it on a line of its own as well.
+                  if e["step"] as? String == "done", e["restart"] as? Bool == true { restart = true }
+                  if e["step"] as? String == "restart", e["state"] as? String == "needed" { restart = true }
                   guard e["step"] as? String == tile.key else { return }
-                  if e["state"] as? String == "ok" { worked = true }
-                  if e["state"] as? String == "fail" { why = Self.plain(e["detail"] as? String ?? "", limit: 160) }
-                  if e["state"] as? String == "unseen" { why = "Moblee cannot see whether this worked. Ask Claude to try it." }
+                  switch e["state"] as? String {
+                  case "ok": worked = true
+                  case "fail": why = Self.plain(e["detail"] as? String ?? "", limit: 160)
+                  case "unseen": why = "Moblee cannot see whether this worked. Ask Claude to try it."
+                  // (stage 3) What it is doing, in the pack's words, on the card and row.
+                  case "step": self?.setProgress(tile.id, e["words"] as? String ?? "")
+                  // (stage 3) Its part done, the owner's turn elsewhere: waiting,
+                  // which is never a failure. GitHub's code comes while its
+                  // sign-in still runs, and the run's end then says how it went.
+                  // (Security read M1) Only a hand-over this item may make counts.
+                  case "waiting":
+                      if self?.handOff(tile.id, e) == true { waiting = true }
+                  case "code": self?.handOff(tile.id, e)
+                  default: break
+                  }
               },
               onEnd: { [weak self] code in
-                  self?.tasks[tile.id] = nil
-                  if code == 0 && worked { self?.setState(tile.id, .done) }
-                  else { self?.setState(tile.id, .failed, note: why) }
+                  // (stage 4b, cold review M1) Every run's result carries the
+                  // wiki it ran for, and is dropped if the open wiki has changed.
+                  guard let self, self.wikiGeneration == asked else { return }
+                  self.addEnded(tile.id, code: code, worked: worked, waiting: waiting, restart: restart, why: why)
               })
+    }
+
+    /// (stage 4b, cold review M3) The runs that are only waiting for the
+    /// owner somewhere else, GitHub's sign-in above all, which waits up to
+    /// sixteen minutes for a code on GitHub's page: their cards are handed
+    /// over and their run is still going. Each can be stopped, and a quit
+    /// asks to stop them rather than being refused.
+    var waitingRuns: [Tile] {
+        (tiles + chosen).filter { $0.state == .handedOver && tasks[$0.id] != nil }
+    }
+
+    /// Whether everything that would refuse a quit is a waiting run.
+    var onlyWaitingRunsBusy: Bool {
+        guard !waitingRuns.isEmpty, !lookingAgain, !addingInTerminal, rechecking.isEmpty else { return false }
+        let waitingIds = Set(waitingRuns.map(\.id))
+        let running = (tiles + chosen).contains { $0.state == .running }
+        return !running && tasks.keys.allSatisfy { waitingIds.contains($0) }
+    }
+
+    /// Runs the owner stopped, whose ending is not a failure.
+    private var stoppedByOwner: Set<String> = []
+
+    /// Stop on Your turn: the run is ended with what it started (the pack's
+    /// script and GitHub's tool under it); the card goes back to waiting,
+    /// with nothing said against it. Nothing on the Mac is undone or removed.
+    func stopWaitingRun(_ id: String) {
+        guard let t = tasks[id] else { return }
+        stoppedByOwner.insert(id)
+        if explaining?.id == id { closePanel() }
+        t.stop()
+    }
+
+    func stopEveryWaitingRun() { for t in waitingRuns { stopWaitingRun(t.id) } }
+
+    /// What the quit question names: "the GitHub sign-in", or the thing.
+    var waitingRunsSaid: String {
+        let names = waitingRuns.map { $0.key == "github" ? "the GitHub sign-in" : "adding \(AddPanel.shortTitle($0))" }
+        return names.count <= 1 ? (names.first ?? "") : names.dropLast().joined(separator: ", ") + " and " + names.last!
+    }
+
+    /// How a run with no window ended. Not private, so the logic check can
+    /// end one without a run.
+    func addEnded(_ id: String, code: Int32, worked: Bool, waiting: Bool, restart: Bool, why: String) {
+        tasks[id] = nil
+        if stoppedByOwner.remove(id) != nil && !worked {
+            // Stopped on purpose: back to where it was before Add, not failed.
+            if explaining?.id == id { closePanel() }
+            setState(id, .waiting)
+            updateTile(id) { $0.progress = ""; $0.carry = ""; $0.turnNote = "" }
+            return
+        }
+        if (worked || waiting) && restart { markRestart(id) }
+        let handedOver = (tiles + chosen).contains { $0.id == id && $0.state == .handedOver }
+        if code == 0 && worked {
+            // Seen to work. Where Your turn was showing (GitHub's code), it
+            // turns to Added in place.
+            if handedOver || explaining?.id == id { finishHandedOver(id) } else { setState(id, .done) }
+            updateTile(id) { $0.progress = "" }
+        } else if code == 0 && waiting {
+            updateTile(id) { $0.progress = "" }       // waits for the owner; handOff drew Your turn
+        } else {
+            if explaining?.id == id && addStage == .yourTurn { closePanel() }
+            let noWindow = (tiles + chosen).contains { $0.id == id && $0.how == .handoff }
+            setState(id, .failed, note: why.isEmpty && noWindow ? Self.handoffDidNotFinish : why)
+            updateTile(id) { $0.progress = "" }
+        }
     }
 
     /// (0.12.0) Switch a built thing's scheduled job on: the pack's own script
@@ -1411,11 +2196,12 @@ final class HomeModel: ObservableObject {
     private func switchOnJob(_ tile: Tile) {
         guard let pack, let vault, Self.safeName(tile.key) else { return }
         setState(tile.id, .running)
+        let asked = wikiGeneration
         EngineTask.output(of: "/usr/bin/python3",
                           [pack.appendingPathComponent("scripts/job-switch.py").path,
                            "--vault", vault.path, "--name", tile.key, "--on", "--json"],
                           home: home) { [weak self] code, data in
-            guard let self else { return }
+            guard let self, self.wikiGeneration == asked else { return }
             var why = "It could not be switched on. Tell Claude."
             if let parsed = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                let w = parsed["why"] as? String, !w.isEmpty {
@@ -1429,10 +2215,12 @@ final class HomeModel: ObservableObject {
     func addSkill(_ tile: Tile) {
         guard let pack, let vault else { return }
         setState(tile.id, .running)
+        let asked = wikiGeneration
         EngineTask.output(of: "/usr/bin/python3",
                           [pack.appendingPathComponent("scripts/add-made-skill.py").path, tile.key,
                            "--vault", vault.path, "--yes"],
                           home: home) { [weak self] code, _ in
+            guard self?.wikiGeneration == asked else { return }
             if code == 0 { self?.setState(tile.id, .done) }
             else { self?.setState(tile.id, .failed, note: "It could not be added. Tell Claude.") }
         }

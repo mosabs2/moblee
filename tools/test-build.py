@@ -921,6 +921,7 @@ def test_publish_share_sweep(root: Path, vault: Path) -> None:
 def test_job_switch(root: Path, vault: Path) -> None:
     print("job-switch")
     env = dict(os.environ, HOME=str(root / "switch-home"))
+    env.pop("CLAUDECODE", None)          # (0.18.0 review) --on refuses a run Claude Code started
     (root / "switch-home").mkdir(exist_ok=True)
     sw = [PY, str(PKG / "scripts" / "job-switch.py"), "--vault", str(vault)]
     r = subprocess.run(sw + ["--name", "demo-thing", "--status", "--json"], env=env, capture_output=True, text=True, timeout=60)
@@ -992,8 +993,12 @@ def test_job_pins(root: Path, vault: Path) -> None:
     print("job pins")
     home = root / "pin-home"
     home.mkdir(exist_ok=True)
-    stubs = fake_launchctl(root / "pin-stubs")
-    env = dict(os.environ, HOME=str(home), PATH=f"{stubs}:{os.environ.get('PATH', '')}")
+    # (0.18.0) A practice run asks only a stand-in named in
+    # MOBLEE_PRACTICE_LAUNCHCTL that is a plain file inside the pretend home.
+    stubs = fake_launchctl(home / "pin-stubs")
+    env = dict(os.environ, HOME=str(home), PATH=f"{stubs}:{os.environ.get('PATH', '')}",
+               MOBLEE_PRACTICE_LAUNCHCTL=str(stubs / "launchctl"))
+    env.pop("CLAUDECODE", None)          # (0.18.0 review) --on refuses a run Claude Code started
     sw = [PY, str(PKG / "scripts" / "job-switch.py"), "--vault", str(vault)]
     app = vault / "apps" / "demo-thing"
     r = subprocess.run(sw + ["--name", "demo-thing", "--on", "--json"], env=env, capture_output=True, text=True, timeout=180)

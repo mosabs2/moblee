@@ -47,6 +47,9 @@ final class InstallRun: ObservableObject {
     @Published var needsCommit = false
     /// Set when a step finished but something inside it did not (v0.9.2).
     @Published var partial = false
+    /// (stage 4b, screens H3) Which steps did not wholly finish, so the list
+    /// can show which, where nine green ticks sat under "did not finish".
+    @Published var partialSteps: Set<String> = []
 
     /// Steps whose failure the engine itself carries on past.
     private var softSteps: Set<String> = ["skills"]
@@ -67,23 +70,26 @@ final class InstallRun: ObservableObject {
             Item(key: "folder", symbol: "folder.fill", label: "Your wiki"),
             Item(key: "tools", symbol: "wrench.adjustable.fill", label: "Its tools"),
             Item(key: "history", symbol: "clock.arrow.circlepath", label: "Its history"),
-            Item(key: "safety", symbol: "lock.shield.fill", label: "The guard"),
+            Item(key: "safety", symbol: "lock.shield.fill", label: "The safety guard"),
             Item(key: "skills", symbol: "graduationcap.fill", label: skills),
-            Item(key: "finish", symbol: "checkmark.seal.fill", label: "Finishing"),
+            Item(key: "finish", symbol: "checkmark.seal.fill", label: "Saving it all"),
         ]
     }
 
     static func updateItems() -> [Item] {
         [
-            Item(key: "tools", symbol: "wrench.adjustable.fill", label: "Tools"),
-            Item(key: "gate", symbol: "checkmark.shield.fill", label: "The gate"),
-            Item(key: "skills", symbol: "graduationcap.fill", label: "Skills"),
-            Item(key: "safety", symbol: "lock.shield.fill", label: "The guard"),
-            Item(key: "rules", symbol: "list.bullet.rectangle.fill", label: "The rules"),
+            // (stage 4b, screens M4 and M6) In plain words, and one name for
+            // the guard: "The gate" was the commit check, which is a check on
+            // each save, and sat beside "The guard" as if it were another.
+            Item(key: "tools", symbol: "wrench.adjustable.fill", label: "Its tools"),
+            Item(key: "gate", symbol: "checkmark.shield.fill", label: "The check on each save"),
+            Item(key: "skills", symbol: "graduationcap.fill", label: "Its skills"),
+            Item(key: "safety", symbol: "lock.shield.fill", label: "The safety guard"),
+            Item(key: "rules", symbol: "list.bullet.rectangle.fill", label: "Your assistant's instructions"),
             Item(key: "pages", symbol: "doc.text.fill", label: "New pages"),
-            Item(key: "weekly", symbol: "calendar", label: "Weekly check"),
-            Item(key: "lessons", symbol: "lightbulb.fill", label: "Lessons"),
-            Item(key: "finish", symbol: "checkmark.seal.fill", label: "Finishing"),
+            Item(key: "weekly", symbol: "calendar", label: "A weekly check-up"),
+            Item(key: "lessons", symbol: "lightbulb.fill", label: "The learning path"),
+            Item(key: "finish", symbol: "checkmark.seal.fill", label: "Saving it all"),
         ]
     }
 
@@ -113,7 +119,37 @@ final class InstallRun: ObservableObject {
         }
     }
 
-    private func begin(home: URL, bundledPack: URL, fallbackVault: String,
+    /// (next release) Taking on a wiki that is already on this Mac: the pack's
+    /// own scripts/existing-wiki.py, from the settled pack, which gives the
+    /// wiki a history of its own first and then runs the updater over it. The
+    /// tiles are the history and then the updater's own nine.
+    static func adoptItems() -> [Item] {
+        [Item(key: "history", symbol: "clock.arrow.circlepath", label: "Its history")] + updateItems()
+    }
+
+    /// The arguments the adopt run is started with, after the script's own
+    /// path. Kept here so the logic check can ask for them without a run.
+    static func adoptArguments(vault: URL, assistant: Assistant, stopOldActions: Bool) -> [String] {
+        ["adopt", "--vault", vault.path, "--assistant", assistant.rawValue]
+            + (stopOldActions ? ["--stop-old-actions"] : []) + ["--progress"]
+    }
+
+    func startAdopt(home: URL, vault: URL, bundledPack: URL, assistant: Assistant, stopOldActions: Bool) {
+        guard phase != .running else { return }
+        items = InstallRun.adoptItems()
+        softSteps = []
+        oldWikiJobs = nil
+        begin(home: home, bundledPack: bundledPack, fallbackVault: vault.path, executable: "/usr/bin/python3") { pack in
+            [pack.appendingPathComponent("scripts/existing-wiki.py").path]
+                + InstallRun.adoptArguments(vault: vault, assistant: assistant, stopOldActions: stopOldActions)
+        }
+    }
+
+    /// (next release) What the adopt run said about the wiki used before: the
+    /// scheduled jobs that still name it, if any. Nil when nothing was said.
+    @Published var oldWikiJobs: String?
+
+    private func begin(home: URL, bundledPack: URL, fallbackVault: String, executable: String = "/bin/bash",
                        arguments: (URL) -> [String]) {
         phase = .running
         vaultPath = nil
@@ -123,6 +159,7 @@ final class InstallRun: ObservableObject {
         // would tell them about something that had just been put right.
         needsCommit = false
         partial = false
+        partialSteps = []
         self.home = home
         diaryURL = home.appendingPathComponent(".config/moblee/install-diary.txt")
 
@@ -136,7 +173,7 @@ final class InstallRun: ObservableObject {
         let t = EngineTask()
         task = t
         lastArguments = arguments(pack)
-        t.run("/bin/bash", lastArguments, home: home,
+        t.run(executable, lastArguments, home: home,
               onEvent: { [weak self] e in self?.handle(e) },
               onEnd: { [weak self] code in self?.ended(code: code, fallbackVault: fallbackVault) })
     }
@@ -189,6 +226,15 @@ final class InstallRun: ObservableObject {
             if let v = obj["vault"] as? String { vaultPath = v }
             return
         }
+        if step == "old-wiki" {
+            // (next release) Not a counted step and it has no tile: what the
+            // adopt run found about the wiki used before. Only the scheduled
+            // jobs that still name it are kept, for the finished screen to say.
+            if state == "jobs", let names = obj["names"] as? String, !names.isEmpty {
+                oldWikiJobs = String(names.prefix(200))
+            }
+            return
+        }
         if step == "trust" {
             // Not one of the counted steps, and it has no tile. Any other state
             // under this name is ignored, like any other line not understood.
@@ -225,6 +271,7 @@ final class InstallRun: ObservableObject {
                 // piece of work used to do.
                 set(step, .done)
                 partial = true
+                partialSteps.insert(step)
             case "needs-commit":
                 // The step's work is on disk, so the tile is not red; the run as
                 // a whole is not a finish, so `ended` must not green everything.

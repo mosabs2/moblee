@@ -766,7 +766,7 @@ final class Clinic: ObservableObject {
         case .finished(let done):
             let where_ = done.savedAs == nil
                 ? "The report could not be saved, so photograph this screen and send the photograph."
-                : "The report is saved in your wiki's raw folder."
+                : "The report is saved in your wiki's inbox."
             switch done.card.state {
             case "healthy":
                 return "Your wiki looks healthy. " + where_
@@ -779,8 +779,8 @@ final class Clinic: ObservableObject {
         case .noWiki:
             return "Moblee has not made your wiki yet, so there is nothing to check."
         case .couldNotCheck(let trouble, let savedAs):
-            let kept = savedAs == nil ? "" : " A note is saved in your raw folder: "
-                + "send it to whoever looks after Moblee for you."
+            // (0.18.0 review) A report, as the button calls it, and how to send it.
+            let kept = savedAs == nil ? "" : " A report is saved in your wiki's inbox. " + sendIt
             switch trouble {
             case .noCheckup:
                 return "This Moblee cannot find its own check-up, so your wiki was not checked. "
@@ -812,14 +812,22 @@ final class Clinic: ObservableObject {
 
     /// The small line under the card: what to do with the file. Nobody is named:
     /// Moblee is a public product and the person who looks after it differs.
-    static let sendIt = "Send that file to whoever looks after Moblee for you."
+    /// (stage 4c, screens M10) Tied to the button that shows the file, and
+    /// said only when there is something to get help with.
+    /// (0.18.0 review) Says how: "send that file to whoever looks after
+    /// Moblee" gave no way to do it.
+    static let sendIt = "To get help, press Show the report. Then drag the file it shows into an email to the person who helps you with Moblee."
 
     /// The quiet words under the big button, where there are any. Only a saved
     /// report has somewhere to go.
+    ///
+    /// (0.18.0) "Show me the file" until now: the button says which file. It
+    /// is a plain button beside Done now rather than quiet words under it.
+    static let reportTitle = "Show the report"
     static func quietWords(for state: State) -> String? {
         switch state {
-        case .finished(let done): return done.savedAs == nil ? nil : "Show me the file"
-        case .couldNotCheck(_, let savedAs): return savedAs == nil ? nil : "Show me the file"
+        case .finished(let done): return done.savedAs == nil ? nil : reportTitle
+        case .couldNotCheck(_, let savedAs): return savedAs == nil ? nil : reportTitle
         default: return nil
         }
     }

@@ -909,8 +909,13 @@ case_old_job() {
   mkdir -p "$agents"
   cp "$app/com.moblee.tides.plist" "$agents/com.moblee.tides.plist"   # as 0.16.1 switched it on
   launchctl_stub "$HOME_DIR/bin"
+  # (stage 3) The scheduler helpers no longer take launchctl from the PATH:
+  # under a pretend home they ask only a stand-in named here, a plain file
+  # inside that home, and never the Mac's own.
   PATH="$HOME_DIR/bin:$PATH"
+  export MOBLEE_PRACTICE_LAUNCHCTL="$HOME_DIR/bin/launchctl"
   run_update "$HOME_DIR" "$SBX"; local rc=$RC
+  unset MOBLEE_PRACTICE_LAUNCHCTL
   PATH="$was_path"
   same "$rc" "0" "the updater exits cleanly over a wiki with a job switched on before 0.17.0"
   local rt; rt="$(runtime_of "$HOME_DIR" "$(cat "$PACKAGE_ROOT/VERSION")")"

@@ -1053,7 +1053,7 @@ def prove_codex_guard(guard: Path, vault: Path) -> None:
 
 
 PROVE_LINE = ("python3 scripts/moblee-doctor.py --prove-guard (run from the Moblee folder; "
-              "in the Moblee app, press Prove the guard). It uses a little of your ChatGPT "
+              "in the Moblee app, open Settings and press Test the guard…). It uses a little of your ChatGPT "
               "allowance.")
 
 

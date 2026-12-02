@@ -40,13 +40,15 @@ From v0.8.1 the skills step also moves an old `get-started` skill aside. That sk
 4. Empty the Bin: two-finger click the Bin in the Dock, Empty Bin. Anything else in the Bin goes too.
 5. Download the newest `Moblee-<version>.zip` from the Releases page (`Moblee-0.15.1.zip` or later).
 6. Open Downloads, double-click the zip, then double-click Moblee; click Open if your Mac asks.
-7. Moblee asks to move itself to Applications: click Move it there. Done.
+7. Moblee asks to move itself to Applications: click Move to Applications. Done.
 
 From then on, updates are the Install button above, and nothing is ever removed by hand again. It offers to take the place of the older one in Applications. When the app carries a newer Moblee than your wiki has, it opens with the sentence "A newer Moblee is ready for your wiki.", the two version numbers, and the line "Your pages are not touched." Press Update. The update is shown as nine pictures that light up in turn: tools, the gate, skills, the guard, the rules, new pages, the weekly check, lessons, and finishing. When it says "Your wiki is up to date.", press Done.
 
 The app runs the pack's own `scripts/update.sh` underneath, so everything in the section above holds for it. It asks no questions. If you already have the weekly health check or the learning path, they are refreshed; if you do not, an update run this way does not add them, and each can be added later (`docs/10-connections.md`). If the update stops, the app says "The update stopped. Nothing of yours was changed." The updater is safe to run again, and running it in Terminal, as described below, prints the message that says why it stopped. With ChatGPT, the Trust step described further down still applies after an update made this way.
 
 The Terminal route below does the same update and always works.
+
+**A wiki that arrived from another Mac.** The app knows your wiki by a note on this Mac (`~/.config/moblee/vault-path`) that sync does not carry, so on a second Mac it does not see the synced wiki as yours until you say so. Press **Use my wiki** on the app's first screen. If this Mac already uses another wiki, open the More menu at the top of the home screen, choose **Settings…**, then press **Switch wiki…** (`docs/02-install.md`). Underneath it runs this same updater, after first giving the wiki a history of its own on this Mac. From Terminal, the updater alone does the same for a wiki that already has a history (`bash scripts/update.sh <wiki>`); for a synced wiki, which has none, use `python3 scripts/existing-wiki.py adopt --vault <wiki> --assistant <claude|chatgpt|both>` from the Moblee folder, which saves the wiki as it arrived before anything in it changes.
 
 ## The Terminal route
 
@@ -84,7 +86,7 @@ Whether or not the steps were needed, prove the guard with the check-up, from th
 python3 scripts/moblee-doctor.py --prove-guard
 ```
 
-In the Moblee app, press Prove the guard on the home screen. The proof asks ChatGPT's agent to remove a folder and delete a page in a scratch wiki, away from your own, and reports the guard as proved only if it was refused. It uses a little of your ChatGPT allowance. `docs/09-safety.md` says more.
+In the Moblee app, open Settings (press Command and comma) and press "Test the guard…". The proof asks ChatGPT's agent to remove a folder and delete a page in a scratch wiki, away from your own, and reports the guard as proved only if it was refused. It uses a little of your ChatGPT allowance. `docs/09-safety.md` says more.
 
 ## Changing which assistant the wiki is for
 

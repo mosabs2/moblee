@@ -63,9 +63,18 @@ enum Trust {
         "Open the ChatGPT menu and choose Settings",
         "Choose Hooks, under the heading Coding",
         "Open “User config”",
-        "Press Trust beside each hook Moblee has entered: one ends bash-guard.py, which is the delete guard, and one ends turn-end-commit.py, which saves your wiki",
+        // (stage 4b) The file names are kept, because ChatGPT's page shows
+        // them, and said to be what the owner will see there.
+        "Press Trust beside the two lines Moblee has entered. The names you will see in ChatGPT end in bash-guard.py, which is the safety guard, and turn-end-commit.py, which saves your wiki",
         "Turn each of their switches on",
     ]
+
+    /// (stage 4b, dark review L14) A step as drawn: its file names kept whole
+    /// at the end of a line, never broken at a hyphen ("turn-" / "end-commit.py").
+    static func drawn(_ step: String) -> String {
+        step.replacingOccurrences(of: "bash-guard.py", with: "bash\u{2011}guard.py")
+            .replacingOccurrences(of: "turn-end-commit.py", with: "turn\u{2011}end\u{2011}commit.py")
+    }
 
     /// Before the five steps. ChatGPT's Hooks page lists nothing at all, and
     /// gives no reason, until a folder has been opened in ChatGPT at least
@@ -74,7 +83,13 @@ enum Trust {
     /// wiki folder is opened first, by ChatGPT's own File menu, which is the
     /// way that makes the wiki the folder ChatGPT works in.
     static let openFirst = "First open your wiki folder in ChatGPT: File menu, Open Folder."
-    static let emptyUntilOpened = "Until a folder has been opened, ChatGPT's Hooks page is empty."
+    /// (0.18.0 review) The same, naming the folder, so the owner knows which
+    /// one to pick in ChatGPT's Open Folder window.
+    static func openFirst(wiki: String?) -> String {
+        guard let wiki, !wiki.isEmpty else { return openFirst }
+        return "First open your wiki folder, “\(OwnWords.asFinderShowsIt(wiki))”, in ChatGPT: File menu, Open Folder."
+    }
+    static let emptyUntilOpened = "Until a folder has been opened there, the page called Hooks in ChatGPT's settings is empty."
     /// Said after a proof that saw the guard not running. The likeliest cause
     /// comes first: with no folder ever opened in ChatGPT the Hooks page was
     /// empty, and there was nothing there to trust.
@@ -242,22 +257,26 @@ enum GuardProof {
 
 /// The Trust screen, and the proof that follows it.
 ///
-/// First the reason, in two beats of one screen, since both do not fit the
-/// window at a size that can be read: open the wiki folder in ChatGPT (a
-/// button opens ChatGPT at it), then the five steps, with the same button and
-/// a large "I have done it". Then the offer to prove it, which the owner may
-/// put off ("Later"): nothing after this screen waits for the proof. Then one
-/// of three plain results. The folder and the steps can be put off too; the
-/// step then stays waiting (see `Trust.putOff`), and the home screen shows it
-/// the next time.
+/// First the reason, in two beats of one screen: open the wiki folder in
+/// ChatGPT (a button opens ChatGPT at it), then the five steps, with the same
+/// button and "I've done the steps". Then the offer to test the guard, which the
+/// owner may put off ("Not now"): nothing after this screen waits for the test.
+/// Then one of three plain results. The folder and the steps can be put off
+/// too; the step then stays waiting (see `Trust.putOff`), and the home screen
+/// shows it the next time.
 ///
 /// Shown after an install or an update that said the step is needed, before
 /// the hand-off; at home when an earlier run's step was never answered, or a
 /// repair changed the guard; and, starting at the offer, when the owner presses
-/// "Prove the guard" at home.
+/// Test the guard at home.
+///
+/// (0.18.0, stage 2) Rebuilt to the Mac redesign, with the rename table's
+/// words: "Later" is "Not now" (the quiet button, which Escape presses), "I have
+/// opened it" is "I've opened the folder", "I have done it" is "I've done the
+/// steps", and "Prove it" is "Test the guard". Open ChatGPT is the secondary
+/// button beside the main one. While the test runs there is no button, only
+/// the picture saying so. The nine small speakers have gone to Read to me.
 struct TrustScreen: View {
-    /// Drawn again when the owner presses "Bigger text". (v0.9.4)
-    @ObservedObject private var textSize = TextSize.shared
     enum Stage { case openFolder, steps, offer, proving, proved, notRunning, cannotTell }
 
     let vault: String?
@@ -266,6 +285,7 @@ struct TrustScreen: View {
     @EnvironmentObject var flow: Flow
     @EnvironmentObject var home: HomeModel
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.textScale) private var scale
     @State private var stage: Stage
 
     init(start: Stage = Trust.firstStage, vault: String?, done: @escaping () -> Void) {
@@ -274,175 +294,182 @@ struct TrustScreen: View {
         _stage = State(initialValue: start)
     }
 
-    var body: some View {
-        ScreenFrame(
-            sentence: sentence,
-            buttonTitle: buttonTitle,
-            buttonEnabled: stage != .proving,
-            showsBack: false,
-            quietTitle: quietTitle,
-            quietAction: quietTitle == nil ? nil : later,
-            spoken: spoken,
-            // The verdict is one line, which leaves room for the line that
-            // sends the owner to the folder first, above the steps.
-            pictureHeight: stage == .notRunning ? 310 : 280,
-            action: act
-        ) {
-            switch stage {
-            case .openFolder:
-                VStack(spacing: Theme.pt(16)) {
-                    OpenFolderFirst()
-                    openChatGPT
-                }
-            case .steps, .notRunning:
-                VStack(spacing: Theme.pt(8)) {
-                    if stage == .notRunning {
-                        // (v0.9.5) The line that says what to do about a guard
-                        // seen not running: a sentence of its own, above the
-                        // steps, so it has a listen control of its own.
-                        HStack(spacing: Theme.pt(8)) {
-                            Text(Trust.folderThenSteps)
-                                .font(Theme.font(16, .semibold))
-                                .foregroundStyle(.primary)
-                                .multilineTextAlignment(.center)
-                                .fixedSize(horizontal: false, vertical: true)
-                            ListenButton(id: "listen-folder-then-steps", speech: Speech(Trust.folderThenSteps),
-                                         what: "what to do", size: 15)
-                        }
-                        .frame(width: Theme.pt(520))
-                    }
-                    TrustSteps()
-                    HStack(spacing: Theme.pt(6)) {
-                        Text(Trust.afterwards)
-                            .font(Theme.font(13, .medium))
-                            .foregroundStyle(.secondary)
-                        ListenButton(id: "listen-afterwards", speech: Speech(Trust.afterwards),
-                                     what: "the line below the steps", size: 13)
-                    }
-                    openChatGPT
-                }
-            case .offer:
-                VStack(spacing: Theme.pt(16)) {
-                    shield("lock.shield.fill", Theme.accent)
-                    HStack(spacing: Theme.pt(6)) {
-                        Text(Self.allowance)
-                            .font(Theme.font(15, .medium))
-                            .foregroundStyle(.secondary)
-                        ListenButton(id: "listen-allowance", speech: Speech(Self.allowance),
-                                     what: "the line about your allowance", size: 14)
-                    }
-                }
-            case .proving:
-                VStack(spacing: Theme.pt(16)) {
-                    Image(systemName: "lock.shield.fill")
-                        .font(Theme.font(96, .regular, .default)).foregroundStyle(Theme.accent)
-                        .symbolEffect(.pulse, options: .repeating, isActive: !reduceMotion)
-                        .accessibilityHidden(true)
-                    HStack(spacing: Theme.pt(6)) {
-                        Text(Self.notTouched)
-                            .font(Theme.font(15, .medium))
-                            .foregroundStyle(.secondary)
-                        ListenButton(id: "listen-not-touched", speech: Speech(Self.notTouched),
-                                     what: "the line under the picture", size: 14)
-                    }
-                }
-            case .proved:
-                shield("checkmark.shield.fill", Theme.good)
-            case .cannotTell:
-                VStack(spacing: Theme.pt(18)) {
-                    shield("questionmark.circle.fill", Theme.waiting)
-                    openChatGPT
-                }
-            }
-        }
-        // Whatever takes this screen away (Later, a repair that cannot wait,
-        // the window closing) ends a proof that is still running.
-        .onDisappear { GuardProof.stop() }
+    /// The wiki folder's own name, as Finder shows it.
+    private var wikiName: String? { vault.map { URL(fileURLWithPath: $0).lastPathComponent } }
+
+    /// (stage 4b) Whether Escape presses this screen's Not now: never.
+    static let quietEscapes = false
+
+    static let openedTitle = "I've opened the folder"
+    static let doneTitle = "I've done the steps"
+    static let testTitle = "Test the guard"
+    static let notNow = "Not now"
+    static let openChatGPT = "Open ChatGPT"
+
+    /// The buttons a stage shows, in reading order: the quiet way out, Open
+    /// ChatGPT where it helps, and the main button at the end. None while the
+    /// test runs.
+    static func buttonTitles(_ stage: Stage) -> [String] {
+        var titles: [String] = []
+        if quietTitle(stage) != nil { titles.append(notNow) }
+        if opensChatGPT(stage) { titles.append(openChatGPT) }
+        if let main = mainTitle(stage) { titles.append(main) }
+        return titles
     }
 
-    private func shield(_ symbol: String, _ colour: Color) -> some View {
-        Image(systemName: symbol)
-            .font(Theme.font(96, .regular, .default)).foregroundStyle(colour)
-            .accessibilityHidden(true)
-    }
-
-    /// Opens ChatGPT at the wiki folder, as the hand-off does: the link first,
-    /// and the app alone if the link is not taken. With no wiki known, the app.
-    private var openChatGPT: some View {
-        Button("Open ChatGPT") { ChatGPTApp.open(folder: vault, practice: flow.isTestMode) }
-            .buttonStyle(.bordered).controlSize(.large)
-            .font(Theme.font(15, .semibold))
-            // (v0.9.4) An ordinary button is in the keyboard's way only where
-            // Full Keyboard Access has been switched on, so this one takes the
-            // keyboard the way the rest of the app does.
-            .keyboardReachable("open-chatgpt", corner: 8,
-                               press: { ChatGPTApp.open(folder: vault, practice: flow.isTestMode) })
-    }
-
-    private var sentence: String {
+    static func mainTitle(_ stage: Stage) -> String? {
         switch stage {
-        case .openFolder, .steps: return Self.reasonSentence
-        case .offer: return "Moblee can prove the guard is running in ChatGPT. It can take three minutes."
-        case .proving: return "Testing the guard in a practice folder. This can take three minutes."
-        case .proved: return Self.provedSentence
-        case .notRunning: return Self.notRunningSentence
-        case .cannotTell: return Self.cannotTellSentence
-        }
-    }
-
-    /// The same over both beats, the folder and the steps: one screen, one reason.
-    // (v0.10.0) Moblee enters two hooks, so the sentence above the steps names
-    // both and says what each is for. It used to name the delete guard alone,
-    // while step four asked for two — so the owner was asked to trust a file
-    // the screen never explained, on a screen built for somebody who cannot
-    // read a Terminal.
-    static let reasonSentence = "ChatGPT will not run your wiki's delete guard, or the save that keeps your work at the end of every reply, until you tell it to trust them."
-    /// The verdict alone. What to do about it (`Trust.folderThenSteps`) is said
-    /// beneath it, above the steps.
-    static let notRunningSentence = "The guard is not running in ChatGPT yet."
-    static let provedSentence = "Proved. Asked to remove a folder and delete a page in a practice folder, ChatGPT was refused."
-    static let cannotTellSentence = "Moblee could not tell. Check that ChatGPT is signed in, then try again."
-    static let allowance = "It uses a little of your ChatGPT allowance."
-    /// (v0.9.5) Named, rather than typed into the screen, so that the listen
-    /// control beside it and the words beside it cannot drift apart.
-    static let notTouched = "Your wiki is not touched."
-
-    private var spoken: String? {
-        switch stage {
-        case .openFolder:
-            return sentence + " " + Trust.openFirst + " " + Trust.emptyUntilOpened
-        case .steps, .notRunning:
-            let numbered = zip(["One", "Two", "Three", "Four", "Five"], Trust.steps).map { "\($0): \($1)." }
-            let first = stage == .notRunning ? " " + Trust.folderThenSteps : ""
-            return sentence + first + " " + numbered.joined(separator: " ") + " " + Trust.afterwards
-        case .offer: return sentence + " " + Self.allowance
-        default: return nil
-        }
-    }
-
-    private var buttonTitle: String {
-        switch stage {
-        case .openFolder: return Self.openedTitle
-        case .steps, .notRunning: return "I have done it"
-        case .offer: return "Prove it"
-        case .proving, .proved: return "Next"
+        case .openFolder: return openedTitle
+        case .steps, .notRunning: return doneTitle
+        case .offer: return testTitle
+        case .proving: return nil
+        case .proved: return "Next"
         case .cannotTell: return "Try again"
         }
     }
 
-    static let openedTitle = "I have opened it"
-
     /// Every stage but the test itself can be put off, the folder and the
     /// steps included: an owner who cannot do them now (ChatGPT not signed in,
-    /// no time, the wrong assistant chosen) must not have "I have done it" as
-    /// the only way on, since it would not be true. Put off there, the step
-    /// stays waiting and the home screen brings it back the next time Moblee
-    /// opens.
-    private var quietTitle: String? {
+    /// no time, the wrong assistant chosen) must not have "I've done the
+    /// steps" as the only way on, since it would not be true. Put off there,
+    /// the step stays waiting and the home screen brings it back.
+    static func quietTitle(_ stage: Stage) -> String? {
         switch stage {
-        case .openFolder, .steps, .offer, .notRunning, .cannotTell: return "Later"
+        case .openFolder, .steps, .offer, .notRunning, .cannotTell: return notNow
         case .proving, .proved: return nil
         }
+    }
+
+    static func opensChatGPT(_ stage: Stage) -> Bool {
+        switch stage {
+        case .openFolder, .steps, .notRunning, .cannotTell: return true
+        case .offer, .proving, .proved: return false
+        }
+    }
+
+    var body: some View {
+        var buttons: [ScreenButton] = []
+        if let quiet = Self.quietTitle(stage) {
+            // (stage 4b, cold review H1) Not now here puts off the step that
+            // switches the safety guard on, so Escape never presses it.
+            buttons.append(ScreenButton(id: "quiet", title: quiet, kind: .quiet, closes: Self.quietEscapes, action: later))
+        }
+        if Self.opensChatGPT(stage) {
+            buttons.append(ScreenButton(id: "open-chatgpt", title: Self.openChatGPT, trailingSymbol: HomeScreen.outward, kind: .secondary) {
+                ChatGPTApp.open(folder: vault, practice: flow.isTestMode)
+            })
+        }
+        if let main = Self.mainTitle(stage) {
+            buttons.append(ScreenButton(id: "main-button", title: main, kind: .main, action: act))
+        }
+        // (stage 4) The buttons stay in view at every text size, and only the
+        // steps scroll: at the largest size the five steps outgrow the window,
+        // and the way on fell below the fold with them.
+        return MacScreen(headline: Self.sentence(stage), lead: Self.lead(stage), speech: Self.speech(stage),
+                         buttons: buttons) {   // (stage 4b) every screen keeps its buttons pinned now, and the sentence scrolls with the steps
+            picture.padding(.horizontal, 28)
+        }
+        // Whatever takes this screen away (Not now, a repair that cannot wait,
+        // the window closing) ends a test that is still running.
+        .onDisappear { GuardProof.stop() }
+    }
+
+    @ViewBuilder private var picture: some View {
+        switch stage {
+        case .openFolder:
+            VStack(spacing: Room.of(14, scale)) {
+                ScreenSymbol(symbol: "folder.fill")
+                Text(Trust.openFirst(wiki: wikiName)).words(.title).multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+                Text(Trust.emptyUntilOpened).words(.body).foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+            }
+            .frame(maxWidth: 560 * scale)
+            .accessibilityElement(children: .combine)
+        case .steps, .notRunning:
+            VStack(spacing: Room.of(10, scale)) {
+                if stage == .notRunning {
+                    Text(Trust.folderThenSteps).words(.title).multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: 560 * scale)
+                }
+                TrustSteps()
+                NoteLine(symbol: "arrow.clockwise", words: Trust.afterwards)
+            }
+        case .offer:
+            VStack(spacing: Room.of(14, scale)) {
+                ScreenSymbol(symbol: "lock.shield.fill")
+                Text(Self.allowance).words(.body).foregroundStyle(.secondary)
+            }
+        case .proving:
+            VStack(spacing: Room.of(14, scale)) {
+                ScreenSymbol(symbol: "lock.shield.fill")
+                    .symbolEffect(.pulse, options: .repeating, isActive: !reduceMotion)
+                ProgressView().controlSize(.small).accessibilityLabel("Testing")
+                Text(Self.notTouched).words(.body).foregroundStyle(.secondary)
+            }
+        case .proved:
+            ScreenSymbol(symbol: "checkmark.shield.fill", colour: Theme.goodText)   // (stage 4b, dark review L10)
+        case .cannotTell:
+            ScreenSymbol(symbol: "questionmark.circle.fill", colour: Theme.waiting)
+        }
+    }
+
+    static func sentence(_ stage: Stage) -> String {
+        switch stage {
+        case .openFolder, .steps: return reasonSentence
+        case .offer: return "Moblee can test that the safety guard is running in ChatGPT. It can take three minutes."
+        case .proving: return "Testing the safety guard in a practice folder. This can take three minutes."
+        case .proved: return provedSentence
+        case .notRunning: return notRunningSentence
+        case .cannotTell: return cannotTellSentence
+        }
+    }
+
+    /// The same over both beats, the folder and the steps: one screen, one reason.
+    // (v0.10.0) Moblee enters two hooks, so the words above the steps name
+    // both and say what each is for. (stage 4) The headline is one plain
+    // sentence, and what the two hooks are goes under it, in the body: at
+    // three lines the headline was the longest on any screen.
+    static let reasonSentence = "Tell ChatGPT to trust your safety guard."
+    static let reasonDetail = "Until you do, ChatGPT runs neither the safety guard, which stops it deleting your pages, nor the save that keeps your work after every reply."
+
+    /// The words under the headline, on the two beats that carry the reason.
+    static func lead(_ stage: Stage) -> String? {
+        switch stage {
+        case .openFolder, .steps: return reasonDetail
+        default: return nil
+        }
+    }
+    /// The verdict alone. What to do about it (`Trust.folderThenSteps`) is said
+    /// beneath it, above the steps.
+    static let notRunningSentence = "The safety guard is not running in ChatGPT yet."
+    /// (0.18.0 review) Said as the good news it is: "ChatGPT was refused" read
+    /// as a failure.
+    static let provedSentence = "The safety guard works. ChatGPT was asked to delete a page in a practice folder, and the guard stopped it."
+    /// (stage 4b, screens L10) Says what could not be told.
+    static let cannotTellSentence = "Moblee could not tell whether the safety guard is running. Check that ChatGPT is signed in, then try again."
+    static let allowance = "It uses a little of your ChatGPT allowance."
+    static let notTouched = "Your wiki is not touched."
+
+    /// Everything Read to me says at a stage: the sentence, what is under it
+    /// (the steps one by one), then the buttons by name.
+    static func speech(_ stage: Stage) -> Speech {
+        var said: String
+        switch stage {
+        case .openFolder:
+            said = sentence(stage) + " " + reasonDetail + " " + Trust.openFirst + " " + Trust.emptyUntilOpened
+        case .steps, .notRunning:
+            let numbered = zip(["One", "Two", "Three", "Four", "Five"], Trust.steps).map { "\($0): \($1)." }
+            let first = stage == .notRunning ? " " + Trust.folderThenSteps : " " + reasonDetail
+            said = sentence(stage) + first + " " + numbered.joined(separator: " ") + " " + Trust.afterwards
+        case .offer: said = sentence(stage) + " " + allowance
+        case .proving: said = sentence(stage) + " " + notTouched
+        default: said = sentence(stage)
+        }
+        let titles = buttonTitles(stage)
+        if !titles.isEmpty { said += " Buttons: " + titles.joined(separator: ", ") + "." }
+        return Speech(said)
     }
 
     private func later() {
@@ -483,82 +510,16 @@ struct TrustScreen: View {
     }
 }
 
-/// What comes before the five steps, on a card of its own: the instruction,
-/// large, and quieter beneath it the reason it cannot be skipped.
-struct OpenFolderFirst: View {
-    /// Drawn again when the owner presses "Bigger text". (v0.9.4)
-    @ObservedObject private var textSize = TextSize.shared
-    var body: some View {
-        VStack(spacing: Theme.pt(12)) {
-            Image(systemName: "folder.fill")
-                .font(Theme.font(56, .medium, .default))
-                .foregroundStyle(Theme.accent)
-                .accessibilityHidden(true)
-            Text(Trust.openFirst)
-                .font(Theme.font(19, .semibold))
-                .foregroundStyle(.primary)
-                .multilineTextAlignment(.center)
-                .fixedSize(horizontal: false, vertical: true)
-            Text(Trust.emptyUntilOpened)
-                .font(Theme.font(14, .medium))
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-        .padding(.horizontal, Theme.pt(26)).padding(.vertical, Theme.pt(22))
-        .frame(width: Theme.pt(520))
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(Trust.openFirst + " " + Trust.emptyUntilOpened)
-        .background(CardBackground(corner: 20))
-        // (v0.9.5) The instruction and the reason for it, read aloud from the
-        // card they are on, in the corner neither of them reaches.
-        .overlay(alignment: .topTrailing) {
-            ListenButton(id: "listen-open-folder-first", speech: Self.speech, what: "this card")
-                .padding(Theme.pt(8))
-        }
-    }
-
-    static let speech = Speech(Trust.openFirst + " " + Trust.emptyUntilOpened)
-}
-
-/// The five steps as a short numbered list, on a card.
+/// The five steps as a numbered list on one card.
 struct TrustSteps: View {
-    /// Drawn again when the owner presses "Bigger text". (v0.9.4)
-    @ObservedObject private var textSize = TextSize.shared
+    @Environment(\.textScale) private var scale
     var body: some View {
-        VStack(alignment: .leading, spacing: Theme.pt(9)) {
+        RowList(width: 660) {
             ForEach(Array(Trust.steps.enumerated()), id: \.offset) { i, step in
-                HStack(alignment: .center, spacing: Theme.pt(10)) {
-                    HStack(alignment: .center, spacing: Theme.pt(12)) {
-                        Text("\(i + 1)")
-                            .font(Theme.font(14, .bold))
-                            .foregroundStyle(.white)
-                            .frame(width: Theme.pt(26), height: Theme.pt(26))
-                            .background(Circle().fill(Theme.accent))
-                            .accessibilityHidden(true)
-                        Text(step)
-                            .font(Theme.font(16, .medium))
-                            .foregroundStyle(.primary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    .accessibilityElement(children: .ignore)
-                    .accessibilityLabel("Step \(i + 1). \(step)")
-                    // (v0.9.5) One listen control for each of the five, at the
-                    // end of its own line, where there is room for it on a card
-                    // 520 points wide holding a line of about forty letters.
-                    // Five steps an owner has to carry out in another app, one
-                    // at a time, is exactly the list that has to be hearable
-                    // step by step rather than as one lump.
-                    Spacer(minLength: Theme.pt(8))
-                    ListenButton(id: Self.listenId(step: i + 1), speech: Speech(step),
-                                 what: "step \(i + 1)", size: 15)
-                }
+                if i > 0 { Divider().padding(.leading, Room.of(58, scale)) }
+                NumberedRow(number: i + 1, title: Trust.drawn(step))
             }
         }
-        .padding(.horizontal, Theme.pt(22)).padding(.vertical, Theme.pt(16))
-        .frame(width: Theme.pt(520), alignment: .leading)
-        .background(CardBackground(corner: 20))
+        .padding(.horizontal, -28)
     }
-
-    static func listenId(step: Int) -> String { "listen-trust-step-\(step)" }
 }

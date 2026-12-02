@@ -55,6 +55,60 @@ enum AddMoreSection: Hashable {
     case forYou
     case group(String)
     case inWiki
+
+    /// (stage 4) Every page of Add more is a list of rows that each carry
+    /// their own button, the one kind of page with no main button.
+    var buttonPage: MainButtonRule.Page { .list }
+}
+
+/// (stage 2) The picture of what an item IS, on the home screen's cards, on
+/// Add more's rows and on the add panels: a suitcase for trip planning, a play
+/// button for videos, sparkles for making images. Until stage 2 it said how
+/// the thing is added (a download arrow, a Terminal window, a pointer
+/// clicking), which is the app's business and means nothing to an owner
+/// choosing. The pack's list carries no picture of its own for an item, so the
+/// app keeps this one map, by the item's key in that list; a key the map does
+/// not know (one added to the pack later) gets a plain parcel rather than a
+/// wrong picture. Skills, connections and jobs keep their own. (stage 4) The
+/// one map: home's and adding's were two, and had drifted on three items.
+enum ItemSymbol {
+    static let byKey: [String: String] = [
+        "mac-apps": "calendar",
+        "google": "envelope",
+        "github": "chevron.left.forwardslash.chevron.right",
+        "hub": "person.3",
+        "chrome": "globe",
+        "videos": "play.rectangle",
+        "documents": "doc.text",
+        "film": "film",
+        "audio": "waveform",
+        "dictation": "mic",
+        "pictures": "photo",
+        "news-brief": "newspaper",
+        "trips": "suitcase",
+        "x-capture": "bookmark",
+        "skill-maker": "lightbulb",
+        "obsidian-extras": "puzzlepiece.extension",
+        "generation": "sparkles",
+        "voice": "speaker.wave.2",
+        "alerts": "bell",
+        "reach": "iphone",
+        "thinking": "moon.stars",
+        "weekly": "stethoscope",
+        "tidy": "archivebox",
+        "morning": "sun.max",
+        "recall": "magnifyingglass",
+        "lessons": "graduationcap",
+        "sidebar": "sidebar.left",
+        "vault-fn": "terminal",
+    ]
+    /// For an item the map does not know.
+    static let unknown = "shippingbox"
+
+    static func of(_ tile: HomeModel.Tile) -> String {
+        guard tile.kind == .item else { return tile.symbol }
+        return byKey[tile.key] ?? unknown
+    }
 }
 
 /// (0.14.0) Opening the two things a wiki carries that are pages in the browser.
@@ -62,19 +116,82 @@ enum AddMoreSection: Hashable {
 enum AddMore {
     static let wayIn = "Add more"
     static let sentence = "Everything your wiki can have."
-    static let updateWayIn = "See what else you can add"
-    static let lookAgain = "Look again"
+    /// (0.18.0) The rename table: the same place has one name.
+    static let updateWayIn = "Add more"
+    /// (0.18.0) "Look again" clashed with "Read it first"; it matches Check my wiki now.
+    static let lookAgain = "Check again"
     static let comesWith = "Comes with every Moblee wiki"
+
+    // MARK: (0.18.0) what each thing is, as a picture
+
+    /// The picture on an item's row and on its panel: the one map, `ItemSymbol`,
+    /// that the home screen's cards use too.
+    static func itemSymbol(_ key: String) -> String { ItemSymbol.byKey[key] ?? ItemSymbol.unknown }
+
+    static func symbol(for tile: HomeModel.Tile) -> String {
+        switch tile.kind {
+        case .item: return itemSymbol(tile.key)
+        case .skill: return "wand.and.stars"
+        case .connection: return "link"
+        case .job: return "clock.badge.checkmark"
+        }
+    }
+
+    /// The parts every wiki comes with, as pictures.
+    static let partSymbols: [String: String] = [
+        "guard": "lock.shield", "save": "clock.arrow.circlepath", "companion": "person.crop.circle",
+        "brain": "brain", "galaxy": "sparkles", "dashboard": "chart.bar", "wiki-to-pdf": "doc.richtext",
+    ]
+    static func partSymbol(_ key: String) -> String { partSymbols[key] ?? "checkmark.seal" }
+
+    /// The checklist's groups in the sidebar: a picture each, and the shorter
+    /// names drawing A-04 gives two of them. The pack's own name stays the
+    /// group's identity; only the words on the left are shorter.
+    static let groupShortNames: [String: String] = [
+        "Looking after the wiki": "Looking after it",
+        "Paid, or with a paid option": "Paid options",
+    ]
+    static func groupName(_ group: String) -> String { groupShortNames[group] ?? group }
+    static func groupSymbol(_ group: String) -> String {
+        switch group {
+        case "Read and make things": return "doc.text"
+        case "Connect your life": return "link"
+        case "Looking after the wiki": return "heart"
+        case "Paid, or with a paid option": return "creditcard"
+        default: return "square.grid.2x2"
+        }
+    }
+
+    /// The sidebar's headings (drawing A-04).
+    static let thingsToAdd = "Things to add"
+    static let alreadyThere = "Already there"
+
+    /// "Adding 1 thing", at the top of the sidebar while anything is being added.
+    /// (stage 4c, screens L10) And how many wait for the owner, so a count
+    /// of one being added is not read as the one that is waiting.
+    static func addingLine(_ n: Int, waiting: Int = 0) -> String? {
+        guard n > 0 else { return nil }
+        let adding = n == 1 ? "Adding 1 thing" : "Adding \(n) things"
+        return waiting > 0 ? adding + ", \(waiting) waiting for you" : adding
+    }
+
+    /// What a row says under its title: how long and whether it costs money,
+    /// in the pack's own figures.
+    static func factsLine(_ f: HomeModel.Facts?) -> String {
+        guard let f else { return "" }
+        return "\(f.minutes) · " + (f.paid ? "can cost money" : "free")
+    }
 
     /// (0.16.0) The names on the left of Add more, and what each page says
     /// under its title.
     static let forYouTitle = "For you"
     static let inWikiTitle = "In your wiki"
-    static let forYouLead = "Picked by Claude from how you use your wiki. Everything else is in the list on the left."
-    static let forYouEmpty = "Claude has not suggested anything yet. Everything you can add is in the list on the left."
+    static let forYouLead = "Picked by Claude from how you use your wiki. Everything else is in the list in the sidebar."
+    static let forYouEmpty = "Claude has not suggested anything yet. Everything you can add is in the list in the sidebar."
     static let inWikiAllIn = "Everything every Moblee wiki comes with is in place."
     static let inWikiLead = "What every Moblee wiki comes with."
-    static let lookingNow = "Looking at everything on this Mac. This can take a minute; nothing you have set up is changed."
+    /// (stage 4b, screens M17) Said plainly, with a spinner beside it.
+    static let lookingNow = "Checking what is already added… This can take a minute; nothing you have set up is changed."
 
     /// The checklist's groups, in its own order, each with the items the app
     /// can add. (0.17.0) For an owner on ChatGPT alone, only what works with
@@ -109,7 +226,7 @@ enum AddMore {
         }
     }
     static let newLine = "New in this Moblee."
-    static let forYouOnlyNew = "New in this Moblee. Everything else you can add is in the list on the left."
+    static let forYouOnlyNew = "New in this Moblee. Everything else you can add is in the list in the sidebar."
     /// (0.17.0) The lead when Claude's picks and what is new are both listed.
     static let forYouLeadWithNew = "Picked by Claude from how you use your wiki, and what is new in this Moblee."
     /// (0.17.0) What a new row says under its title: what it does for the
@@ -134,7 +251,7 @@ enum AddMore {
         case "differs": return "An older or changed copy"
         // Entered for ChatGPT, which runs it only once trusted.
         case "unseen": return "Moblee cannot see whether ChatGPT runs this"
-        case "unreadable": return "Moblee cannot read the settings file to tell"
+        case "unreadable": return "Cannot tell"      // (stage 4b, screens M9) the banner says why
         default: return newerWiki ? "Missing. A newer Moblee puts it back" : "Missing"
         }
     }
@@ -174,24 +291,36 @@ enum AddMore {
         return nil
     }
 
-    /// (0.16.0) What "In your wiki" says on the left: the count of parts, with
-    /// a tick when none needs the owner, or how many of them are as they should be.
+    /// (0.16.0) What "In your wiki" says on the left. (0.18.0) Only how many
+    /// parts there are: "5 of 7" read as a score to complete (review 1). A part
+    /// that needs the owner turns the row's picture into a warning instead.
     static func inWikiCount(_ parts: Parts?) -> String {
         guard let parts else { return "" }
-        let n = parts.core.count
-        return parts.faults.isEmpty ? "\(n)" : "\(n - parts.faults.count) of \(n)"
+        return "\(parts.core.count)"
     }
 
-    /// What an extra's state says on its row.
+    /// What an extra's state says on its row. (0.18.0) The rename table:
+    /// "Set up" was "Added" on the home screen; the handed-over words say
+    /// where to finish and what to press there.
     static func extraWord(_ state: HomeModel.ExtraState) -> String {
         switch state {
-        case .on: return "Set up"
-        case .off: return "Not set up"
+        case .on: return "Added"
+        case .off: return "Not added"
         case .unknown: return "Not looked at yet"
-        case .unseen: return "Moblee cannot see whether this is set up"
-        case .adding: return "Being added…"
-        case .handedOver(let how): return how.ownerFinishes ? "Finish it in Claude, then press Done" : "Finish it in the window that opened"
-        case .failed(let why): return why.isEmpty ? "That did not work" : "That did not work: \(why)"
+        case .unseen: return "Moblee cannot see whether this is added"
+        case .adding: return "Adding"
+        case .handedOver(let how):
+            // (stage 3) Put on the Mac with no window, and now the owner's turn
+            // elsewhere: waiting, never a failure.
+            // (stage 4b, screens M10) The label says "Waiting for you"; this
+            // line does not say it again.
+            if how == .handoff { return "Open again shows the steps. Moblee sees when it is done." }
+            return how.ownerFinishes ? "Do the steps in Claude, then press \(RequestTile.doneWord)."
+                                     : "Finish it in the black window. Moblee sees when it is done."
+        case .failed(let why):
+            if why.isEmpty { return "That did not work" }
+            // Moblee's own sentence for the black window already says so.
+            return why.hasPrefix("That did not") ? why : "That did not work: \(why)"
         }
     }
 
@@ -213,7 +342,8 @@ enum AddMore {
         case .off, .unknown: return "Add"
         case .unseen: return "Show me how"
         case .failed: return "Try again"
-        case .handedOver(let how): return how.ownerFinishes ? "Done" : "Open it again"
+        // (0.18.0) The same words as the home screen's card.
+        case .handedOver(let how): return how.ownerFinishes ? RequestTile.doneWord : RequestTile.againWord
         case .on, .adding: return nil
         }
     }
@@ -276,7 +406,7 @@ enum AddMore {
         return f.date(from: stamp)
     }
 
-    static let couldNotLook = "Moblee could not look just now, so this is what it saw last time. Press Look again in a minute."
+    static let couldNotLook = "Moblee could not look just now, so this is what it saw last time. Press Check again in a minute."
 
     /// "Looked 26 October, 17:00", from the checklist's own stamp
     /// (YYYYMMDD-HHMMSS, or YYYYMMDD-HHMM); nil for a stamp of any other shape.
@@ -286,11 +416,11 @@ enum AddMore {
         let out = DateFormatter()
         out.locale = Locale(identifier: "en_GB")
         out.dateFormat = "d MMMM, HH:mm"
-        return "Looked \(out.string(from: date))"
+        return "Last checked \(out.string(from: date))"
     }
 
-    /// The whole screen, read aloud: the sentence, then each section in the
-    /// words its rows show.
+    /// What the sidebar holds, read aloud after the page that is showing
+    /// (`AddMoreScreen.speech`): how many parts are in place, and each group.
     static func speech(parts: Parts?, groups: [(String, [String])], word: (String) -> String,
                        title: (String) -> String) -> Speech {
         var said = sentence
@@ -299,22 +429,12 @@ enum AddMore {
             said += " \(comesWith): \(parts.core.count) parts, "
                 + (missing == 0 ? "all in place." : "\(missing) of them not in place.")
             for (group, keys) in groups where !keys.isEmpty {
-                let on = keys.filter { word($0) == "Set up" }.count
-                said += " \(group): \(on) of \(keys.count) set up."
+                let on = keys.filter { word($0) == extraWord(.on) }.count
+                said += " \(groupName(group)): \(keys.count) things, \(on) added."
             }
         } else {
             said += " Looking at your wiki…"
         }
-        return Speech(said)
-    }
-
-    /// (0.16.0) The page that is showing, read aloud: its title, the line
-    /// under it, the warning if there is one, and each row in the words it
-    /// shows, its state or its button included.
-    static func pageSpeech(title: String, lead: String, banner: String?, rows: [(String, String)]) -> Speech {
-        var said = "\(title). \(lead)"
-        if let banner { said += " \(banner)" }
-        for (name, word) in rows { said += word.isEmpty ? " \(name)." : " \(name): \(word)." }
         return Speech(said)
     }
 
@@ -354,536 +474,5 @@ private extension String {
     var lowercasedFirst: String {
         guard let first else { return self }
         return first.lowercased() + dropFirst()
-    }
-}
-
-/// (0.16.0) Everything a wiki can have, as two panes inside the window.
-///
-/// On the left, the sections: Claude's own suggestions ("For you"), the
-/// checklist's groups in its own order with how many of each are set up, and
-/// what every wiki comes with ("In your wiki"). On the right, the one section
-/// chosen: a title, one line under it, and one list. A row in a group shows its
-/// title and one thing at its end, a small button or a quiet word; pressing the
-/// row opens what it is and what adding it takes, in place, one row at a time.
-/// Done, at the foot, is the screen's one big action.
-///
-/// Until 0.16.0 this was one long list of every part and every extra with a
-/// line of state words beside each, which an owner had to read all of to find
-/// the one thing that needed them.
-struct AddMoreScreen: View {
-    @EnvironmentObject var flow: Flow
-    @EnvironmentObject var home: HomeModel
-    @Environment(\.stillPicture) private var still
-    @ObservedObject private var textSize = TextSize.shared
-    @ObservedObject private var speaker = Speaker.shared
-
-    /// The checklist's groups, in its own order, each with its items.
-    private var groups: [(String, [String])] { AddMore.groups(home, claude: claudeExtras) }
-
-    private var claudeExtras: Bool { home.assistant != .chatgpt }
-
-    /// The section showing. A group the list no longer has (or a ChatGPT owner,
-    /// who has none) falls back to For you.
-    private var section: AddMoreSection {
-        // A wiki for ChatGPT alone has what it comes with, and (0.17.0) the
-        // groups holding what works with any assistant.
-        guard claudeExtras else {
-            if case .group(let g) = home.addMoreSection, groups.contains(where: { $0.0 == g }) { return home.addMoreSection }
-            return .inWiki
-        }
-        if case .group(let g) = home.addMoreSection, !groups.contains(where: { $0.0 == g }) {
-            return .forYou
-        }
-        return home.addMoreSection
-    }
-
-    private var busy: Bool { home.lookingAgain || home.somethingRunning || AppDelegate.busyWithWork }
-
-    var body: some View {
-        HStack(spacing: 0) {
-            // At the biggest size the groups' names take two lines each, so the
-            // left scrolls in the window (and is cut off at the foot in a
-            // picture file) rather than push the window taller.
-            Group {
-                if still {
-                    Color.clear.frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .overlay(alignment: .top) { sidebar.fixedSize(horizontal: false, vertical: true) }
-                        .clipped()
-                } else {
-                    ScrollView { sidebar }
-                }
-            }
-                .frame(width: Theme.pt(240))
-                .frame(maxHeight: .infinity, alignment: .top)
-                .background(Theme.card.opacity(0.35))
-            Rectangle().fill(Theme.cardEdge).frame(width: 1)
-            VStack(alignment: .leading, spacing: 0) {
-                page
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                foot
-            }
-            .padding(.horizontal, Theme.pt(24))
-            .padding(.top, Theme.pt(14))
-            .padding(.bottom, Theme.pt(14))
-        }
-        .onAppear { if !still { home.loadParts() } }
-        .onDisappear { speaker.stop() }
-    }
-
-    // MARK: the left
-
-    private var sidebar: some View {
-        VStack(alignment: .leading, spacing: Theme.pt(2)) {
-            if claudeExtras {
-                sideItem(.forYou, AddMore.forYouTitle, count: forYouCount)
-                separator
-                ForEach(Array(groups.enumerated()), id: \.element.0) { index, group in
-                    sideItem(.group(group.0), group.0, count: groupCount(group.1), index: index + 1)
-                }
-                if home.assistant == .both { sideNote(HomeScreen.claudeOnly) }
-            } else {
-                // A wiki for ChatGPT alone: Claude's suggestions and the groups
-                // are Claude's, so neither is offered, and their place says so,
-                // as the old list did. (0.17.0) Except what works with any
-                // assistant, whose groups are listed with that alone in them.
-                ForEach(Array(groups.enumerated()), id: \.element.0) { index, group in
-                    sideItem(.group(group.0), group.0, count: groupCount(group.1), index: index + 1)
-                }
-                sideNote(groups.isEmpty ? HomeScreen.claudeOnly : AddMore.chatgptSomeNote)
-            }
-            separator
-            sideItem(.inWiki, AddMore.inWikiTitle, count: AddMore.inWikiCount(home.parts),
-                     tick: home.parts.map { $0.faults.isEmpty && !$0.core.isEmpty } ?? false)
-        }
-        .padding(.horizontal, Theme.pt(10))
-        .padding(.vertical, Theme.pt(14))
-    }
-
-    private var separator: some View {
-        Rectangle().fill(Theme.cardEdge).frame(height: 1)
-            .padding(.vertical, Theme.pt(8)).padding(.horizontal, Theme.pt(6))
-    }
-
-    private func sideNote(_ words: String) -> some View {
-        Text(words)
-            .font(Theme.font(12, .medium))
-            .foregroundStyle(.secondary)
-            .fixedSize(horizontal: false, vertical: true)
-            .padding(.horizontal, Theme.pt(10)).padding(.vertical, Theme.pt(4))
-    }
-
-    private var forYouCount: String {
-        guard claudeExtras else { return "" }
-        let n = home.forYou.filter { home.extraState($0.key) != .on }.count
-            + AddMore.newOffers(home, claude: true).count   // (0.17.0)
-        return n > 0 ? "\(n)" : ""
-    }
-
-    private func groupCount(_ keys: [String]) -> String {
-        guard home.parts != nil else { return "" }
-        return "\(keys.filter { home.extraState($0) == .on }.count) of \(keys.count)"
-    }
-
-    private func sideItem(_ target: AddMoreSection, _ title: String, count: String,
-                          tick: Bool = false, index: Int = 0) -> some View {
-        let chosen = section == target
-        let choose = {
-            withAnimation(.easeOut(duration: 0.12)) {
-                home.addMoreSection = target
-                home.addMoreOpenRow = nil
-            }
-        }
-        return Button(action: choose) {
-            HStack(spacing: Theme.pt(6)) {
-                Text(title)
-                    .font(Theme.font(14, chosen ? .semibold : .medium))
-                    .lineLimit(2)
-                    .fixedSize(horizontal: false, vertical: true)
-                Spacer(minLength: Theme.pt(4))
-                HStack(spacing: Theme.pt(3)) {
-                    if tick {
-                        Image(systemName: "checkmark")
-                            .foregroundStyle(chosen ? Color.white : Theme.goodText)
-                            .accessibilityHidden(true)
-                    }
-                    Text(count)
-                }
-                .font(Theme.font(12, .medium))
-                .foregroundStyle(chosen ? Color.white.opacity(0.85) : Color.secondary)
-                .fixedSize()
-            }
-            .foregroundStyle(chosen ? Color.white : Color.primary)
-            .padding(.horizontal, Theme.pt(10)).padding(.vertical, Theme.pt(7))
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(RoundedRectangle(cornerRadius: Theme.pt(8), style: .continuous)
-                .fill(chosen ? Theme.accent : Color.clear))
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(count.isEmpty ? title : "\(title), \(count)")
-        .accessibilityAddTraits(chosen ? .isSelected : [])
-        .keyboardReachable(AddMore.sectionId(target, index: index), corner: 8, press: choose)
-    }
-
-    // MARK: the right
-
-    private struct Row: Identifiable {
-        let key: String
-        let title: String
-        var lines: [String] = []          // always shown under the title
-        var note: String? = nil           // a line that needs the owner, in the warning colour
-        var noteIsBad = false
-        var detail: String? = nil         // shown when the row is opened
-        var facts: HomeModel.Facts? = nil
-        var end: End = .none
-        var id: String { key }
-        var opens: Bool { detail != nil || facts != nil }
-    }
-
-    private enum End {
-        case none
-        case word(String, warn: Bool)
-        case button(String, id: String, action: () -> Void)
-
-        var spoken: String {
-            switch self {
-            case .none: return ""
-            case .word(let w, _): return w
-            case .button(let b, _, _): return "button, \(b)"
-            }
-        }
-    }
-
-    private struct Page {
-        var title: String
-        var lead: String
-        var banner: String? = nil
-        var bannerButton: (String, () -> Void)? = nil
-        var rows: [Row] = []
-    }
-
-    private var current: Page {
-        switch section {
-        case .forYou: return forYouPage
-        case .group(let g): return groupPage(g, keys: groups.first { $0.0 == g }?.1 ?? [])
-        case .inWiki: return inWikiPage
-        }
-    }
-
-    /// One of the checklist's items as a row: the same state word, button and
-    /// action whether it is shown under For you or in its own group, so the
-    /// two can never say different things about the same item.
-    private func extraRow(_ key: String, title: String, lines: [String] = []) -> Row {
-        let state = home.extraState(key)
-        var row = Row(key: key, title: title, lines: lines,
-                      note: AddMore.extraNote(state), noteIsBad: { if case .failed = state { return true }; return false }(),
-                      detail: home.itemWhat(key), facts: home.itemFacts(key))
-        if home.lookingAgain || home.parts == nil {
-            // (0.15.2) Until the report is read, an extra offers nothing.
-            row.end = .none
-        } else if AddMore.waitsForHub(key, state: state, hubLinked: home.hub != nil) {
-            row.end = .word(AddMore.needsHubFirst, warn: false)
-        } else if let words = AddMore.extraButton(state) {
-            row.end = .button(words, id: AddMore.buttonId(key)) {
-                if case .handedOver(let how) = state, how.ownerFinishes { home.doneFromList(key) }
-                else { home.addFromList(key) }
-            }
-        } else {
-            row.end = .word(AddMore.extraWord(state), warn: false)
-        }
-        return row
-    }
-
-    private var forYouPage: Page {
-        guard claudeExtras else { return Page(title: AddMore.forYouTitle, lead: HomeScreen.claudeOnly) }
-        let tiles = home.forYou
-        // (0.17.0) What is new in this Moblee comes after Claude's own picks.
-        let fresh = AddMore.newOffers(home, claude: true)
-        guard !tiles.isEmpty || !fresh.isEmpty else { return Page(title: AddMore.forYouTitle, lead: AddMore.forYouEmpty) }
-        let rows = tiles.map { tile in
-            extraRow(tile.key, title: tile.title, lines: [tile.note.isEmpty ? tile.why : ""])
-        } + fresh.map { key in
-            extraRow(key, title: home.itemTile(key, why: "")?.title ?? key, lines: [AddMore.newLine(for: key)])
-        }
-        return Page(title: AddMore.forYouTitle, lead: AddMore.leadForYou(picks: !tiles.isEmpty, new: !fresh.isEmpty), rows: rows)
-    }
-
-    private func groupPage(_ group: String, keys: [String]) -> Page {
-        let rows = keys.map { extraRow($0, title: home.itemTile($0, why: "")?.title ?? $0) }
-        guard home.parts != nil else {
-            return Page(title: group, lead: home.partsUnreadable
-                        ? "Moblee could not read its list. Tell \(home.assistant.talksTo): run a check-up."
-                        : "Looking at your wiki…",
-                        rows: rows.map { Row(key: $0.key, title: $0.title) })
-        }
-        let on = keys.filter { home.extraState($0) == .on }.count
-        return Page(title: group, lead: "\(on) of \(keys.count) set up.", rows: rows)
-    }
-
-    private var inWikiPage: Page {
-        guard let parts = home.parts else {
-            return Page(title: AddMore.inWikiTitle,
-                        lead: home.partsUnreadable
-                            ? "Moblee could not read its list. Tell \(home.assistant.talksTo): run a check-up."
-                            : "Looking at your wiki…")
-        }
-        let newer = home.wikiIsNewerThanApp
-        var page = Page(title: AddMore.inWikiTitle,
-                        lead: parts.faults.isEmpty ? AddMore.inWikiAllIn : AddMore.inWikiLead)
-        page.banner = AddMore.banner(parts, newerWiki: newer)
-        if let words = AddMore.bannerButton(parts, newerWiki: newer, busy: busy) {
-            if words == AddMore.checkWikiButton {
-                // A part read from a file nobody can read: the check-up looks
-                // at the file and says what is wrong with it.
-                if flow.canBeginClinic {
-                    page.bannerButton = (words, { home.addMoreOpen = false; flow.beginClinic() })
-                }
-            } else {
-                // The updater puts back every part a wiki comes with that is
-                // missing, and leaves the owner's pages alone.
-                page.bannerButton = (words, { home.addMoreOpen = false; flow.beginUpdate() })
-            }
-        }
-        page.rows = parts.core.map { part -> Row in
-            var row = Row(key: part.key, title: part.title,
-                          lines: [part.what, AddMore.sayLine(part, talksTo: home.assistant.talksTo) ?? ""])
-            if AddMore.partButton(part, newerWiki: newer, busy: busy) == "Open", let vault = home.vault ?? (flow.isTestMode ? flow.home : nil) {
-                row.end = .button("Open", id: AddMore.buttonId(part.key)) {
-                    if part.open == "galaxy" { AddMore.openGalaxy(vault: vault, home: flow.home, practice: flow.isTestMode) }
-                    else { AddMore.openDashboard(vault: vault, home: flow.home, practice: flow.isTestMode) }
-                }
-            } else {
-                // Only a fault is in the warning colour; an older or changed
-                // copy, or a hook ChatGPT cannot be seen to run, is said quietly.
-                row.end = .word(AddMore.partWord(part, newerWiki: newer), warn: Parts.isFault(part.state))
-            }
-            return row
-        }
-        return page
-    }
-
-    private var screenSpeech: Speech {
-        let p = current
-        return AddMore.pageSpeech(title: p.title, lead: p.lead, banner: p.banner,
-                                  rows: p.rows.map { ($0.title, $0.end.spoken) })
-            + AddMore.speech(parts: home.parts, groups: groups,
-                             word: { AddMore.extraWord(home.extraState($0)) },
-                             title: { home.itemTile($0, why: "")?.title ?? $0 })
-    }
-
-    private var page: some View {
-        let p = current
-        return VStack(alignment: .leading, spacing: Theme.pt(4)) {
-            HStack(alignment: .firstTextBaseline, spacing: Theme.pt(10)) {
-                Text(p.title)
-                    .font(Theme.font(21, .semibold))
-                    .lineLimit(2)
-                    .accessibilityAddTraits(.isHeader)
-                Spacer(minLength: Theme.pt(4))
-                // (0.16.0) One read-aloud for the whole screen, beside the title.
-                ListenButton(id: "read-aloud", speech: screenSpeech, what: "this page", size: 20)
-            }
-            Text(p.lead)
-                .font(Theme.font(13))
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-                .padding(.bottom, Theme.pt(10))
-            if let banner = p.banner {
-                HStack(spacing: Theme.pt(10)) {
-                    Image(systemName: "exclamationmark.triangle.fill")
-                        .foregroundStyle(Theme.waiting)
-                        .accessibilityHidden(true)
-                    Text(banner)
-                        .font(Theme.font(13, .medium))
-                        .foregroundStyle(Theme.waitingText)
-                        .fixedSize(horizontal: false, vertical: true)
-                    Spacer(minLength: Theme.pt(6))
-                    if let pair = p.bannerButton {
-                        Button(pair.0, action: pair.1)
-                            .buttonStyle(SmallButtonStyle(tint: Theme.accent, filled: true))
-                            .keyboardReachable(AddMore.putBackId, corner: 7, press: pair.1)
-                    }
-                }
-                .padding(.horizontal, Theme.pt(12)).padding(.vertical, Theme.pt(9))
-                .background(RoundedRectangle(cornerRadius: Theme.pt(10), style: .continuous)
-                    .fill(Theme.waiting.opacity(0.12)))
-                .overlay(RoundedRectangle(cornerRadius: Theme.pt(10), style: .continuous)
-                    .strokeBorder(Theme.waiting.opacity(0.45), lineWidth: 1))
-                .padding(.bottom, Theme.pt(12))
-                .accessibilityElement(children: .contain)
-            }
-            if !p.rows.isEmpty {
-                if still {
-                    // A scrolling area cannot be drawn to a picture file: the top
-                    // of the list is drawn at its own height, and the rest cut
-                    // off. Drawn as an overlay on the room that is left, so a
-                    // long list never pushes the page taller than the window.
-                    Color.clear
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .overlay(alignment: .top) {
-                            list(p.rows).fixedSize(horizontal: false, vertical: true)
-                        }
-                        .clipped()
-                } else {
-                    ScrollView { list(p.rows).padding(.bottom, Theme.pt(4)) }
-                }
-            }
-        }
-    }
-
-    private func list(_ rows: [Row]) -> some View {
-        VStack(spacing: 0) {
-            ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
-                if index > 0 { Rectangle().fill(Theme.cardEdge).frame(height: 1) }
-                rowView(row)
-            }
-        }
-        .background(CardBackground(corner: 12))
-        .padding(.horizontal, 1)
-    }
-
-    private func rowView(_ row: Row) -> some View {
-        let open = row.opens && home.addMoreOpenRow == row.key
-        let toggle = {
-            guard row.opens else { return }
-            withAnimation(.easeOut(duration: 0.15)) { home.addMoreOpenRow = open ? nil : row.key }
-        }
-        return VStack(alignment: .leading, spacing: Theme.pt(6)) {
-            HStack(alignment: .center, spacing: Theme.pt(12)) {
-                Button(action: toggle) {
-                    VStack(alignment: .leading, spacing: Theme.pt(2)) {
-                        Text(row.title)
-                            .font(Theme.font(14, .semibold))
-                            .lineLimit(2)
-                            .fixedSize(horizontal: false, vertical: true)
-                        ForEach(row.lines.filter { !$0.isEmpty }, id: \.self) { line in
-                            Text(line).font(Theme.font(12.5)).foregroundStyle(.secondary)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                        if let note = row.note {
-                            Text(note).font(Theme.font(12.5, .medium))
-                                .foregroundStyle(row.noteIsBad ? Theme.badText : Theme.waitingText)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .foregroundStyle(Color.primary)
-                .accessibilityHint(row.opens ? (open ? "Closes what it is" : "Opens what it is and what adding it takes") : "")
-                .keyboardReachable(AddMore.rowId(row.key), corner: 6, press: toggle)
-                end(row.end)
-            }
-            if open {
-                VStack(alignment: .leading, spacing: Theme.pt(6)) {
-                    if let detail = row.detail, !detail.isEmpty {
-                        Text(detail)
-                            .font(Theme.font(12.5))
-                            .foregroundStyle(Color.primary.opacity(0.85))
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    if let facts = row.facts { factsLine(facts) }
-                }
-                .transition(.opacity)
-            }
-        }
-        .padding(.horizontal, Theme.pt(14)).padding(.vertical, Theme.pt(10))
-        .background(open ? Theme.accent.opacity(0.05) : Color.clear)
-        .accessibilityElement(children: .contain)
-    }
-
-    /// How it is added, how long it takes, the room it takes, and whether it
-    /// can cost money, which is said in the warning colour.
-    private func factsLine(_ f: HomeModel.Facts) -> some View {
-        let plain = ([f.how, f.minutes] + (f.size.map { [$0] } ?? [])).joined(separator: "  ·  ") + "  ·  "
-        return (Text(plain).foregroundStyle(Color.secondary)
-                + Text(f.paid ? "Can cost money" : "Free")
-                    .foregroundStyle(f.paid ? Theme.waitingText : Color.secondary))
-            .font(Theme.font(12, .medium))
-            .fixedSize(horizontal: false, vertical: true)
-    }
-
-    @ViewBuilder
-    private func end(_ e: End) -> some View {
-        switch e {
-        case .none:
-            EmptyView()
-        case .word(let words, let warn):
-            let word = Text(words)
-                .font(Theme.font(12.5, .medium))
-                .foregroundStyle(warn ? Theme.waitingText : Color.secondary)
-                .multilineTextAlignment(.trailing)
-            // A short word takes exactly its own width and the title the rest;
-            // a long one ("Moblee cannot see whether ChatGPT runs this") wraps
-            // in a column of its own, never more than 150 wide.
-            if words.count <= 24 {
-                word.fixedSize()
-            } else {
-                word.frame(maxWidth: Theme.pt(150), alignment: .trailing)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .layoutPriority(1)
-            }
-        case .button(let words, let id, let action):
-            Button(words, action: action)
-                .buttonStyle(SmallButtonStyle())
-                .keyboardReachable(id, corner: 7, press: action)
-        }
-    }
-
-    // MARK: the foot
-
-    private var foot: some View {
-        HStack(alignment: .center, spacing: Theme.pt(12)) {
-            lookLine
-                .font(Theme.font(12, .medium))
-                .foregroundStyle(.secondary)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            Button(action: { speaker.stop(); home.addMoreOpen = false }) {
-                Text("Done")
-                    .font(Theme.font(15, .semibold))
-                    .frame(minWidth: Theme.pt(70), minHeight: Theme.pt(32))
-            }
-            .buttonStyle(BigButtonStyle(corner: 9, sidePadding: 14))
-            // The screen's one primary action: Return presses it from anywhere,
-            // as the big button does on every other screen, and the walk finds
-            // it by the same name.
-            .keyboardShortcut(.defaultAction)
-            .accessibilityIdentifier("main-button")
-            .background(DrawnAt(id: "main-button"))
-        }
-        .padding(.top, Theme.pt(10))
-    }
-
-    @ViewBuilder
-    private var lookLine: some View {
-        if home.lookingAgain {
-            Text(AddMore.lookingNow).fixedSize(horizontal: false, vertical: true)
-        } else {
-            HStack(spacing: Theme.pt(4)) {
-                if home.lookFailed {
-                    Text(AddMore.couldNotLook).fixedSize(horizontal: false, vertical: true)
-                } else if let looked = AddMore.lastLooked(home.parts?.checked) {
-                    // The dot is a piece of its own, so it stays between the
-                    // two when the row is mirrored.
-                    Text(looked).fixedSize()
-                    if home.canLookAgain { Text("·") }
-                }
-                if home.canLookAgain { lookAgainButton }
-            }
-        }
-    }
-
-    private var lookAgainButton: some View {
-        Button(action: { home.lookAgain() }) {
-            Text(AddMore.lookAgain)
-                .font(Theme.font(12, .semibold))
-                .padding(.horizontal, Theme.pt(4)).padding(.vertical, Theme.pt(2))
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .foregroundStyle(Theme.accent)
-        .fixedSize()
-        .keyboardReachable(AddMore.lookAgainId, corner: 6, press: { home.lookAgain() })
     }
 }

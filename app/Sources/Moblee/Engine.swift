@@ -33,16 +33,54 @@ final class EngineTask {
         if !Practice.on, let codex = HomeModel.codexHomeSetting(home: home, environment: inherited) {
             env["CODEX_HOME"] = codex
         }
+        // (stage 3) A practice run says so to the pack's scripts, which then
+        // never use Homebrew, put an app on the Mac or add a plugin to Claude
+        // (Homebrew and Applications are outside the pretend home folder).
+        // And it names a pretend Mac, so the list answers the same on every
+        // Mac: one with Homebrew, Node and Apple's tools, unless the run says.
+        if Practice.on {
+            env["MOBLEE_PRACTICE"] = "1"
+            env["MOBLEE_PRACTICE_MAC"] = practiceMac
+        }
         return env
     }
 
-    func run(_ executable: String, _ arguments: [String], home: URL,
+    /// (stage 3) What the pretend Mac of a practice run has, for the list's
+    /// per-Mac answer: the run's own MOBLEE_PRACTICE_MAC, or Homebrew, Node
+    /// and Apple's tools.
+    static var practiceMac: String {
+        ProcessInfo.processInfo.environment["MOBLEE_PRACTICE_MAC"] ?? "homebrew node devtools"
+    }
+
+    /// (stage 3, security read M1) A fresh token for one run of the checklist:
+    /// it goes to the script in its environment, the script takes it out of
+    /// what any tool it runs inherits, and every progress line it writes
+    /// carries it. A line without it, say one Ollama or GitHub's tool printed
+    /// to look like the script's, is not an event.
+    static func newToken() -> String { UUID().uuidString.replacingOccurrences(of: "-", with: "") }
+    static let tokenKey = "MOBLEE_PROGRESS_TOKEN"
+
+    /// One line read as an event: only a line that starts with the marker,
+    /// and with this run's token after it when the run has one.
+    nonisolated static func event(from line: String, token: String?) -> Event? {
+        let marker = "@@moblee " + (token.map { $0 + " " } ?? "")
+        guard line.hasPrefix(marker), let json = line.dropFirst(marker.count).data(using: .utf8),
+              let obj = try? JSONSerialization.jsonObject(with: json) as? Event else { return nil }
+        return obj
+    }
+
+    private var token: String?
+
+    func run(_ executable: String, _ arguments: [String], home: URL, token: String? = nil,
              onEvent: @escaping @MainActor (Event) -> Void,
              onEnd: @escaping @MainActor (Int32) -> Void) {
         let p = Process()
         p.executableURL = URL(fileURLWithPath: executable)
         p.arguments = arguments
-        p.environment = Self.environment(home: home)
+        var env = Self.environment(home: home)
+        if let token { env[Self.tokenKey] = token }
+        self.token = token
+        p.environment = env
         p.standardInput = FileHandle.nullDevice
         let out = Pipe()
         p.standardOutput = out
@@ -79,16 +117,31 @@ final class EngineTask {
         }
     }
 
+    /// (stage 4b, cold review M3) Ends the run the owner asked to stop: first
+    /// what the pack's script started under it (GitHub's tool, waiting for
+    /// its code), then the script. The ending comes through `onEnd` as any
+    /// ending does. Nothing the run already put on the Mac is undone.
+    func stop() {
+        guard let p = process, p.isRunning else { return }
+        let pid = p.processIdentifier
+        let children = Process()
+        children.executableURL = URL(fileURLWithPath: "/usr/bin/pkill")
+        children.arguments = ["-TERM", "-P", String(pid)]
+        children.standardOutput = FileHandle.nullDevice
+        children.standardError = FileHandle.nullDevice
+        try? children.run()
+        children.waitUntilExit()
+        p.terminate()
+    }
+
     private func take(_ data: Data) -> [Event] {
         buffer.append(data)
         var events: [Event] = []
         while let nl = buffer.firstIndex(of: 0x0A) {
             let lineData = buffer.subdata(in: buffer.startIndex..<nl)
             buffer.removeSubrange(buffer.startIndex...nl)
-            let marker = "@@moblee "
-            guard let line = String(data: lineData, encoding: .utf8), line.hasPrefix(marker),
-                  let json = line.dropFirst(marker.count).data(using: .utf8),
-                  let obj = try? JSONSerialization.jsonObject(with: json) as? Event else { continue }
+            guard let line = String(data: lineData, encoding: .utf8),
+                  let obj = Self.event(from: line, token: token) else { continue }
             events.append(obj)
         }
         return events
@@ -100,12 +153,14 @@ final class EngineTask {
     /// "Looking at everything…" cannot stay on screen for ever; and what it
     /// prints as errors is let go of, so a chatty one cannot fill the pipe and stall.
     static func output(of executable: String, _ arguments: [String], home: URL, timeout: TimeInterval? = nil,
-                       then: @escaping @MainActor (Int32, Data) -> Void) {
+                       token: String? = nil, then: @escaping @MainActor (Int32, Data) -> Void) {
         DispatchQueue.global(qos: .userInitiated).async {
             let p = Process()
             p.executableURL = URL(fileURLWithPath: executable)
             p.arguments = arguments
-            p.environment = environment(home: home)
+            var env = environment(home: home)
+            if let token { env[tokenKey] = token }
+            p.environment = env
             p.standardInput = FileHandle.nullDevice
             let out = Pipe()
             p.standardOutput = out

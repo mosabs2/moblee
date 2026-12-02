@@ -29,6 +29,14 @@ if [ "${1:-}" = "universal" ]; then arch=(--arch arm64 --arch x86_64); else arch
 # that map carried the full paths of the build and source folders, which named
 # the Mac it was built on; release-app.sh refuses any app that still does.
 arch+=(-Xlinker -S)
+# (0.18.0) The program says which macOS it was built for: the oldest it runs on
+# (14, as Package.swift says) and the SDK it was built with. Swift's default
+# build system wrote the oldest in both places, so every Moblee said "built for
+# macOS 14", and macOS 26 and 27 drew it in their compatibility look: the old
+# push buttons, and no Liquid Glass anywhere, however the code asked for it.
+# Found 1 December 2026 (otool -l: "sdk 14.0"). Said plainly here instead.
+sdk_version="$(xcrun --sdk macosx --show-sdk-version)"
+arch+=(-Xlinker -platform_version -Xlinker macos -Xlinker 14.0 -Xlinker "$sdk_version")
 swift build --package-path "$app_src" --scratch-path "$out/swiftpm" -c release ${arch[@]+"${arch[@]}"}
 # (v0.15.0) Where the program was built is asked of Swift, never assumed. Until
 # 27 October 2026 a universal build read swiftpm/apple/Products/Release, which

@@ -541,7 +541,14 @@ enum Inbox {
     /// `vault-template/raw/HOW-TO-ADD-CONTENT.md` tells the owner to say. Moblee
     /// says the same thing in the same words, so that the screen and the wiki's
     /// own instructions cannot drift apart.
-    static let nextStep = "process the new files in raw/"
+    /// (stage 4c, cold review N3) Exactly as the HOW-TO writes it, "raw/" and
+    /// all, since it is what the wiki's assistant is told to listen for;
+    /// stage 4b's "the inbox folder" was not, and the wiki's own CLAUDE.md
+    /// speaks of two inboxes. "raw" is explained once, in a plain clause,
+    /// where the receipt says where the files are.
+    static let nextStep = "Process the new files in raw/."
+    /// The same words in the sentence, quoted, as the owner says them.
+    static var nextStepQuoted: String { "“\(nextStep)”" }
 
     /// The receipt, or the refusal. One sentence, which is the instruction, in
     /// the shape every other screen's sentence has.
@@ -549,7 +556,7 @@ enum Inbox {
         guard landing.anythingLanded else {
             return refusalSentence(landing.firstRefusal ?? .nothingToTake, talksTo: talksTo)
         }
-        let where_ = "in your wiki, in the folder called raw"
+        let where_ = "in your wiki's inbox"
         let what: String
         if landing.landed.count == 1 {
             // The name is one the owner will go and look for in Finder, so it is
@@ -564,7 +571,7 @@ enum Inbox {
         case 1: missed = " One did not go."
         default: missed = " \(landing.turnedAway.count) did not go."
         }
-        return what + missed + " Tell \(talksTo): \(nextStep)."
+        return what + missed + " Tell \(talksTo): \(nextStepQuoted)"
     }
 
     /// One sentence for each way a drop can be refused. Plain words, never a

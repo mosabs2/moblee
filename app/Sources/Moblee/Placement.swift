@@ -324,14 +324,18 @@ enum Placement {
     }
 }
 
-/// "Moblee should live in Applications." One button.
+/// "Moblee should live in Applications." One main button.
+///
+/// (0.18.0, stage 2) Rebuilt to the Mac redesign, with the rename table's
+/// words: "Move it there" is "Move to Applications", and "Carry on", which only
+/// dismisses, is "OK". While the move runs there is no button, where a
+/// greyed-out one used to stand in as the sign of work.
 struct PlacementScreen: View {
-    /// Drawn again when the owner presses "Bigger text". (v0.9.4)
-    @ObservedObject private var textSize = TextSize.shared
     @EnvironmentObject var flow: Flow
     enum Stage { case asking, moving, askingTheOtherOne, failed, movedButNotOpened }
     @State private var stage: Stage
     @State private var why: Placement.Failure?
+    @Environment(\.textScale) private var scale
 
     /// `start` and `why` are only ever set by the picture-file drawing, which
     /// has no way to reach these states otherwise: the move happens on the
@@ -341,80 +345,123 @@ struct PlacementScreen: View {
         _why = State(initialValue: why)
     }
 
+    static let move = "Move to Applications"
+    static let ok = "OK"
+    static let notNow = "Not now"
+
     static func sentence(failed why: Placement.Failure?) -> String {
         // One sentence per reason: the general advice, given for the wrong
         // reason, would have told an owner to drag Moblee over some other
         // app that merely shares its name.
         switch why {
-        case .anotherMobleeIsOpen: return "The Moblee in Applications would not close. Close it yourself, then open this one again."
-        // (v0.9.4) A repair now refuses a quit as an install does, so this
-        // sentence, which is what the owner is shown when the refusal comes
-        // back, has to be true of a repair too.
-        // (v0.9.5) And of a drop, which refuses a quit for the same reason:
-        // something is being written into the wiki this moment. The four are no
-        // longer named one by one — "making, updating or repairing a wiki" left
-        // a drop out, and naming a fourth would make a sentence nobody reads to
-        // the end. "Busy with your wiki" is true of all four and is what the
-        // owner needs to know.
+        // (stage 4b, screens L10) Says how to close it.
+        case .anotherMobleeIsOpen: return "The Moblee in Applications would not close. Click its window, press Command and Q, then open this one again."
+        // (v0.9.5) "Busy with your wiki" is true of an install, an update, a
+        // repair and a drop, which all refuse a quit, and is what the owner
+        // needs to know.
         case .otherMobleeIsBusy: return "The Moblee in Applications is busy with your wiki. Let it finish, then open this one again."
         case .somethingElseThere: return "Something else called Moblee is already in Applications. Moblee will work from here."
+        // (stage 4c) 00g's picture is 00c's on purpose: a copy not whole and
+        // a download mark that would not clear both leave the Mac as it was
+        // and ask the same one thing, so they share these words (see the
+        // logic check "only the two that changed nothing share…").
         default: return "Moblee could not move itself. Nothing was changed. Drag it into Applications in Finder."
         }
     }
 
-    private var sentence: String {
+    static func sentence(_ stage: Stage, why: Placement.Failure?) -> String {
         switch stage {
-        case .asking, .moving: return "Moblee should live in Applications, so you can always find it."
+        case .asking: return "Moblee should live in Applications, so you can always find it."
+        case .moving: return "Moving Moblee to Applications…"
         case .askingTheOtherOne: return "Asking the Moblee in Applications to close…"
-        case .failed: return Self.sentence(failed: why)
+        case .failed: return sentence(failed: why)
         case .movedButNotOpened: return "Moblee is now in Applications. Open it from there next time."
         }
     }
 
-    /// The move has not been made or refused yet: the big button still offers it.
-    private var beforeTheMove: Bool { stage == .asking || stage == .moving || stage == .askingTheOtherOne }
-    /// The move is under way, so nothing may be pressed.
-    private var busy: Bool { stage == .moving || stage == .askingTheOtherOne }
+    /// The buttons at a stage, in reading order: none while the move runs.
+    static func buttonTitles(_ stage: Stage) -> [String] { buttonTitles(stage, why: nil) }
+
+    /// (stage 4b, screens L10) Where the owner is told to drag Moblee in
+    /// Finder, a button shows it there.
+    static func buttonTitles(_ stage: Stage, why: Placement.Failure?) -> [String] {
+        switch stage {
+        case .asking: return [notNow, move]
+        case .moving, .askingTheOtherOne: return []
+        case .failed where showsInFinder(why): return [showInFinder, ok]
+        case .failed, .movedButNotOpened: return [ok]
+        }
+    }
+    static let showInFinder = "Show in Finder"
+    static func showsInFinder(_ why: Placement.Failure?) -> Bool {
+        switch why {
+        case .anotherMobleeIsOpen, .otherMobleeIsBusy, .somethingElseThere: return false
+        default: return true
+        }
+    }
 
     var body: some View {
-        ScreenFrame(sentence: sentence,
-                    buttonTitle: beforeTheMove ? "Move it there" : "Carry on",
-                    buttonEnabled: !busy, showsBack: false,
-                    quietTitle: stage == .asking ? "Not now" : nil,
-                    quietAction: stage == .asking ? { flow.moveSettled() } : nil,
-                    action: {
-                        guard stage == .asking else { flow.moveSettled(); return }
-                        stage = .moving
-                        AppDelegate.moving = true      // quitting half-way through would leave a half-made copy
-                        let plan = Placement.plan()
-                        DispatchQueue.global(qos: .userInitiated).async {
-                            let result = Result {
-                                try Placement.move(plan, asking: {
-                                    DispatchQueue.main.async {
-                                        MainActor.assumeIsolated { if stage == .moving { stage = .askingTheOtherOne } }
-                                    }
-                                })
-                            }
-                            DispatchQueue.main.async { MainActor.assumeIsolated { finished(result, plan) } }
-                        }
-                    }) {
-            HStack(spacing: Theme.pt(26)) {
-                Image(systemName: "books.vertical.fill")
-                    .font(Theme.font(76, .medium, .default)).foregroundStyle(Theme.accent)
-                // (v0.9.4) The arrow points from Moblee to where it is going,
-                // and the three sit in the order they are read, so both turn
-                // round together when the layout is mirrored. `arrow.right`
-                // went on pointing right there, back the way it came.
-                Image(systemName: Layout.onwardsSymbol)
-                    .font(Theme.font(40, .semibold, .default)).foregroundStyle(.secondary)
-                VStack(spacing: Theme.pt(6)) {
-                    Image(systemName: stage == .failed ? "folder.fill.badge.questionmark" : "folder.fill")
-                        .font(Theme.font(96, .regular, .default)).foregroundStyle(stage == .failed ? Theme.waiting : Theme.accent)
-                    Text("Applications")
-                        .font(Theme.font(17, .semibold))
+        let sentence = Self.sentence(stage, why: why)
+        let titles = Self.buttonTitles(stage, why: why)
+        var buttons: [ScreenButton] = []
+        switch stage {
+        case .asking:
+            buttons = [ScreenButton(id: "quiet", title: Self.notNow, kind: .quiet, closes: true) { flow.moveSettled() },
+                       ScreenButton(id: "main-button", title: Self.move, kind: .main, action: begin)]
+        case .moving, .askingTheOtherOne:
+            buttons = []
+        case .failed, .movedButNotOpened:
+            if stage == .failed && Self.showsInFinder(why) {
+                buttons.append(ScreenButton(id: "show-in-finder", title: Self.showInFinder, kind: .secondary) {
+                    if !flow.isTestMode { NSWorkspace.shared.activateFileViewerSelecting([Bundle.main.bundleURL]) }
+                })
+            }
+            buttons.append(ScreenButton(id: "main-button", title: Self.ok, kind: .main) { flow.moveSettled() })
+        }
+        let said = Speech(sentence) + (titles.isEmpty ? Speech(pieces: [])
+                                       : Speech("Buttons: " + titles.joined(separator: ", ") + "."))
+        return MacScreen(headline: sentence, speech: said, buttons: buttons) {
+            VStack(spacing: Room.of(14, scale)) {
+                HStack(spacing: Room.of(22, scale)) {
+                    VStack(spacing: Room.of(8, scale)) {
+                        ScreenSymbol(symbol: "books.vertical.fill")
+                        Text("Moblee").words(.label)
+                    }
+                    // (v0.9.4) The arrow points from Moblee to where it is going,
+                    // and the two sit in the order they are read, so both turn
+                    // round together when the layout is mirrored.
+                    Image(systemName: Layout.onwardsSymbol)
+                        .font(.system(size: (30 * scale).rounded(), weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .frame(height: 120 * scale)
+                    VStack(spacing: Room.of(8, scale)) {
+                        ScreenSymbol(symbol: stage == .failed ? "folder.fill.badge.questionmark" : "folder.fill",
+                                     colour: stage == .failed ? Theme.waiting : Theme.blue)
+                        Text("Applications").words(.label)
+                    }
+                }
+                .accessibilityHidden(true)
+                if stage == .moving || stage == .askingTheOtherOne {
+                    ProgressView().controlSize(.small).accessibilityLabel("Moving")
                 }
             }
-            .accessibilityHidden(true)
+        }
+    }
+
+    private func begin() {
+        guard stage == .asking else { flow.moveSettled(); return }
+        stage = .moving
+        AppDelegate.moving = true      // quitting half-way through would leave a half-made copy
+        let plan = Placement.plan()
+        DispatchQueue.global(qos: .userInitiated).async {
+            let result = Result {
+                try Placement.move(plan, asking: {
+                    DispatchQueue.main.async {
+                        MainActor.assumeIsolated { if stage == .moving { stage = .askingTheOtherOne } }
+                    }
+                })
+            }
+            DispatchQueue.main.async { MainActor.assumeIsolated { finished(result, plan) } }
         }
     }
 

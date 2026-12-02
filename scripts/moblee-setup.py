@@ -42,6 +42,14 @@ from pathlib import Path
 
 HOME = Path.home()
 PACKAGE_ROOT = Path(__file__).resolve().parent.parent
+# (stage 3, security read M1) The Moblee app makes a fresh token for each run
+# and passes it here; every progress line carries it, and the app takes no
+# line without it. It is taken out of this process's environment at once, so
+# no tool this script runs (Homebrew, GitHub's tool, Ollama) ever sees it and
+# none can write a line the app would believe.
+PROGRESS_TOKEN = os.environ.pop("MOBLEE_PROGRESS_TOKEN", "")
+if not (len(PROGRESS_TOKEN) == 32 and PROGRESS_TOKEN.isascii() and PROGRESS_TOKEN.isalnum()):
+    PROGRESS_TOKEN = ""
 CONFIG_DIR = HOME / ".config" / "moblee"
 BACKUP_ROOT = CONFIG_DIR / "backups"
 STATE_FILE = CONFIG_DIR / "setup-state.json"
@@ -126,8 +134,22 @@ ORCHARD_ASK = [
 # output helpers
 # ----------------------------------------------------------------------------
 
+def clean(text) -> str:
+    """(stage 3, security read M1) Text from outside (a tool's output, a
+    file, the network) as it may be printed: no control characters but tab
+    and the line breaks, and no line that starts like one of the app's
+    progress lines, which is indented instead."""
+    out = []
+    for line in str(text).split("\n"):
+        line = "".join(c for c in line if c == "\t" or not (ord(c) < 32 or 127 <= ord(c) < 160))
+        if line.lstrip().startswith("@@moblee"):
+            line = "  " + line.lstrip()
+        out.append(line)
+    return "\n".join(out)
+
+
 def say(msg: str = "") -> None:
-    print(msg, flush=True)
+    print(clean(msg), flush=True)
 
 
 def rule(title: str) -> None:
@@ -137,8 +159,19 @@ def rule(title: str) -> None:
     say("-" * 67)
 
 
+# (stage 3) Set when the Moblee app runs an item with no window (--yes with
+# --progress). Then nothing is asked at all: the quiet paths are written so
+# that they reach no question, and a question reached all the same is not
+# put to anyone, is read as no, and is noted here, so a test can prove none was.
+QUIET = False
+QUESTIONS_IN_QUIET: list = []
+
+
 def ask(prompt: str) -> str | None:
     """Read one line; None means no answer is coming (end of input)."""
+    if QUIET:
+        QUESTIONS_IN_QUIET.append(prompt.strip())
+        return None
     try:
         return input(prompt)
     except EOFError:
@@ -226,10 +259,14 @@ def checklist_opening(checking: bool) -> tuple[list, bool]:
 
 
 def open_url(url: str) -> None:
+    if practice_run():
+        return
     subprocess.run(["open", url], check=False)
 
 
 def open_in_chrome(url: str) -> None:
+    if practice_run():
+        return
     if CHROME_APP.exists():
         subprocess.run(["open", "-a", "Google Chrome", url], check=False)
     else:
@@ -288,8 +325,176 @@ def which(name: str) -> str | None:
     return shutil.which(name, path=env_with_brew()["PATH"])
 
 
+# (stage 3) A practice run points everything at a pretend home folder, but
+# Homebrew, Applications and the Claude app's own record live outside it, so a
+# practice run must never reach them. It is a practice run when the app says
+# so (MOBLEE_PRACTICE=1, which it passes in practice), and whenever the home
+# folder is not this account's own (security read M3: until then only a run
+# with no window was checked, so a rig that set HOME and forgot the switch
+# installed for real). A real owner's home is always their own.
+def _account_home() -> Path | None:
+    import pwd
+    try:
+        return Path(pwd.getpwuid(os.getuid()).pw_dir)
+    except (KeyError, OSError):
+        return None
+
+
+def _stat(path):
+    try:
+        return os.stat(str(path))
+    except (OSError, ValueError, TypeError):
+        return None
+
+
+def same_folder(a, b) -> bool:
+    """(0.18.0 attack round 3) Two paths reach one folder, by the disk's own
+    identity of it (device and inode), never by spelling: so
+    /System/Volumes/Data/Users/<name>, another letter case or a link reaches
+    the folder it names. A path that cannot be looked at is not the same."""
+    sa, sb = _stat(a), _stat(b)
+    return bool(sa and sb and os.path.samestat(sa, sb))
+
+
+def is_under(path, folder) -> bool:
+    """`path` is `folder` or inside it: its links read, then each folder above
+    it compared with `folder` by the disk's identity, as same_folder does. A
+    path that cannot be looked at is under nothing."""
+    fs = _stat(folder)
+    if fs is None:
+        return False
+    try:
+        p = os.path.realpath(str(path))
+    except (OSError, ValueError):
+        return False
+    while True:
+        st = _stat(p)
+        if st is None:
+            return False
+        if os.path.samestat(st, fs):
+            return True
+        parent = os.path.dirname(p)
+        if parent == p:
+            return False
+        p = parent
+
+
+def pretend_home() -> bool:
+    """HOME is not this account's own. A HOME, or an account record, that
+    cannot be looked at is taken as the real home (deny by default)."""
+    own = _account_home()
+    if own is None or _stat(HOME) is None:
+        return False
+    return not same_folder(HOME, own)
+
+
+def practice_run() -> bool:
+    return os.environ.get("MOBLEE_PRACTICE") == "1" or pretend_home()
+
+
+# What Homebrew may be asked in a practice run: reading only.
+BREW_READS = {"list", "info", "config", "shellenv", "--prefix", "--version", "--cellar"}
+
+
+def _stand_in(words: list) -> bool:
+    """A test's stand-in program: a plain file (not a link) sitting directly in
+    a folder the test names in MOBLEE_PRACTICE_STAND_INS (one or more full
+    paths, separated by colons), that folder being inside the pretend home or
+    a temporary folder. Asked only in a practice run (practice_refuses).
+    (0.18.0 review) Until then any program in the pretend home or the
+    temporary folder counted, so a two-line wrapper there that ran the real
+    launchctl passed as a stand-in; now only what a test sets out by name is
+    one, as job-switch.py's MOBLEE_PRACTICE_LAUNCHCTL."""
+    named = [d for d in os.environ.get("MOBLEE_PRACTICE_STAND_INS", "").split(":") if d]
+    if not named:
+        return False
+    found = words[0] if "/" in words[0] else shutil.which(words[0], path=env_with_brew()["PATH"])
+    if not found or os.path.islink(found) or not os.path.isfile(found):
+        return False             # (security read S5) a link may be the real tool under another name
+    try:
+        where = os.path.realpath(found)
+        # The Mac's own per-user temporary folder, asked of the system (its
+        # _CS_DARWIN_USER_TEMP_DIR), never TMPDIR, which anything can point at
+        # /bin or Homebrew's folder (S5); and the home folder only when it is
+        # a pretend one, never the owner's real one, where real tools live.
+        # The Mac's shared /private/tmp holds none of the Mac's tools either.
+        roots = [os.confstr(65537), "/private/tmp"]
+        if pretend_home():
+            roots.append(str(HOME))
+        roots = [r for r in roots if r]
+        folders = [d for d in named if os.path.isabs(d) and not os.path.islink(d)]
+    except (OSError, ValueError, TypeError):
+        return False
+    # (0.18.0 attack round 3) Compared by the disk's identity of each folder,
+    # never by spelling: a folder inside one of those roots, and the program
+    # directly in it.
+    folders = [d for d in folders if any(is_under(d, r) for r in roots)]
+    return any(same_folder(os.path.dirname(where), d) for d in folders)
+
+
+def practice_allows(words: list) -> bool:
+    """(security read L6) In a practice run, the commands that only read: the
+    rest are refused, whatever they are, so a command nobody thought of is
+    refused rather than let through."""
+    name, rest = Path(words[0]).name, words[1:]
+    if name == "brew":
+        return bool(rest) and rest[0] in BREW_READS
+    if name == "claude":
+        return (rest[:2] in (["plugin", "list"], ["mcp", "list"], ["mcp", "get"])
+                or rest[:3] == ["plugin", "marketplace", "list"] or rest == ["--version"])
+    if name == "gh":
+        # (stage 4b, cold review L9) Not `auth token` or `auth status`: gh keeps
+        # its token in the login keychain, which a pretend home does not
+        # separate, and `auth status` asks GitHub. See `gh_signed_in`.
+        return rest == ["--version"]
+    if name == "launchctl":
+        return rest[:1] == ["print"]
+    if name == "codesign":
+        return rest[:1] in (["-dv"], ["--verify"])
+    if name == "spctl":
+        return rest[:1] == ["--assess"]
+    if name in ("pgrep", "ps", "id", "uname", "sw_vers"):
+        return True
+    if name == "xcode-select":
+        return rest == ["-p"]
+    if name == "npm":
+        return rest == ["root", "-g"]
+    if name == "node":
+        return rest == ["--version"]
+    if name in ("zsh", "bash", "sh"):
+        return rest == ["-lc", "command -v brew"]
+    if name.startswith("python"):
+        if rest[:1] == ["-c"] and len(rest) > 1 and rest[1].startswith("import "):
+            return True                                    # does the PDF renderer import
+        # (0.18.0) The pack's own rules-file patcher, run on the wiki this
+        # practice run has on record, writes only into that wiki: the Hub
+        # item's last step.
+        patcher = str(PACKAGE_ROOT / "scripts" / "patch-claude-md.py")
+        if rest[:2] == [patcher, "--blocks-only"] and len(rest) == 4 and rest[2] == "--vault":
+            v = vault_path()
+            return bool(v) and os.path.realpath(rest[3]) == os.path.realpath(str(v))
+        return any(w.endswith("/job-switch.py") for w in rest) and "--status" in rest
+    if name in ("tailscale", "Tailscale"):
+        return rest[:1] == ["ip"]
+    return False
+
+
+def practice_refuses(cmd: list) -> bool:
+    """In a practice run, whether this command must not run: anything but a
+    reading command, unless it is a test's own stand-in program. Every
+    command goes through `run` (and GitHub's sign-in through its own runner),
+    so this is the one place a practice run is stopped; the few looks at the
+    network go through `practice_run` themselves."""
+    if not practice_run() or not cmd:
+        return False
+    words = [str(c) for c in cmd]
+    return not (practice_allows(words) or _stand_in(words))
+
+
 def run(cmd: list, quiet: bool = True, timeout: int | None = None, interactive: bool = False) -> tuple[int, str]:
     """Run a command. Interactive commands share the Terminal with the owner."""
+    if practice_refuses(cmd):
+        return 126, f"practice run: {Path(str(cmd[0])).name} was not run"
     try:
         if interactive:
             r = subprocess.run(cmd, env=env_with_brew(), timeout=timeout)
@@ -307,7 +512,11 @@ def run(cmd: list, quiet: bool = True, timeout: int | None = None, interactive: 
 
 def log_path() -> Path:
     CONFIG_DIR.mkdir(parents=True, exist_ok=True)
-    return CONFIG_DIR / f"setup-{STAMP}.log"
+    path = CONFIG_DIR / f"setup-{STAMP}.log"
+    if not path.exists():
+        # (security read L2) the owner's alone, from its first byte
+        os.close(os.open(str(path), os.O_CREAT | os.O_WRONLY | os.O_APPEND, 0o600))
+    return path
 
 
 def run_logged(cmd: list, label: str, timeout: int = 3600) -> bool:
@@ -809,8 +1018,12 @@ def install_mac_apps():
     # The safety rules go in before the link is connected, never after.
     if not (add_deny_rules(ORCHARD_DENY, "deny") and add_deny_rules(ORCHARD_ASK, "ask")):
         return False
-    if not wait_for_return("Press Return to start"):
-        say("  Skipped. The Mac apps link is not connected; run this item again when ready.")
+    # (stage 3) No "Press Return to start" here: the owner pressed Open it in
+    # Moblee a moment ago, and the setup below waits for its own Enter. But
+    # only at a real keyboard (security read M4): with none, no answer is a
+    # no, and the setup is not started, as when the question was asked.
+    if not sys.stdin.isatty():
+        say("  Skipped: no keyboard is attached. The Mac apps link is not connected; run this item again in Terminal.")
         return False
     run([node, str(entry), "setup"], interactive=True)
     if not (entry.parent.parent / "swift" / ".build" / "AppleBridge.app").exists():
@@ -863,7 +1076,9 @@ def github_reachable(timeout: int = 10) -> bool:
     """(0.15.2) Whether GitHub answers from this Mac at all. `gh auth status`
     prints the same "token is invalid" offline as for a sign-in GitHub has
     revoked, so this is what tells the two apart. Any answer from GitHub, even
-    an error page, counts as reached."""
+    an error page, counts as reached. A practice run asks nobody (L6)."""
+    if practice_run():
+        return False
     import urllib.error
     import urllib.request
     try:
@@ -879,7 +1094,13 @@ def gh_signed_in(gh: str) -> bool | None:
     """(0.15.2) Whether GitHub's tool is signed in to github.com: True only
     when GitHub accepts the sign-in, False when it has none or GitHub turns it
     down, and None when the answer could not be had (offline, or the tool did
-    not answer): until 0.15.2 an offline Mac read as "not signed in"."""
+    not answer): until 0.15.2 an offline Mac read as "not signed in".
+
+    (stage 4b) In a practice run the real gh is never asked: its token is in
+    the owner's own keychain, and its status check reaches GitHub. Only a
+    test's stand-in answers there; otherwise there is no answer (None)."""
+    if practice_run() and not _stand_in([str(gh)]):
+        return None
     code, out = run([gh, "auth", "token", "--hostname", "github.com"], timeout=30)
     if code in (124, 127):
         return None
@@ -909,7 +1130,81 @@ def check_github():
     return True, "signed in to GitHub"
 
 
+GITHUB_DEVICE_URL = "https://github.com/login/device"
+GITHUB_CODE_WAIT = 15 * 60        # GitHub's own codes last fifteen minutes
+
+
+def gh_login_quietly(gh: str) -> bool:
+    """(stage 3) GitHub's own browser sign-in with no keyboard attached: its
+    tool prints a short one-time code and then waits for GitHub to say the
+    owner pressed Authorize. The code is sent to the app to show (it is not a
+    secret: it lets nobody in until the owner, signed in to GitHub, enters it
+    and presses Authorize, and the sign-in it makes goes to GitHub's tool on
+    this Mac, never through Moblee). Nothing is typed into the tool."""
+    import re
+    import threading
+    cmd = [gh, "auth", "login", "--hostname", "github.com", "--git-protocol", "https", "--web"]
+    if practice_refuses(cmd):
+        say("  A practice run does not sign in to GitHub.")
+        return False
+    step("Asking GitHub for a code")
+    try:
+        p = subprocess.Popen(cmd, env=env_with_brew(), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                             stderr=subprocess.STDOUT, text=True)
+    except OSError:
+        return False
+    timer = threading.Timer(GITHUB_CODE_WAIT + 60, p.kill)
+    timer.start()
+    told, out = False, []
+    try:
+        for line in p.stdout:
+            out.append(line)
+            plain = re.sub(r"\x1b\[[0-9;]*m", "", line)
+            found = re.search(r"\b([A-Z0-9]{4}-[A-Z0-9]{4})\b", plain)
+            if found and not told and "code" in plain.lower():
+                told = True
+                emit("github", "code", code=found.group(1), open="github", urls=[GITHUB_DEVICE_URL],
+                     detail="GitHub's page is waiting for this code. It lasts about fifteen minutes.")
+                step("Waiting for GitHub")
+        p.wait()
+    finally:
+        timer.cancel()
+    # (security read L2) The code lives fifteen minutes; the log outlives the
+    # screen, so it keeps the shape of the line and not the code.
+    kept = re.sub(r"\b[A-Z0-9]{4}-[A-Z0-9]{4}\b", "XXXX-XXXX", "".join(out))
+    with open(log_path(), "a") as fh:
+        fh.write(f"\n$ gh auth login (no keyboard)\n{kept}\n[exit {p.returncode}]\n")
+    if not told:
+        say("  GitHub's tool did not give a code. Open the item in a Terminal window instead.")
+    return p.returncode == 0 and run([gh, "auth", "status"], timeout=60)[0] == 0
+
+
+def trusted_gh() -> str | None:
+    """(security read L7) GitHub's tool for a run with no window, whose output
+    becomes the code the app shows: only Homebrew's copy or the one GitHub's
+    own installer puts in /usr/local/bin, never one from a folder the
+    assistant could write (~/.local/bin, ~/Apps) or named by MOBLEE_GH, which
+    a practice run alone may use."""
+    if practice_run():
+        return gh_tool()
+    prefix = brew_prefix()
+    for p in ([prefix / "bin" / "gh"] if prefix else []) + [Path("/usr/local/bin/gh")]:
+        if p.is_file() and os.access(str(p), os.X_OK):
+            return str(p)
+    return None
+
+
 def install_github():
+    if QUIET:
+        gh = trusted_gh()
+        if gh and gh_signed_in(gh):
+            return True
+        if not gh:
+            step("Fetching GitHub's tool")
+            if not brew_install(["gh"]):
+                return False
+            gh = trusted_gh()
+        return bool(gh) and gh_login_quietly(gh)
     gh = gh_tool()
     if gh and gh_signed_in(gh):
         return True                                # already working, wherever it was installed from
@@ -945,8 +1240,19 @@ def check_chrome():
 
 def install_chrome():
     if not CHROME_APP.exists():
+        step("Fetching Chrome")
         if not brew_install(["google-chrome"], cask=True):
             return False
+    if QUIET:
+        # (stage 3) No window: the app's one button opens the two pages in
+        # Chrome, and it sees the extension arrive by itself.
+        WAITING_INFO["chrome"] = {
+            "detail": "Chrome is ready. Add Claude and Obsidian Web Clipper, which saves web pages into your wiki, "
+                      "and sign in; Moblee sees when they arrive.",
+            "open": "chrome", "urls": [CLAUDE_EXTENSION_URL, CLIPPER_EXTENSION_URL],
+            "then": "Later, in Claude's Code tab, type /chrome (a slash, then the word chrome), press Return and switch it on.",
+            "finished_by_check": True}
+        return WAITING
     rule("Chrome: two extensions and your logins (only you can do this)")
     say("Chrome is how Claude reads X, Instagram and YouTube: it uses the logins")
     say("you already have in Chrome, and never posts anything without your yes.")
@@ -984,9 +1290,12 @@ def check_videos():
 
 
 def install_videos():
+    step("Fetching the video tools")
     ok = brew_install(["yt-dlp", "ffmpeg"])
     if brew_has("yt-dlp"):
+        step("Bringing the video downloader up to date")
         run_logged(["brew", "upgrade", "yt-dlp"], "Bringing the video downloader up to date", timeout=900)
+    step("Telling Claude")
     return install_plugin(VIDEO_PLUGIN_SOURCE, "watch@claude-video") and ok
 
 
@@ -1042,12 +1351,14 @@ def check_documents():
 
 
 def install_documents():
+    step("Fetching the PDF tools")
     ok = brew_install(["python", "cairo", "pango", "gdk-pixbuf", "libffi"])
     py = pdf_python()
     # (0.15.2) Homebrew's own Python is the one set up and recorded here, so it is
     # the one asked: another Python that already renders is not overwritten
     # in the record unless Homebrew's renders too.
     if py and not renders_pdfs(py):
+        step("Setting up the PDF maker")
         ok = run_logged([py, "-m", "pip", "install", "--user", "--break-system-packages",
                          *PDF_PACKAGES],
                         "Installing the PDF renderer", timeout=1800) and ok
@@ -1057,6 +1368,7 @@ def install_documents():
     elif not py:
         say("  Homebrew's Python did not install, so the PDF renderer could not be set up.")
         ok = False
+    step("Telling Claude about Word, PowerPoint and Excel")
     return install_plugin("anthropics/skills", "document-skills@anthropic-agent-skills") and ok
 
 
@@ -1073,8 +1385,11 @@ def check_film():
 
 
 def install_film():
+    step("Fetching the video tools")
     ok = brew_install(["node", "ffmpeg"])
+    step("Telling Claude about the video studio")
     ok = install_plugin("remotion-dev/claude-code-plugin", "remotion@remotion") and ok
+    step("Putting the skill in place")
     return install_skill("film") and ok
 
 
@@ -1087,7 +1402,9 @@ def check_audio():
 
 
 def install_audio():
+    step("Fetching the audio tools")
     ok = brew_install(["ffmpeg"])
+    step("Putting the skill in place")
     return install_skill("audio") and ok
 
 
@@ -1100,7 +1417,9 @@ def check_pictures():
 
 
 def install_pictures():
+    step("Fetching the picture tools")
     ok = brew_install(["imagemagick"])
+    step("Putting the skill in place")
     return install_skill("pictures") and ok
 
 
@@ -1127,6 +1446,7 @@ def check_skill_maker():
 
 
 def install_skill_maker():
+    step("Telling Claude")
     return install_plugin("anthropics/claude-plugins-official", "skill-creator@claude-plugins-official")
 
 
@@ -1136,6 +1456,7 @@ def check_obsidian_extras():
 
 
 def install_obsidian_extras():
+    step("Telling Claude")
     return install_plugin("kepano/obsidian-skills", "obsidian@obsidian-skills")
 
 
@@ -1180,6 +1501,41 @@ def check_alerts():
     return True, "alerts reach the ntfy app on your phone"
 
 
+def send_test_alert(code: str) -> bool:
+    """The one test line, to the owner's own channel. A practice run sends nothing."""
+    if practice_run():
+        return False
+    import urllib.request
+    try:
+        req = urllib.request.Request("https://ntfy.sh/" + code, data=b"Moblee: alerts are working. This is the test.", method="POST")
+        req.add_header("Title", "Moblee")
+        with urllib.request.urlopen(req, timeout=15) as r:
+            return 200 <= r.status < 300
+    except Exception:
+        return False
+
+
+def test_alert_now() -> int:
+    """(stage 3) --test-alert: the app's Send a test button, pressed by the
+    owner once the phone shows the channel. Changes nothing on the Mac."""
+    try:
+        code = NTFY_TOPIC.read_text(encoding="utf-8").strip()
+    except OSError:
+        code = ""
+    if not code or not all(c.isalnum() or c in "-_" for c in code):
+        emit("alerts", "not-sent", detail="Alerts are not set up yet, so there is no code to send a test to.")
+        return 1
+    if practice_run():
+        emit("alerts", "practice", detail="This is a practice run, so no test was sent.")
+        return 0
+    if send_test_alert(code):
+        say("A test alert was sent; it should be on your phone now.")
+        emit("alerts", "sent", detail="A test was sent. It should be on your phone now.")
+        return 0
+    emit("alerts", "not-sent", detail="The test could not be sent just now. Check the internet, then press Send a test again.")
+    return 1
+
+
 def install_alerts():
     import secrets
     rule("Alerts on your phone")
@@ -1196,6 +1552,18 @@ def install_alerts():
         CONFIG_DIR.mkdir(parents=True, exist_ok=True)
         NTFY_TOPIC.write_text(code + "\n", encoding="utf-8")
         os.chmod(NTFY_TOPIC, 0o600)
+    if QUIET:
+        # (stage 3) No window: the app shows the code large, with Copy, and a
+        # Send a test button the owner presses once the phone shows the channel.
+        # The code is a channel name: it opens no account, and what is sent on
+        # it is a line naming a file, never the file. But anyone who has it
+        # can read every alert and send false ones, so the app says to keep
+        # it private, leaves it out of Read to me, and clears a copy of it
+        # from the clipboard after a minute (security read L3).
+        WAITING_INFO["alerts"] = {
+            "detail": "Your private code is ready. Put it into the ntfy app on your phone, then send a test.",
+            "code": code, "open": "test", "finished_by_check": False}
+        return WAITING
     say("  1. On your phone, get the app called ntfy from the App Store (it is free).")
     say("  2. Open it, press the + sign to add a channel, and type this code exactly:")
     say("")
@@ -1205,14 +1573,7 @@ def install_alerts():
     say("")
     if not wait_for_return("Press Return when the app shows the channel"):
         return False
-    import urllib.request
-    try:
-        req = urllib.request.Request("https://ntfy.sh/" + code, data=b"Moblee: alerts are working. This is the test.", method="POST")
-        req.add_header("Title", "Moblee")
-        with urllib.request.urlopen(req, timeout=15) as r:
-            ok = 200 <= r.status < 300
-    except Exception:
-        ok = False
+    ok = send_test_alert(code)
     if ok:
         say("  A test alert was sent; it should be on your phone now.")
     else:
@@ -1503,6 +1864,8 @@ def ollama_present() -> bool:
 
 
 def ollama_up(timeout: float = 4) -> bool:
+    if practice_run():
+        return False          # (L6) a practice run asks the real Mac's Ollama nothing
     import urllib.request
     try:
         with urllib.request.urlopen(OLLAMA_URL + "/api/tags", timeout=timeout) as r:
@@ -1512,6 +1875,8 @@ def ollama_up(timeout: float = 4) -> bool:
 
 
 def ollama_has_model() -> bool:
+    if practice_run():
+        return False
     import urllib.request
     try:
         with urllib.request.urlopen(OLLAMA_URL + "/api/tags", timeout=4) as r:
@@ -1538,31 +1903,44 @@ def recall_hook_registered() -> bool | None:
     return False
 
 
+# Set by install_recall in this run when Ollama is on the Mac but its first
+# open was never answered, so the result names the one thing left to do.
+RECALL_NOT_OPENED = False
+RECALL_NOT_OPENED_DETAIL = ("Ollama is on this Mac but has not been opened yet. Press Open if the Mac is "
+                            "asking about Ollama, or open Ollama from Applications, then add this again")
+
+
 def check_recall():
     v = vault_path()
     if not v or not (v / "scripts" / "recall" / "recall.py").exists():
-        return False, "not set up"
+        return False, RECALL_NOT_OPENED_DETAIL if RECALL_NOT_OPENED else "not set up"
     told = recall_hook_registered()
     if told is None:
         return None, "set up; Claude's settings file could not be read, so whether Claude uses it cannot be told"
     if not told:
         return False, "set up, but Claude has not been told to use it (choose this item again)"
     if not ollama_present():
-        return False, "set up, but the small model's program (Ollama) is not on this Mac (choose this item again)"
+        return False, "set up, but Ollama, which runs the small model, is not on this Mac (choose this item again)"
     meta = recall_cache_dir(v) / "meta.json"
     if not meta.exists():
         return False, "set up, but the index has not been built yet (choose this item again)"
     try:
         built = json.loads(meta.read_text(encoding="utf-8")).get("count")
-    except (OSError, ValueError):
+    except (OSError, ValueError, AttributeError):
         built = None
+    if not isinstance(built, int) or isinstance(built, bool):
+        built = None              # (M1) only a number from the file reaches the screen
     return True, f"questions find the closest pages by meaning ({built} sections indexed)" if built else \
         "questions find the closest pages by meaning"
 
 
 def pull_model() -> bool:
     """Fetch the embedding model through Ollama's own service, so no command
-    line tool and no password are needed; progress is shown as it comes."""
+    line tool and no password are needed; progress is shown as it comes.
+    (Security read M1) What the service says is shown on one line, cleaned."""
+    if practice_run():
+        say("  A practice run fetches nothing.")
+        return False
     import urllib.request
     try:
         req = urllib.request.Request(OLLAMA_URL + "/api/pull", data=json.dumps({"name": EMBED_MODEL}).encode(),
@@ -1574,10 +1952,15 @@ def pull_model() -> bool:
                     d = json.loads(line)
                 except ValueError:
                     continue
-                st = str(d.get("status", ""))
-                if d.get("total") and d.get("completed"):
-                    pct = int(100 * d["completed"] / d["total"])
-                    st = f"{st} {pct}%"
+                st = clean(d.get("status", "")).replace("\n", " ") if isinstance(d, dict) else ""
+                if not isinstance(d, dict):
+                    continue
+                try:
+                    if d.get("total") and d.get("completed"):
+                        pct = int(100 * float(d["completed"]) / float(d["total"]))
+                        st = f"{st} {pct}%"
+                except (TypeError, ValueError, ZeroDivisionError):
+                    pass
                 if st != last:
                     sys.stdout.write(f"\r     {st[:70]:<70}")
                     sys.stdout.flush()
@@ -1607,30 +1990,45 @@ def install_recall():
         say("  The wiki could not be found, so nothing was set up.")
         return False
     if not ollama_present():
-        say("  Installing Ollama with Homebrew (it may ask for your Mac password; nothing shows as you type).")
-        code, _ = run(["brew", "install", "--cask", "ollama"], interactive=True, timeout=1800)
+        step("Fetching Ollama, which runs the small model")
+        if QUIET:
+            # (stage 3) With no window nothing can be typed, so a password
+            # Homebrew might ask for is never answered: the add stops instead.
+            code = 0 if brew_install(["ollama"], cask=True) else 1
+        else:
+            say("  Installing Ollama with Homebrew (it may ask for your Mac password; nothing shows as you type).")
+            code, _ = run(["brew", "install", "--cask", "ollama"], interactive=True, timeout=1800)
         if code != 0 or not ollama_present():
             say("  Ollama could not be installed. Run this item again when you have a moment, or fetch it from ollama.com.")
             return False
     if not ollama_up():
+        # (0.18.0 trial, 2 December 2026) On a fresh Mac the first open always
+        # stops at the Mac's own box about a program from the internet, which
+        # only the owner can answer. The step words say so while it waits, the
+        # wait is three minutes, and a missed box is named in the result.
+        step("The Mac may ask whether to open Ollama: press Open")
         say("  Opening Ollama. The first time, the Mac may ask whether to open a program fetched from the")
         say("  internet: press Open. It may also offer to finish its own setup; that can be skipped.")
         if Path("/Applications/Ollama.app").is_dir():
             run(["open", "-gj", "/Applications/Ollama.app"], timeout=30)
         else:
             run(["open", "-gja", "Ollama"], timeout=30)
-        for _ in range(18):
+        for _ in range(36):
             time.sleep(5)
             if ollama_up():
                 break
     if not ollama_up():
-        say("  Ollama is installed but did not start. Open it once from Applications and answer what it asks,")
-        say("  then choose this item again.")
+        global RECALL_NOT_OPENED
+        RECALL_NOT_OPENED = True
+        say("  Ollama is installed but did not start. Press Open if the Mac is asking about Ollama, or open it")
+        say("  once from Applications and answer what it asks, then choose this item again.")
         return False
     if not ollama_has_model():
+        step("Fetching the small model")
         say("  Fetching the small model (about 300 MB, once)...")
         if not pull_model():
             return False
+    step("Telling Claude")
     say("  Putting the scripts in your wiki and telling Claude about them...")
     code, out = run(["python3", str(PACKAGE_ROOT / "extras" / "recall" / "install-recall.py"), "--vault", str(v)],
                     timeout=300)
@@ -1638,6 +2036,7 @@ def install_recall():
         say("   " + line)
     if code != 0:
         return False
+    step("Reading your wiki to build the index")
     say("  Building the index: every section of your wiki is read once, which takes a minute")
     say("  on a new wiki and longer on a large one. This window waits.")
     code, out = run(["bash", str(v / "scripts" / "recall" / "rebuild-index.sh"), "setup"], timeout=3600)
@@ -1809,6 +2208,23 @@ OWNER_STEPS = {
         ["Allow Accessibility", "Switch Handy on in System Settings, so it can type your words for you",
          "accessibility"],
     ],
+    # (stage 3) The three the app shows on Your turn for the items it now puts
+    # on the Mac with no window, each finished by the owner somewhere else.
+    "chrome": [
+        ["Add the two to Chrome", "On each of the two pages that open, press Add to Chrome", "puzzlepiece.extension.fill"],
+        ["Sign in to Claude", "Press the puzzle piece at the top right of Chrome, then Claude", "person.crop.circle.fill"],
+        ["Log in to your sites", "X, Instagram and YouTube, in Chrome, if you are not already", "globe"],
+    ],
+    "alerts": [
+        ["Get the ntfy app", "Free, from the App Store on your phone", "iphone"],
+        ["Add this code", "Open ntfy, press the plus sign, and type the code exactly", "plus.circle.fill"],
+        ["Press Subscribe", "Then press Send a test here, and look at your phone", "bell.fill"],
+    ],
+    "github": [
+        ["Open GitHub's page", "Sign in to GitHub there if it asks. An account is free", "safari.fill"],
+        ["Paste the code", "Press Copy here, then paste it on GitHub's page", "doc.on.clipboard.fill"],
+        ["Press Authorize", "GitHub asks to let its own tool in. Then come back", "checkmark.shield.fill"],
+    ],
 }
 
 _DICTATION = None
@@ -1831,19 +2247,17 @@ def handy_roots() -> list:
 
 
 def handy_signed(app: Path, full: bool = True) -> bool:
-    """Whether this copy of Handy is signed by its maker's team. With full, it
-    must also pass codesign's strict check and the Mac's own Gatekeeper, as a
-    notarised app does; the quick form is for the check, which runs often."""
-    code, out = run(["/usr/bin/codesign", "-dv", str(app)], timeout=60)
-    team = ""
-    for line in out.splitlines():
-        if line.startswith("TeamIdentifier="):
-            team = line.split("=", 1)[1].strip()
-    if code != 0 or team != dictation().TEAM_ID:
-        return False
+    """Whether this copy of Handy is signed by its maker's team. (0.18.0
+    review) Asked of codesign as a requirement it must prove (dictation.py's
+    MAKER_REQUIREMENT: an Apple-issued certificate whose team is Handy's
+    maker's), never read from the lines `codesign -dv` prints, which a copy
+    signed by anyone can fill with its own words. With full, it must also pass
+    codesign's deep check and the Mac's own Gatekeeper, as a notarised app
+    does; the quick form is for the check, which runs often."""
+    need = ["-R", "=" + dictation().MAKER_REQUIREMENT]
     if not full:
-        return True
-    if run(["/usr/bin/codesign", "--verify", "--deep", "--strict", str(app)], timeout=180)[0] != 0:
+        return run(["/usr/bin/codesign", "--verify", "--strict", *need, str(app)], timeout=60)[0] == 0
+    if run(["/usr/bin/codesign", "--verify", "--deep", "--strict", *need, str(app)], timeout=180)[0] != 0:
         return False
     return run(["/usr/sbin/spctl", "--assess", "--type", "execute", str(app)], timeout=120)[0] == 0
 
@@ -1922,6 +2336,7 @@ def install_dictation():
     d = dictation()
     app = d.handy_app(HOME, handy_roots())
     if app is None:
+        step("Fetching Handy")
         if homebrew_ok():
             if not brew_install([HANDY_CASK], cask=True):
                 return False
@@ -1933,11 +2348,20 @@ def install_dictation():
         if app is None:
             say("  Handy installed, but it could not be found in Applications afterwards.")
             return False
+    step("Checking Handy is signed by its maker")
     if not handy_signed(app):
         say("  Handy is on this Mac, but it did not pass the check that it was signed by its")
         say("  maker, so Moblee did not open it. Nothing was removed. Tell whoever looks after")
         say("  your Moblee.")
         return False
+    if QUIET:
+        # (stage 3) No window and nothing waited for: the app's Open Handy
+        # opens this copy, the one just checked, and it sees by itself when
+        # Handy is running with a speech model chosen.
+        WAITING_INFO["dictation"] = {
+            "detail": "Handy is on your Mac. Open it and do these three there; Moblee sees when it works.",
+            "open": "handy", "app": str(app), "finished_by_check": True}
+        return WAITING
     dictation_steps_said()
     open_app(app)
     if not wait_for_return("Press Return when Handy says you are all set"):
@@ -2068,7 +2492,8 @@ def repo_slug(address: str) -> str | None:
 def gh_tool() -> str | None:
     """GitHub's tool: a test's stand-in, the PATH (with the usual folders), or
     (0.15.2) the copy the Hub's own join note unpacks under ~/Apps/github-cli/."""
-    found = os.environ.get("MOBLEE_GH") or which("gh")
+    # (security read L7) A test's stand-in only in a practice run, as MOBLEE_CLAUDE is.
+    found = (os.environ.get("MOBLEE_GH") if practice_run() else None) or which("gh")
     if found:
         return found
     import glob
@@ -2787,10 +3212,10 @@ def build_items() -> list:
         # (0.17.0) Dictation, beside the read-aloud: for Claude and ChatGPT owners
         # alike. No `needs`: without Homebrew it comes from the project's own download.
         Item("dictation", make, "Talk instead of typing (Handy)",
-             "Hold two keys, speak, let go, and your words are typed in any app. Free and open source; "
+             "Hold two keys, speak, let go, and your words are typed in any app. Free, and "
              "the speech model runs on this Mac. Recommended: in Moblee's own trial it was very fast.",
              5, HANDY_APP_MB + HANDY_MODEL_MB,
-             f"free (open source; the speech model for English is a {model_size_mb()} download)",
+             f"free (the speech model for English is a {model_size_mb()} download)",
              signin="choose a speech model in Handy, then allow Microphone and Accessibility",
              install=install_dictation, check=check_dictation),
         Item("pictures", make, "Picture editing",
@@ -2961,6 +3386,68 @@ def how(key: str) -> str:
     return HOW.get(key, "terminal")
 
 
+# (stage 3) How the app adds each item on THIS Mac, which is what --list --json
+# sends. `how` above is what an item takes from scratch; this answers it per
+# Mac. "silent": rows that lean only on Homebrew (and, for video editing, Node
+# and Apple's tools too) add themselves with no window once those are there,
+# and the two that need only the `claude` command always do. "handoff": the
+# app puts it on the Mac with no window, and then the owner has steps to do
+# elsewhere (in Handy, in Chrome, on the phone, on GitHub's page), which the
+# app shows as Your turn; it is not a failure and not yet done. Homebrew's own
+# first install needs the Mac password, so without Homebrew an item that
+# leans on it stays in the Terminal window, where the password is typed.
+QUIET_WHEN = {
+    "videos": ("homebrew",), "documents": ("homebrew",), "audio": ("homebrew",), "pictures": ("homebrew",),
+    "film": ("homebrew", "node", "devtools"),
+}
+ALWAYS_QUIET = {"skill-maker": "silent", "obsidian-extras": "silent", "dictation": "handoff", "alerts": "handoff"}
+# (security read H1) The only adds a practice run may make: those known to
+# stay inside the home folder (a skill copied in, the alerts code written, the
+# vault shortcut added to .zshrc, and the sidebar, which installs nothing).
+# Every other add is refused before it starts, Homebrew's, the Mac apps' and
+# the plugins', and the four that ask the Mac's scheduler to take a job
+# (weekly, lessons, tidy, morning), whose session is the real Mac's whatever
+# the home folder says. A new item is refused in practice until it is listed.
+PRACTICE_ITEMS = {"news-brief", "trips", "x-capture", "alerts", "vault-fn", "sidebar"}
+
+
+def mac_has() -> dict:
+    """What the quiet ways lean on, read from the Mac and changing nothing. A
+    practice run may name a pretend Mac instead (MOBLEE_PRACTICE_MAC, for
+    example "homebrew node devtools", or "none"), so the tests and pictures
+    come out the same on every Mac."""
+    stand_in = os.environ.get("MOBLEE_PRACTICE_MAC") if practice_run() else None
+    names = ("homebrew", "node", "devtools", "chrome", "gh", "ollama")
+    if stand_in is not None:
+        said = set(stand_in.replace(",", " ").split())
+        return {n: n in said for n in names}
+    return {"homebrew": homebrew_ok(), "node": bool(which("node")), "devtools": devtools_ok(),
+            "chrome": CHROME_APP.exists(), "gh": bool(trusted_gh()),
+            "ollama": Path("/Applications/Ollama.app").is_dir() or bool(which("ollama"))}
+
+
+def method(key: str, has: dict | None = None) -> str:
+    base = how(key)
+    if base != "terminal":
+        return base
+    if key in ALWAYS_QUIET:
+        return ALWAYS_QUIET[key]
+    if key not in QUIET_WHEN and key not in ("recall", "chrome", "github"):
+        return "terminal"
+    has = has if has is not None else mac_has()
+    if key in QUIET_WHEN:
+        return "silent" if all(has.get(n) for n in QUIET_WHEN[key]) else "terminal"
+    if key == "recall":
+        return "silent" if has.get("ollama") or has.get("homebrew") else "terminal"
+    if key == "chrome":
+        return "handoff" if has.get("chrome") or has.get("homebrew") else "terminal"
+    return "handoff" if has.get("gh") or has.get("homebrew") else "terminal"   # github
+
+
+def stays_in_home(it) -> bool:
+    return it.key in PRACTICE_ITEMS
+
+
 # For a "clicks" item, the three cards the Moblee app shows before it sends the
 # owner into Claude: where to go, what to press, and how to tell it worked. An
 # owner sent to another app with no picture of what to look for cannot tell
@@ -2969,12 +3456,12 @@ def how(key: str) -> str:
 # seventy characters.
 CLICKS = {
     "google": [
-        ["Connectors", "The page opens. If it says moved: Customise, then Connectors"],
+        ["Open Connectors", "The page opens. If it says moved: Customise, then Connectors"],
         ["Switch on three", "Gmail, Google Calendar, Google Drive. Connect, then sign in"],
         ["Check it worked", "Ask Claude: what is on my calendar today?"],
     ],
     "generation": [
-        ["Connectors", "The page opens. If it says moved: Customise, then Connectors"],
+        ["Open Connectors", "The page opens. If it says moved: Customise, then Connectors"],
         ["ElevenLabs", "Press Connect and sign in. Paying is your choice, on their site"],
         ["Check it worked", "Ask Claude: can you see ElevenLabs?"],
     ],
@@ -2993,7 +3480,29 @@ PROGRESS = False
 def emit(step: str, state: str, **extra) -> None:
     """One machine-readable line per event, for the Moblee app (--progress)."""
     if PROGRESS:
-        print("@@moblee " + json.dumps(dict({"step": step, "state": state}, **extra)), flush=True)
+        # (security read M1) with this run's token from the app, when it gave one
+        mark = "@@moblee " + (PROGRESS_TOKEN + " " if PROGRESS_TOKEN else "")
+        print(mark + json.dumps(dict({"step": step, "state": state}, **extra)), flush=True)
+
+
+# (stage 3) The item being added, so that its install can say what it is
+# doing in words the app shows while it waits ("Fetching the video tools").
+CURRENT: str | None = None
+
+
+def step(words: str) -> None:
+    if CURRENT:
+        emit(CURRENT, "step", words=words)
+
+
+# (stage 3) An install with no window that has done its part and now waits
+# for the owner elsewhere returns WAITING, and leaves here what the app shows
+# on Your turn: a sentence, what its one button opens, and anything the owner
+# carries across (the ntfy code). `finished_by_check`: the item counts as
+# added once its own check says it works; False for alerts, whose check only
+# sees the code, not the phone.
+WAITING = "waiting"
+WAITING_INFO: dict = {}
 
 
 def summarise(chosen: list, foundations: list, assume_yes: bool = False) -> bool:
@@ -3028,6 +3537,11 @@ def summarise(chosen: list, foundations: list, assume_yes: bool = False) -> bool
     say("")
     if assume_yes:
         return True  # the owner already pressed the item's button in the Moblee app
+    if not sys.stdin.isatty():
+        # (security read M2) A yes piped in is nobody's press: with no keyboard
+        # attached, "Start now?" is a no, whatever arrives on the input.
+        say("No keyboard is attached, so this is read as no.")
+        return False
     return yes("Start now?", default=True)
 
 
@@ -3086,7 +3600,17 @@ def save_state(status: dict, results: list, checked=None, **extra) -> None:
     state["working"] = sorted(k for k, v in state["status"].items() if v)
     state.update(extra)
     CONFIG_DIR.mkdir(parents=True, exist_ok=True)
-    STATE_FILE.write_text(json.dumps(state, indent=2) + "\n")
+    text = json.dumps(state, indent=2) + "\n"
+    try:
+        if STATE_FILE.read_text() == text:
+            return            # (security read L1) nothing changed: nothing is written
+    except OSError:
+        pass
+    # Written whole beside it and then moved into place in one step, so a
+    # reader (the app, every few seconds) never meets half a record.
+    part = STATE_FILE.with_name(f".setup-state.{os.getpid()}.json")
+    part.write_text(text)
+    os.replace(str(part), str(STATE_FILE))
 
 
 # (0.14.0) What comes with every Moblee wiki, for the app's "Add more" screen:
@@ -3314,6 +3838,73 @@ def parts_report() -> dict:
     return {"assistant": who, "vault": bool(v), "checked": checked, "core": core, "extras": extras}
 
 
+# (security reads M2, S7) An acting run must have one of the owner's own
+# programs above it, the Moblee app or the Mac's Terminal app (each known by
+# its signature), and no assistant anywhere above it, even above those: the
+# list of the owner's is what is checked, not a list of assistants by name,
+# so Claude Code run as `node`, a run handed to launchd
+# (its parent is process 1) and anything unknown are all refused. A
+# terminal pane inside an assistant's own app is refused too, since the
+# assistant sits above it. (0.18.0 review) Each parent is judged by the real
+# file the Mac started it from, never by its name, so a link named Terminal
+# to a shell is the shell. The walk itself is scripts/owner-start.py, shared
+# with job-switch.py and existing-wiki.py. It is a second line, which cannot
+# be complete on the owner's own Mac; the enforcing layer is the delete
+# guard's owner-act rule.
+_OWNER = None
+OWNER_REFUSAL = ("This has to be started by the owner: press its button in the Moblee app, or run it yourself in "
+                 "the Mac's own Terminal app (other terminal apps are not accepted for this).")
+
+
+def owner_start():
+    global _OWNER
+    if _OWNER is None:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("moblee_owner_start", PACKAGE_ROOT / "scripts" / "owner-start.py")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        _OWNER = mod
+    return _OWNER
+
+
+def process_parent(pid: int):
+    """(parent, the name it goes by), from the Mac's own process list, through
+    `run`, the one place commands go."""
+    code, out = run(["/bin/ps", "-o", "ppid=,comm=", "-p", str(pid)], timeout=10)
+    parts = out.strip().split(None, 1) if code == 0 else []
+    if len(parts) < 2:
+        return None
+    try:
+        return int(parts[0]), parts[1].strip()
+    except ValueError:
+        return None
+
+
+def process_program(pid: int, comm: str):
+    """The real file the process was started from, asked of the system."""
+    return owner_start().program_of(pid, comm)
+
+
+def process_signed(path: str, requirement: str, strict: bool) -> bool:
+    """Whether the Mac's codesign says `path` meets `requirement`, asked
+    through `run`, the one place commands go."""
+    code, _ = run(["/usr/bin/codesign", "--verify"] + (["--strict"] if strict else []) + ["-R=" + requirement, path],
+                  timeout=60)
+    return code == 0
+
+
+def started_by_an_assistant() -> bool:
+    """Whether this run is NOT plainly the owner's (see scripts/owner-start.py).
+    A check that cannot be loaded is not taken as the owner's."""
+    try:
+        own = owner_start()
+    except (OSError, ImportError, SyntaxError, AttributeError):
+        return True
+    return own.started_by_an_assistant(ps=lambda pid: process_parent(pid),
+                                       program=lambda pid, comm: process_program(pid, comm),
+                                       signed=lambda path, req, strict: process_signed(path, req, strict))
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="Connect a Moblee wiki to this Mac, its accounts and its tools.")
     ap.add_argument("--check", action="store_true", help="test everything and change nothing")
@@ -3324,6 +3915,7 @@ def main() -> int:
     ap.add_argument("--yes", action="store_true", help="with --only: do not ask 'Start now?' (the Moblee app uses this after the owner presses an item's button)")
     ap.add_argument("--progress", action="store_true", help="also print one machine-readable line per item, for the Moblee app")
     ap.add_argument("--parts", action="store_true", help="print, as JSON, what comes with the wiki and what was last seen of each extra; read only (0.14.0)")
+    ap.add_argument("--test-alert", action="store_true", help="send one test line to the phone's ntfy channel, set up already; changes nothing (the Moblee app's Send a test)")
     args = ap.parse_args()
 
     if platform.system() != "Darwin":
@@ -3332,22 +3924,45 @@ def main() -> int:
     if args.yes and not args.only:
         say("--yes is only for use with --only, so that nothing is installed that was not named.")
         return 1
-    if args.yes and os.environ.get("CLAUDECODE"):
+    # (0.18.0 review) Every run that installs or changes anything is the
+    # owner's act, not only the app's --yes: a program driving a Terminal-like
+    # window could answer Start now? itself. Only the looks are left open.
+    owners_act = not (args.check or args.list or args.parts)
+    if owners_act and os.environ.get("CLAUDECODE"):
         # Installing is the owner's act. Claude Code marks the commands it runs,
-        # so a run started by Claude is turned away here.
-        say("This has to be started by the owner, in the Moblee app or a Terminal window of their own.")
+        # so a run started by Claude is turned away here. (Security read L4)
+        # Send a test is the owner's press too.
+        say(OWNER_REFUSAL)
         return 1
-    global PROGRESS
+    if owners_act and not pretend_home() and started_by_an_assistant():
+        # (Security read M2) The mark above is one variable, which can be
+        # dropped, and ChatGPT's assistant sets none: a run whose parents
+        # include Claude or Codex is turned away as well. A practice run in a
+        # pretend home is let through: it reaches nothing of the owner's.
+        say(OWNER_REFUSAL)
+        return 1
+    global PROGRESS, QUIET, CURRENT
     PROGRESS = args.progress
+    # (stage 3) The app's own runs, with no window: --yes (the owner pressed
+    # Add) and --progress (the app reads the lines). Nothing is asked then.
+    QUIET = bool(args.yes and args.progress)
+    if QUIET and sys.stdout.isatty():
+        # (M2) The app reads these runs through a pipe; one printing to a
+        # Terminal is someone at a prompt asking for the no-window path.
+        say("--yes with --progress is the Moblee app's own way in. In Terminal, leave out --progress.")
+        return 1
 
+    if args.test_alert:
+        return test_alert_now()
     if args.parts:
         print(json.dumps(parts_report(), indent=2))
         return 0
     items = build_items()
     if args.list and args.json:
+        has = mac_has()     # (stage 3) read once: how each item is added on this Mac
         print(json.dumps([{"key": it.key, "group": it.group, "title": it.title, "what": it.what, "minutes": it.minutes,
                            "space_mb": it.space_mb, "cost": it.cost, "paid": it.cost.startswith("PAID"),
-                           "needs": it.needs, "signin": it.signin, "how": how(it.key),
+                           "needs": it.needs, "signin": it.signin, "how": method(it.key, has),
                            "steps": CLICKS.get(it.key, []),
                            # (0.17.0) works with any assistant, and the owner's own steps after a Terminal window
                            "any_assistant": it.key in EVERY_ASSISTANT, "owner_steps": OWNER_STEPS.get(it.key, []),
@@ -3382,6 +3997,32 @@ def main() -> int:
         say("It is the row called Talk instead of typing (Handy).")
         return 0
 
+    if args.check and args.only:
+        # (stage 3) Look at the named items alone, changing nothing on the Mac:
+        # the app asks this when the owner comes back from finishing an item
+        # elsewhere (Handy, Chrome), so it can tick it off by itself. The
+        # rest of the record is carried forward, and no full look is claimed.
+        named = {k.strip() for k in args.only.split(",") if k.strip()}
+        unknown = named - {it.key for it in items}
+        if unknown:
+            say("Not on the list: " + ", ".join(sorted(unknown)) + ". Use --list to see the keys.")
+            return 1
+        results = final_check(items, only=named)
+        try:
+            saved = json.loads(STATE_FILE.read_text()) if STATE_FILE.exists() else {}
+            saved = saved.get("status", {}) if isinstance(saved, dict) else {}
+        except (OSError, ValueError):
+            saved = {}
+        status = {k: v for k, v in (saved if isinstance(saved, dict) else {}).items() if isinstance(v, bool)}
+        status.update({it.key: ok for it, ok, _ in results})
+        try:
+            save_state(status, results, checked=named)
+        except (OSError, TypeError, ValueError):
+            pass
+        for it, ok, detail in results:
+            emit(it.key, "unseen" if ok is None else ("ok" if ok else "fail"),
+                 detail=str(detail).replace(str(HOME), "~"))
+        return 0 if all(ok is not False for _, ok, _ in results) else 1
     if args.check:
         results = final_check(items)
         path = write_report(results, vault_path())
@@ -3433,7 +4074,28 @@ def main() -> int:
             emit(k, "ok", already=True)
         emit("done", "ok", restart=False)
         return 0
-    foundations = foundations_needed(chosen)
+
+    # (stage 3) Before anything starts: what a run with no window may not do.
+    # An item this Mac can only add in a Terminal window (Homebrew's first
+    # install needs the Mac password) is not started quietly; and a practice
+    # run adds only what is known to stay inside its home folder (H1).
+    refused = {}
+    has = mac_has() if QUIET else {}
+    for it in chosen:
+        if practice_run() and not stays_in_home(it):
+            refused[it.key] = ("This is a practice run, so nothing was installed: a practice run adds only "
+                               "what stays inside its own home folder.")
+        elif QUIET and method(it.key, has) not in ("silent", "handoff"):
+            refused[it.key] = "This one opens in a Terminal window. Press Add in Moblee to open it."
+    for key, why in refused.items():
+        say("  Not started: " + why)
+        emit(key, "fail", detail=why)
+    chosen = [it for it in chosen if it.key not in refused]
+    if not chosen:
+        emit("done", "ok", restart=False)
+        return 1 if args.yes else 0
+
+    foundations = [] if QUIET else foundations_needed(chosen)   # a quiet run never installs what it stands on
     if not summarise(chosen, foundations, assume_yes=args.yes):
         say("Nothing was installed. Run this again whenever you are ready.")
         return 0
@@ -3447,35 +4109,58 @@ def main() -> int:
         have["homebrew"] = install_homebrew()
     have["node"] = bool(which("node")) or ("node" in foundations and have["homebrew"] and brew_install(["node"]))
 
+    waiting = set()
     for it in chosen:
-        blocked = [n for n in it.needs if not have.get(n)]
+        # A quiet item was let through because this Mac already has what it
+        # leans on (`method`), so nothing it needs is missing here.
+        blocked = [] if QUIET else [n for n in it.needs if not have.get(n)]
         rule(it.title)
         emit(it.key, "start")
         if blocked:
             say("  Skipped: it needs " + ", ".join(blocked) + ", which did not install.")
             continue
+        CURRENT = it.key
         try:
-            it.install()
+            if it.install() == WAITING:
+                waiting.add(it.key)
         except KeyboardInterrupt:
             say("\n  Stopped by you. Moving on to the next item.")
         except Exception as exc:
             say(f"  Something unexpected went wrong: {exc}")
             with open(log_path(), "a") as fh:
                 fh.write(f"\n[{it.key}] exception: {exc!r}\n")
+        step("Checking it works")
+        CURRENT = None
 
     results = final_check(items, only={it.key for it in chosen})
     path = write_report(results, vault_path())
+    left_waiting = []
     for it, ok, detail in results:
         status[it.key] = ok
+        info = WAITING_INFO.get(it.key) if it.key in waiting else None
+        if info is not None and (ok is not True or not info.get("finished_by_check", True)):
+            # (stage 3) Put on the Mac, and now the owner's turn elsewhere:
+            # neither done nor failed. The app draws it as Your turn.
+            left_waiting.append(it)
+            # (0.18.0 review) Not working yet: alerts is put in place before
+            # the phone has the code. Saved as could-not-see, never as
+            # working; what the app is sent is the same as before.
+            status[it.key] = None
+            emit(it.key, "waiting", **{k: v for k, v in info.items() if k != "finished_by_check"})
+            continue
         # the check's own plain sentence travels with a failure, so the app can
         # say why ("it needs the Chrome item first") and not only that it failed
         emit(it.key, "unseen" if ok is None else ("ok" if ok else "fail"),
              detail=str(detail).replace(str(HOME), "~"))
     save_state(status, results, checked=checked, last_run=STAMP, last_run_items=[it.key for it in chosen])
 
-    failed = [it for it, ok, _ in results if ok is False]
-    blind = [it for it, ok, _ in results if ok is None]
+    failed = [it for it, ok, _ in results if ok is False and it not in left_waiting]
+    blind = [it for it, ok, _ in results if ok is None and it not in left_waiting]
     say("")
+    if left_waiting:
+        say("Waiting for you: " + ", ".join(it.title for it in left_waiting) + ". Moblee shows what to do next.")
+    if refused:
+        failed += [it for it in items if it.key in refused]
     if blind:
         say("Cannot be seen from here: " + ", ".join(it.title for it in blind) + ".")
         say("That is not a fault. Ask Claude to use it; if it answers, it is connected.")
@@ -3495,6 +4180,10 @@ def main() -> int:
     has_conn = any(it.key in connections for it in chosen)
     has_skill = any(it.key in skills_or_tools for it in chosen)
     restart = has_conn or has_skill
+    if restart:
+        # (stage 3) Its own line too, so the app can say it with its button.
+        emit("restart", "needed", what="connections and skills" if has_conn and has_skill
+             else ("connections" if has_conn else "skills"))
     emit("done", "ok", restart=restart)
     if restart:
         new = "connections and skills" if has_conn and has_skill else ("connections" if has_conn else "skills")

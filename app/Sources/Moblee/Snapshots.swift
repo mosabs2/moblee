@@ -27,6 +27,17 @@ enum Snapshots {
     static func runIfAsked() {
         let args = Practice.args
         if let folder = Flow.value(after: "--snapshot", in: args) {
+            // (0.18.0) No Dock icon and no menu bar while the pictures are
+            // drawn: the run is never something the person at this Mac sees.
+            NSApplication.shared.setActivationPolicy(.accessory)
+            // Any exception still says what it was, on the run's own output,
+            // before the app ends (the first picture runs of 0.18.0 ended with
+            // only a crash report, which names no reason).
+            NSSetUncaughtExceptionHandler { e in
+                FileHandle.standardError.write(
+                    "picture run stopped by an exception: \(e.name.rawValue): \(e.reason ?? "")\n\(e.callStackSymbols.prefix(12).joined(separator: "\n"))\n"
+                        .data(using: .utf8)!)
+            }
             drawAll(to: URL(fileURLWithPath: folder, isDirectory: true))
             exit(0)
         }
@@ -51,38 +62,146 @@ enum Snapshots {
     /// else about a person anywhere in it.
     static let arabicName = "نور"
 
+    /// (0.18.0) Each screen is drawn in a real window: its title bar, its
+    /// toolbar and the system's own controls, glass included, exactly as the
+    /// owner's window draws them. `ImageRenderer`, used until now, draws only
+    /// what SwiftUI draws itself, and the Mac redesign is made of the system's
+    /// parts, every one of which it left blank.
+    ///
+    /// The window is never in front of the owner and never takes the keyboard:
+    /// it is put far outside every screen, it refuses to become the key or the
+    /// main window, and the app is never brought forward. It is photographed
+    /// by asking the window's own frame view to draw itself into a picture
+    /// (`cacheDisplay`), which needs no permission at all. What that cannot
+    /// hold is anything macOS draws in a window of its own, which is an open
+    /// menu: see `MenuPicture`.
+    /// (0.18.0) `--only 08,19a` draws only the screens whose names begin with
+    /// one of those, for looking at a few while working on them. Every screen
+    /// is still set up, in order, so each is drawn exactly as in a full run.
+    private static let only: [String]? = Flow.value(after: "--only", in: Practice.args)?
+        .split(separator: ",").map(String.init)
+
     private static func draw(_ flow: Flow, _ name: String, to folder: URL) {
-        let view = RootView()
+        if let only, !only.contains(where: { name.hasPrefix($0) }) { return }
+        // Each window is let go of entirely before the next is made. Kept
+        // alive, every earlier window went on watching the objects all screens
+        // share, and the first picture to change one (a drop's receipt) had
+        // seventy windows redrawing at once, some of them already closed.
+        autoreleasepool { drawInAWindow(flow, name, to: folder) }
+    }
+
+    /// (stage 2) The Settings window, as the app's Settings scene draws it:
+    /// a window of its own, with its title bar and the grouped form, sized to
+    /// the form, drawn and photographed the same way as the main window.
+    private static func drawSettings(_ flow: Flow, _ name: String, to folder: URL) {
+        if let only, !only.contains(where: { name.hasPrefix($0) }) { return }
+        autoreleasepool {
+            let view = SettingsScreen()
+                .environmentObject(flow)
+                .environment(\.stillPicture, true)
+                .modifier(DrawnActive(on: true))
+            let host = NSHostingController(rootView: AnyView(view))
+            let size = host.view.fittingSize
+            let window = PictureWindow(contentRect: NSRect(origin: .zero, size: size),
+                                       styleMask: [.titled, .closable], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.title = "Moblee Settings"
+            window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+            window.contentViewController = host
+            window.setContentSize(size)
+            window.setFrameOrigin(PictureWindow.outOfSight)
+            window.orderFrontRegardless()
+            let until = Date().addingTimeInterval(0.45)
+            while Date() < until { RunLoop.main.run(until: Date().addingTimeInterval(0.03)) }
+            window.displayIfNeeded()
+            defer {
+                window.orderOut(nil)
+                window.contentViewController = nil
+                window.close()
+                RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+            }
+            guard let frame = window.contentView?.superview,
+                  let rep = frame.bitmapImageRepForCachingDisplay(in: frame.bounds) else {
+                FileHandle.standardError.write("could not draw \(name)\n".data(using: .utf8)!)
+                return
+            }
+            frame.cacheDisplay(in: frame.bounds, to: rep)
+            guard let png = rep.representation(using: .png, properties: [:]) else {
+                FileHandle.standardError.write("could not draw \(name)\n".data(using: .utf8)!)
+                return
+            }
+            try? png.write(to: folder.appendingPathComponent(name + ".png"))
+            print("drew \(name).png")
+            fflush(stdout)
+        }
+    }
+
+    private static func drawInAWindow(_ flow: Flow, _ name: String, to folder: URL, size given: CGSize? = nil) {
+        // (stage 4c) Each picture starts from its own screen's size, never
+        // from what the one before it measured.
+        if given == nil { WindowShape.shared.forgetScreenNeeds() }
+        let size = given ?? RootContent.leastSize(flow: flow, home: flow.homeModel)
+        let view = RootView(pictureSize: size)
             .environmentObject(flow)
             .environmentObject(flow.install)
             .environment(\.stillPicture, true)
-            .environment(\.colorScheme, dark ? .dark : .light)
-            // (v0.9.4) `--rtl` mirrors the whole run, every screen in it, so
-            // that a later version can put both appearances and both directions
-            // on one page without a list of screens of its own. The mirroring
-            // itself is inside `RootView`, which is the same screens the window
-            // draws, so a picture file and the window can never differ.
-            // The window's smallest size, at whatever size the words are being
-            // drawn: a screen drawn at the biggest size is drawn on the
-            // smallest window that size can be shown in. (v0.9.4)
-            .frame(width: Theme.leastWidth, height: Theme.leastHeight)
-        let renderer = ImageRenderer(content: view)
-        renderer.scale = 2
-        var drawn: NSImage?
-        if let look = NSAppearance(named: dark ? .darkAqua : .aqua) {
-            look.performAsCurrentDrawingAppearance { drawn = renderer.nsImage }
-        } else {
-            drawn = renderer.nsImage
+            // Drawn as the window in use. The app is never brought forward, so
+            // the window is not really the active one, and the system's own
+            // buttons would be drawn grey, as in a window behind another.
+            .modifier(DrawnActive(on: true))
+            // (v0.9.4) `--rtl` mirrors the whole run, every screen in it. The
+            // mirroring itself is inside `RootView`, which is the same screens
+            // the window draws, so a picture file and the window cannot differ.
+        let host = NSHostingController(rootView: AnyView(view))
+        // The title, the subtitle and the toolbar are the window's, not the
+        // view's: this hands them over, as a window of SwiftUI's own does.
+        host.sceneBridgingOptions = [.title, .toolbars]
+        let window = PictureWindow(contentRect: NSRect(origin: .zero, size: size),
+                                   styleMask: [.titled, .closable, .miniaturizable, .resizable],
+                                   backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+        window.toolbarStyle = .unified
+        window.contentViewController = host
+        window.setContentSize(size)
+        window.setFrameOrigin(PictureWindow.outOfSight)
+        window.orderFrontRegardless()
+        // Let SwiftUI lay it out, the toolbar arrive and the glass settle.
+        let until = Date().addingTimeInterval(0.45)
+        while Date() < until { RunLoop.main.run(until: Date().addingTimeInterval(0.03)) }
+        window.displayIfNeeded()
+        func putAway() {
+            window.orderOut(nil)
+            window.contentViewController = nil
+            window.close()
+            // Let the window's own tidying-up run before the next is made.
+            RunLoop.main.run(until: Date().addingTimeInterval(0.02))
         }
-        guard let image = drawn,
-              let tiff = image.tiffRepresentation,
-              let rep = NSBitmapImageRep(data: tiff),
-              let png = rep.representation(using: .png, properties: [:]) else {
+        // (stage 4) An add panel measures itself once drawn and asks for a
+        // taller window, as the owner's window grows for it; the picture is
+        // then drawn again at the size the window would have taken.
+        if given == nil {
+            let settled = RootContent.leastSize(flow: flow, home: flow.homeModel)
+            if settled.height > size.height + 0.5 || settled.width > size.width + 0.5 {
+                putAway()
+                drawInAWindow(flow, name, to: folder, size: settled)
+                return
+            }
+        }
+        defer { putAway() }
+        guard let frame = window.contentView?.superview,
+              let rep = frame.bitmapImageRepForCachingDisplay(in: frame.bounds) else {
+            FileHandle.standardError.write("could not draw \(name)\n".data(using: .utf8)!)
+            return
+        }
+        frame.cacheDisplay(in: frame.bounds, to: rep)
+        guard let png = rep.representation(using: .png, properties: [:]) else {
             FileHandle.standardError.write("could not draw \(name)\n".data(using: .utf8)!)
             return
         }
         try? png.write(to: folder.appendingPathComponent(name + ".png"))
         print("drew \(name).png")
+        fflush(stdout)
     }
 
     /// `--icon <file.png>` draws the app's icon at 1024 points, from the same
@@ -92,11 +211,19 @@ enum Snapshots {
     /// never mirrored: `--rtl` does not reach it, and must not. (v0.9.4)
     /// (0.14.0) The checklist's list, from the pack inside the app, the way the
     /// home screen reads it. Empty when there is no pack (a bare build).
-    static func packList() -> [[String: Any]] {
+    static func packList(mac: String? = nil) -> [[String: Any]] {
         guard let pack = Flow().bundledPack else { return [] }
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
         p.arguments = [pack.appendingPathComponent("scripts/moblee-setup.py").path, "--list", "--json"]
+        // (stage 3) The list answers per Mac; pictures and checks ask it about
+        // the practice run's pretend Mac, so they come out the same anywhere.
+        if Practice.on {
+            var env = ProcessInfo.processInfo.environment
+            env["MOBLEE_PRACTICE"] = "1"
+            env["MOBLEE_PRACTICE_MAC"] = mac ?? EngineTask.practiceMac
+            p.environment = env
+        }
         let out = Pipe()
         p.standardOutput = out
         p.standardError = FileHandle.nullDevice
@@ -230,6 +357,20 @@ enum Snapshots {
             f.ownerName = Self.arabicName
             f.install.vaultPath = "/Users/sam/Wiki/\(Self.arabicName) Wiki"
         }, "07d-handoff-arabic-name", to: folder)
+        // (stage 2, first run) The floating guide that takes the hand-off's
+        // place beside the assistant (drawing A-09), in its own window.
+        let guides: [(String, Assistant, Int, Bool, Bool)] = [
+            ("07e-guide-claude-step-1", .claude, 0, true, false),
+            ("07f-guide-claude-step-3", .claude, 2, true, false),
+            ("07g-guide-cannot-see-code", .claude, 0, true, true),
+            ("07h-guide-chatgpt-opening", .chatgpt, 0, false, false),
+        ]
+        for (name, a, i, open, helping) in guides where only?.contains(where: { name.hasPrefix($0) }) ?? true {
+            autoreleasepool {
+                HandoverGuide.shared.drawPicture(to: folder.appendingPathComponent(name + ".png"), assistant: a,
+                                                 wiki: "Sam Wiki", index: i, open: open, helping: helping)
+            }
+        }
 
         // the Trust screen and the proof, in each of their states
         let trustStages: [(TrustScreen.Stage, String)] = [
@@ -246,24 +387,29 @@ enum Snapshots {
         // the home screen of a Mac that already has a wiki
         let sample: [HomeModel.Tile] = [
             .init(kind: .item, key: "trips", title: "Trip planning",
-                  why: "You said you travel most months.", detail: "About 1 min · 1 MB · free",
+                  why: "You said you travel most months.", detail: "About 1 min · free",
                   how: .silent, paid: false),
             .init(kind: .item, key: "videos", title: "Watch and summarise videos",
-                  why: "You save YouTube videos to watch later.", detail: "About 4 min · 200 MB · free",
+                  why: "You save YouTube videos to watch later.", detail: "About 4 min · free",
                   how: .terminal, paid: false),
-            .init(kind: .item, key: "generation", title: "Create new images, video, voices and music",
+            // (0.18.0 review) The pack's own title, bracket and all, so the
+            // picture names the connector as the real sheet does.
+            .init(kind: .item, key: "generation", title: "Create new images, video, voices and music (ElevenLabs)",
                   why: "You want a voice for your podcast.", detail: "About 5 min · can cost money",
                   how: .clicks, paid: true),
         ]
         var google = HomeModel.Tile(kind: .item, key: "google", title: "Gmail, Google Calendar and Google Drive",
                                     why: "Your calendar lives in Google.", detail: "About 3 min · free",
                                     how: .clicks, paid: false)
-        google.steps = [["Connectors", "The page opens. If it says moved: Customise, then Connectors"],
+        google.steps = [["Open Connectors", "The page opens. If it says moved: Customise, then Connectors"],
                         ["Switch on three", "Gmail, Google Calendar, Google Drive. Connect, then sign in"],
                         ["Check it worked", "Ask Claude: what is on my calendar today?"]]
         func homeScene(_ configure: (Flow) -> Void) -> Flow {
             let f = Flow(); f.mode = .home; f.homeModel.loaded = true
             f.homeModel.wikiVersion = "0.8.1"; f.homeModel.packVersion = "0.8.1"
+            // (0.18.0) The window's subtitle; mirrored runs use the made-up
+            // Arabic name, as the other mirrored scenes do.
+            f.homeModel.pictureName = Layout.mirrored ? "\(Self.arabicName) Wiki" : "Sam Wiki"
             configure(f); return f
         }
         draw(homeScene { $0.homeModel.tiles = sample }, "08-home-waiting", to: folder)
@@ -276,6 +422,17 @@ enum Snapshots {
                 f.homeModel.useCatalogue(realList)
                 f.homeModel.addMoreOpen = true
                 f.homeModel.parts = Self.sampleParts
+                configure(f)
+            }
+        }
+        // (stage 2, adding) An add panel over the home screen, with the pack's
+        // own list, so its facts are the pack's.
+        func panelScene(_ tile: HomeModel.Tile, _ stage: HomeModel.AddStage,
+                        _ configure: (Flow) -> Void = { _ in }) -> Flow {
+            homeScene { f in
+                f.homeModel.useCatalogue(realList)
+                f.homeModel.tiles = sample
+                f.homeModel.explaining = tile; f.homeModel.addStage = stage
                 configure(f)
             }
         }
@@ -322,6 +479,108 @@ enum Snapshots {
             f.homeModel.parts = parts
             f.homeModel.addMoreSection = .inWiki
         }, "26g-add-more-cannot-read", to: folder)
+        // (stage 2, adding) Drawings A-04 and A-06: one group, with one thing
+        // added, one being added (the sidebar says so) and one handed to the
+        // black window, waiting for the owner there.
+        func readAndMake(_ f: Flow) {
+            f.homeModel.addMoreSection = .group("Read and make things")
+            var chosen: [HomeModel.Tile] = []
+            for (key, state) in [("news-brief", HomeModel.TileState.done), ("trips", .running), ("videos", .handedOver)] {
+                if var t = f.homeModel.itemTile(key, why: "") { t.state = state; t.asked = "add-more"; chosen.append(t) }
+            }
+            f.homeModel.chosen = chosen
+        }
+        draw(addMoreScene(readAndMake), "26h-add-more-adding", to: folder)
+        // For you with all three at the top: one being added, one waiting for
+        // the owner in the black window, one added.
+        draw(addMoreScene { f in
+            f.homeModel.addMoreSection = .forYou
+            var picks: [HomeModel.Tile] = []
+            for (key, state, why) in [("trips", HomeModel.TileState.running, "You said you travel most months."),
+                                      ("videos", .handedOver, "You save videos to watch later."),
+                                      ("news-brief", .done, "You read the news every morning.")] {
+                if var t = f.homeModel.itemTile(key, why: why) { t.state = state; picks.append(t) }
+            }
+            f.homeModel.tiles = picks
+        }, "26k-add-more-for-you-adding", to: folder)
+        // A-08: the black window's add seen in place, and the Added panel.
+        draw(addMoreScene { f in
+            readAndMake(f)
+            if let i = f.homeModel.chosen.firstIndex(where: { $0.key == "videos" }) {
+                f.homeModel.chosen[i].state = .done
+                f.homeModel.explaining = f.homeModel.chosen[i]; f.homeModel.addStage = .added
+            }
+        }, "26i-add-added", to: folder)
+        // A-05 over Add more, opened by the row's own Add.
+        draw(addMoreScene { f in
+            readAndMake(f)
+            if let t = f.homeModel.itemTile("documents", why: "") { f.homeModel.explaining = t; f.homeModel.addStage = .before }
+        }, "26j-add-before-in-add-more", to: folder)
+
+        // (stage 3) The install-script change, on the practice run's pretend
+        // Mac (Homebrew, Node and Apple's tools there): the big one-press item's
+        // Before, step words while adding, Your turn for the four the owner
+        // finishes elsewhere (with the codes to carry across), Added with
+        // Claude's quit and reopen, and the waiting card and row.
+        let stage3 = HomeModel()
+        stage3.useCatalogue(realList)
+        func handed(_ key: String, _ e: [String: Any]) -> HomeModel.Tile? {
+            guard var t = stage3.itemTile(key, why: "") else { return nil }
+            t.asked = "add-more"
+            let m = HomeModel(); m.useCatalogue(realList); m.chosen = [t]
+            m.handOff(t.id, e.merging(["step": key]) { a, _ in a })
+            t = m.chosen[0]
+            return t
+        }
+        let alertsTurn = handed("alerts", ["state": "waiting", "code": "moblee-Kq7vR2mXw8Tn", "open": "test",
+                                           "detail": "Your private code is ready. Put it into the ntfy app on your phone, then send a test."])
+        let githubTurn = handed("github", ["state": "code", "code": "4F7A-9C2E", "open": "github",
+                                           "urls": ["https://github.com/login/device"],
+                                           "detail": "GitHub's page is waiting for this code. It lasts about fifteen minutes."])
+        let handyTurn = handed("dictation", ["state": "waiting", "open": "handy", "app": "/Applications/Handy.app",
+                                             "detail": "Handy is on your Mac. Open it and do these three there; Moblee sees when it works."])
+        let chromeTurn = handed("chrome", ["state": "waiting", "open": "chrome",
+                                           "urls": [HomeModel.claudeExtensionPage, HomeModel.clipperPage],
+                                           "detail": "Chrome is ready. Add Claude and the web clipper to it, and sign in; Moblee sees when they arrive.",
+                                           "then": "Later, in Claude's Code tab, type /chrome (a slash, then the word chrome), press Return and switch it on."])
+        func overAddMore(_ group: String, _ tile: HomeModel.Tile?, _ stage: HomeModel.AddStage) -> Flow {
+            addMoreScene { f in
+                f.homeModel.addMoreSection = .group(group)
+                guard let tile else { return }
+                f.homeModel.chosen = [tile]
+                f.homeModel.explaining = tile; f.homeModel.addStage = stage
+            }
+        }
+        draw(overAddMore("Read and make things", stage3.itemTile("documents", why: ""), .before), "30a-one-press-big-before", to: folder)
+        draw(addMoreScene { f in
+            f.homeModel.addMoreSection = .group("Read and make things")
+            var rows: [HomeModel.Tile] = []
+            for (key, words) in [("documents", "Fetching the PDF tools"), ("videos", "Telling Claude")] {
+                if var t = f.homeModel.itemTile(key, why: "") { t.state = .running; t.progress = words; t.asked = "add-more"; rows.append(t) }
+            }
+            f.homeModel.chosen = rows
+        }, "30b-adding-step-words", to: folder)
+        draw(overAddMore("Connect your life", alertsTurn, .yourTurn), "30c-your-turn-alerts-code", to: folder)
+        draw(overAddMore("Connect your life", githubTurn, .yourTurn), "30d-your-turn-github-code", to: folder)
+        draw(overAddMore("Read and make things", handyTurn, .yourTurn), "30e-your-turn-handy", to: folder)
+        draw(overAddMore("Connect your life", chromeTurn, .yourTurn), "30f-your-turn-chrome", to: folder)
+        draw(overAddMore("Read and make things", {
+            var t = stage3.itemTile("videos", why: ""); t?.state = .done; t?.restart = true; return t
+        }(), .added), "30g-added-restart", to: folder)
+        // (stage 4c) 30j, Quit and reopen Claude asking first, is gone with
+        // its state: the panel has one form, and the button quits at once.
+        draw(homeScene { f in
+            f.homeModel.useCatalogue(realList)
+            var picks: [HomeModel.Tile] = []
+            if var t = alertsTurn { t.why = "You want to know when a job finishes."; picks.append(t) }
+            if var t = stage3.itemTile("documents", why: "You make PDFs of your pages.") { t.state = .running; t.progress = "Fetching the PDF tools"; picks.append(t) }
+            if let t = stage3.itemTile("trips", why: "You said you travel most months.") { picks.append(t) }
+            f.homeModel.tiles = picks
+        }, "30h-home-waiting-and-adding", to: folder)
+        draw(addMoreScene { f in
+            f.homeModel.addMoreSection = .group("Connect your life")
+            f.homeModel.chosen = [alertsTurn, githubTurn].compactMap { $0 }
+        }, "30i-add-more-waiting-rows", to: folder)
         draw(homeScene { f in
             var t = sample; t[0].state = .done; t[1].state = .handedOver; t[2].state = .failed
             f.homeModel.tiles = t
@@ -333,8 +592,12 @@ enum Snapshots {
         // above "Check my wiki". Made up, as every scene here is.
         let sampleHub = Hub.Linked(folder: URL(fileURLWithPath: "/tmp/moblee-gallery/Wiki/hub"), name: "Moblee Hub",
                                    me: "sam", keeper: "kim", keeperName: "Kim")
+        // (stage 4c) Drawn with More open, where being in a Hub shows (its
+        // "Open the hub" line); the home screen itself is unchanged by it,
+        // so until now 10c was the same picture as 10.
         draw(homeScene { f in
             f.homeModel.hub = sampleHub
+            f.homeModel.menuOpen = true
         }, "10c-home-in-a-hub", to: folder)
         // (0.16.0) The corner menu, open, with everything it can hold at once:
         // the hub, Check my wiki, the assistant with Change and Prove the
@@ -350,8 +613,11 @@ enum Snapshots {
             f.homeModel.tiles = sample; f.homeModel.unreadableSettingsOf = "Claude"; f.homeModel.safetyUnknown = true
         }, "10e-home-cannot-tell", to: folder)
         draw(homeScene { f in f.mode = .update; f.askingAssistant = true }, "15a-update-asks-assistant", to: folder)
-        // a wiki that a newer Moblee made: no Change, and no Repair from this app
-        draw(homeScene { f in
+        // a wiki that a newer Moblee made: no Change, and no Repair from this app.
+        // (stage 4c) Drawn as Settings, where it shows (Change greyed, and
+        // why); the home screen does not change for it, so until now 08c was
+        // the same picture as 08b.
+        drawSettings(homeScene { f in
             f.homeModel.tiles = sample; f.homeModel.assistant = .both
             f.homeModel.wikiVersion = "0.9.1"; f.homeModel.packVersion = "0.9.0"
         }, "08c-home-wiki-newer", to: folder)
@@ -365,6 +631,17 @@ enum Snapshots {
         draw(homeScene { f in
             f.homeModel.tiles = sample; f.homeModel.newerRelease = "0.9.3"
         }, "08d-home-newer-release", to: folder)
+        // (stage 2) The Settings window: as an owner on Claude meets it; with a
+        // newer Moblee and an owner on both (so Test the guard is there too);
+        // and opened while another screen has the main window, which greys
+        // the three that open from the home screen and says why.
+        drawSettings(homeScene { $0.homeModel.tiles = sample }, "40a-settings", to: folder)
+        drawSettings(homeScene { f in
+            f.homeModel.tiles = sample; f.homeModel.assistant = .both; f.homeModel.newerRelease = "0.9.3"
+        }, "40b-settings-newer-release-both", to: folder)
+        drawSettings(homeScene { f in
+            f.homeModel.tiles = sample; f.homeModel.addMoreOpen = true
+        }, "40c-settings-away-from-home", to: folder)
         draw(homeScene { f in
             f.homeModel.wikiVersion = "0.7.0"; f.homeModel.newerRelease = "0.9.3"
         }, "11b-home-update-newer-release-hidden", to: folder)
@@ -372,21 +649,27 @@ enum Snapshots {
         // (v0.9.4) A skill wearing a Moblee name that no Moblee left here: named,
         // with what to do, in place of a Repair that could never succeed.
         draw(homeScene { $0.homeModel.foreignSkills = ["companion"] }, "12c-home-skill-not-moblees", to: folder)
-        draw(homeScene { $0.homeModel.tiles = sample; $0.homeModel.explaining = sample[1] }, "13-explain-terminal", to: folder)
-        draw(homeScene { $0.homeModel.tiles = sample; $0.homeModel.explaining = sample[2] }, "14-explain-clicks", to: folder)
-        draw(homeScene { $0.homeModel.tiles = [google]; $0.homeModel.explaining = google }, "14b-explain-google", to: folder)
+        // (stage 2, adding) The add panels of drawings A-05 to A-08, a sheet over
+        // the screen they were opened from, under the old pictures' names so
+        // that whatever reads them still finds them: Before for an item added
+        // in a black window, Before for clicks inside Claude that can cost
+        // money, and Your turn for Google's.
+        draw(panelScene(sample[1], .before), "13-explain-terminal", to: folder)
+        draw(panelScene(sample[2], .before), "14-explain-clicks", to: folder)
+        draw(panelScene(google, .yourTurn) { $0.homeModel.tiles = [google] }, "14b-explain-google", to: folder)
         draw(homeScene { f in var g = google; g.state = .handedOver; f.homeModel.tiles = [g] }, "14c-google-handed-over", to: folder)
         var made = HomeModel.Tile(kind: .skill, key: "gym-log", title: "A skill Claude wrote: gym-log",
                                   why: "You asked to log gym sets by saying log gym.",
                                   detail: "Logs the owner's gym sets to the Gym Log page when they say log gym.",
                                   how: .silent, paid: false)
         made.files = ["SKILL.md"]
+        made.body = "When the owner says log gym, ask for each exercise, the weight and the sets, and add one line for each to the Gym Log page, with the date."
         var bad = HomeModel.Tile(kind: .skill, key: "brain", title: "A skill Claude wrote: brain",
                                  why: "A better brain.", detail: "", how: .silent, paid: false)
         bad.state = .blocked
-        bad.note = "'brain' is the name of one of Moblee's own skills; the draft needs a different name."
+        bad.note = "“brain” is the name of one of Moblee's own skills, so this skill needs a different name."
         draw(homeScene { $0.homeModel.tiles = [made, bad] }, "16-home-skills", to: folder)
-        draw(homeScene { $0.homeModel.tiles = [made]; $0.homeModel.explaining = made }, "17-explain-skill", to: folder)
+        draw(panelScene(made, .before) { $0.homeModel.tiles = [made] }, "17-explain-skill", to: folder)
         draw(homeScene { $0.homeModel.listUnreadable = true }, "18-home-list-unreadable", to: folder)
         draw(homeScene { f in
             f.mode = .update
@@ -407,7 +690,7 @@ enum Snapshots {
             }
         }
         draw(updateScene { $0.install.phase = .finished }, "15b-update-finished", to: folder)
-        draw(updateScene { f in f.install.phase = .finished; f.install.partial = true },
+        draw(updateScene { f in f.install.phase = .finished; f.install.partial = true; f.install.partialSteps = ["skills"] },
              "15c-update-finished-partial", to: folder)
         draw(updateScene { f in f.install.needsCommit = true; f.install.phase = .needsCommit },
              "15d-update-refused", to: folder)
@@ -416,16 +699,13 @@ enum Snapshots {
             f.install.phase = .failed(why: "skills")
         }, "15e-update-failed", to: folder)
 
-        // (v0.9.4) The Terminal explanation, one picture at a time. All three
-        // are drawn, because an owner who does not read much meets them one
-        // after another and each has to stand on its own.
-        draw(homeScene { f in
-            f.homeModel.tiles = sample; f.homeModel.explaining = sample[1]
-            f.homeModel.explainTerminalStep = 1
-        }, "13b-explain-terminal-two", to: folder)
-        draw(homeScene { f in
-            f.homeModel.tiles = sample; f.homeModel.explaining = sample[1]
-            f.homeModel.explainTerminalStep = 2
+        // (stage 2, adding) The black window's three steps, once one at a time
+        // (v0.9.4), are the Your turn panel's three numbered lines now (A-07);
+        // and the row that waits while the owner is there.
+        draw(panelScene(sample[1], .yourTurn), "13b-explain-terminal-two", to: folder)
+        draw(addMoreScene { f in
+            f.homeModel.addMoreSection = .group("Read and make things")
+            if var v = f.homeModel.itemTile("videos", why: "") { v.state = .handedOver; v.asked = "add-more"; f.homeModel.chosen = [v] }
         }, "13c-explain-terminal-three", to: folder)
 
         // (v0.9.5) The ring on two of the new listen controls: the one on a
@@ -439,7 +719,10 @@ enum Snapshots {
         // the home screen.
         FocusedControl.drawnRing = "read-aloud"
         draw(homeScene { $0.homeModel.tiles = sample }, "22a-keyboard-ring-corner", to: folder)
-        FocusedControl.drawnRing = TrustSteps.listenId(step: 3)
+        // (stage 2, first run) The steps have no speakers of their own now; the
+        // ring is drawn on Open ChatGPT, beside the main button. The picture's
+        // name is kept for whatever reads the pictures.
+        FocusedControl.drawnRing = "open-chatgpt"
         draw(scene(.trust) { f in
             f.assistant = .chatgpt; f.trustStart = .steps
             f.install.vaultPath = "/Users/sam/Wiki/Sam Wiki"
@@ -452,10 +735,8 @@ enum Snapshots {
         // in light and in dark, because a ring nobody can see is no ring.
         FocusedControl.drawnRing = RequestTile.buttonId(sample[1])
         draw(homeScene { $0.homeModel.tiles = sample }, "20a-keyboard-ring-tile", to: folder)
-        FocusedControl.drawnRing = "quiet"
-        draw(homeScene { f in
-            f.homeModel.tiles = sample; f.homeModel.explaining = sample[1]
-        }, "20b-keyboard-ring-not-now", to: folder)
+        FocusedControl.drawnRing = AddPanel.quietId
+        draw(panelScene(sample[1], .before), "20b-keyboard-ring-not-now", to: folder)
         // The screen nobody can skip: Next is greyed out until one of the three
         // is chosen, so a card the keyboard cannot reach shut an owner who
         // cannot use a mouse out of the install altogether. The ring goes round
@@ -588,29 +869,45 @@ enum Snapshots {
              "24f-home-check-my-wiki-while-busy", to: folder)
         AppDelegate.dropsInFlight -= 1
 
-        // (0.17.0) The screens new in this Moblee. Dictation's walk-through, all
-        // six cards one at a time: the three Terminal pictures (the third says
-        // to leave the window open, as Handy opens beside it) and the owner's
-        // three in Handy itself. Drawn from the pack's own list, so the cards
-        // are the ones the pack ships.
+        // (0.17.0) Dictation, drawn from the pack's own list. (stage 2, adding)
+        // Its six cards are one add flow now, the item drawings A-05 to A-08
+        // draw: Before, Your turn (Handy's three), the row waiting for the
+        // owner, Added, the row when the black window did not finish, and
+        // Before over the home screen's card. Under the old six names.
         let dictation = HomeModel()
         dictation.useCatalogue(realList)
         let dictTile = dictation.itemTile("dictation", why: "")
         func dictationScene(_ step: Int) -> Flow {
-            homeScene { f in
-                f.homeModel.useCatalogue(realList)
-                if let t = dictTile { f.homeModel.tiles = [t]; f.homeModel.explaining = t }
-                f.homeModel.explainTerminalStep = step
+            if step == 5 {
+                return homeScene { f in
+                    f.homeModel.useCatalogue(realList)
+                    if let t = dictTile { f.homeModel.tiles = [t]; f.homeModel.explaining = t; f.homeModel.addStage = .before }
+                }
+            }
+            return addMoreScene { f in
+                f.homeModel.addMoreSection = .group("Read and make things")
+                guard var t = dictTile else { return }
+                t.asked = "add-more"
+                switch step {
+                case 0: f.homeModel.explaining = t; f.homeModel.addStage = .before
+                case 1: f.homeModel.chosen = [t]; f.homeModel.explaining = t; f.homeModel.addStage = .yourTurn
+                case 2: t.state = .handedOver; f.homeModel.chosen = [t]
+                case 3: t.state = .done; f.homeModel.chosen = [t]; f.homeModel.explaining = t; f.homeModel.addStage = .added
+                default: t.state = .failed
+                    t.note = t.how == .terminal ? HomeModel.terminalDidNotFinish : HomeModel.handoffDidNotFinish
+                    f.homeModel.chosen = [t]
+                }
             }
         }
         for step in 0..<6 {
             draw(dictationScene(step), "27\(["a", "b", "c", "d", "e", "f"][step])-dictation-card-\(step + 1)", to: folder)
         }
-        // The sidebar setup's three cards: said to Claude in its Code tab.
+        // The sidebar setup's three steps, said to Claude in its Code tab: its
+        // Your turn panel (stage 2, adding).
         let sidebarTile = dictation.itemTile("sidebar", why: "")
         draw(homeScene { f in
             f.homeModel.useCatalogue(realList)
-            if let t = sidebarTile { f.homeModel.tiles = [t]; f.homeModel.explaining = t }
+            if let t = sidebarTile { f.homeModel.tiles = [t]; f.homeModel.explaining = t; f.homeModel.addStage = .yourTurn }
         }, "27g-explain-say-sidebar", to: folder)
         // Its row in Add more on a wiki not in the Hub: "Needs the Hub first"
         // where Add would be.
@@ -644,25 +941,56 @@ enum Snapshots {
         // underneath, as `HomeModel.markAgain` sets it from the job's own record.
         var jobAgain = HomeModel.Tile(kind: .job, key: "tides", title: "Tide Times",
                                       why: HomeModel.jobChangedLine,
-                                      detail: "Not run: job.py has changed since this job was switched on.",
+                                      detail: "Not run: its program has changed since this job was switched on.",
                                       how: .silent, paid: false)
         jobAgain.again = true
         jobAgain.fromPin = true
         draw(homeScene { $0.homeModel.tiles = [jobAgain] }, "27l-home-job-switch-on-again", to: folder)
+
+        // (next release) A wiki already on this Mac: the chooser, the report in
+        // each of its states, the question, and the run. Made up, as every
+        // scene here is; the folders named are in a home folder that is nobody's.
+        let adoptScenes = AdoptPictures(home: URL(fileURLWithPath: "/Users/sam", isDirectory: true))
+        for (name, configure) in adoptScenes.scenes {
+            draw(adoptScenes.flow(configure), name, to: folder)
+        }
+        draw(scene(.promise) { f in
+            f.ownerName = "Sam"
+            f.chosenPlace = ("Sam Wiki 2", f.home.appendingPathComponent("Wiki/Sam Wiki 2", isDirectory: true))
+            f.adopt.found = [AdoptModel.Found(path: f.home.appendingPathComponent("Wiki/Sam Wiki").path, name: "Sam Wiki",
+                                              version: "0.17.2", pages: 214, current: false, untouched: false)]
+        }, "28r-promise-name-taken", to: folder)
 
         // (v0.9.4) And the same screens at the biggest size an owner can set,
         // on the smallest window that size can be shown in. The three hardest
         // are drawn: three cards side by side, one card alone, and the longest
         // sentence in the app. Nothing here touches what the owner has set.
         let started = TextSize.shared.step
-        TextSize.shared.drawAt(.biggest)
+        // (0.18.0) The two rebuilt screens at the biggest of the five steps, on
+        // the smallest window they can be shown in; the rest at the biggest of
+        // the three steps they were laid out for.
+        TextSize.shared.drawAt(.largest)
         draw(homeScene { $0.homeModel.tiles = sample }, "19a-biggest-home-waiting", to: folder)
-        draw(homeScene { f in
-            f.homeModel.useCatalogue(Self.packList()); f.homeModel.addMoreOpen = true; f.homeModel.parts = Self.sampleParts
-            f.homeModel.addMoreSection = .group("Connect your life"); f.homeModel.addMoreOpenRow = "google"
+        draw(scene(.welcome), "19w-biggest-welcome", to: folder)
+        drawSettings(homeScene { $0.homeModel.tiles = sample }, "40d-settings-biggest", to: folder)
+        // (stage 2, adding) Add more and its panels at the largest step, on the
+        // smallest window it can be shown in (860 by 648 inside the toolbar).
+        draw(addMoreScene(readAndMake), "19z1-largest-add-more", to: folder)
+        draw(addMoreScene { f in
+            readAndMake(f)
+            if let t = dictTile { f.homeModel.explaining = t; f.homeModel.addStage = .before }
+        }, "19z2-largest-add-before", to: folder)
+        draw(addMoreScene { f in
+            readAndMake(f)
+            if let t = dictTile { f.homeModel.explaining = t; f.homeModel.addStage = .yourTurn }
+        }, "19z3-largest-add-your-turn", to: folder)
+        // (stage 4b, dark review H2) The rest at the true largest step too,
+        // where until now they were drawn one step below it.
+        TextSize.shared.drawAt(.largest)
+        draw(addMoreScene { f in
+            f.homeModel.addMoreSection = .group("Connect your life")
         }, "19j-biggest-add-more", to: folder)
-        draw(homeScene { $0.homeModel.tiles = sample; $0.homeModel.explaining = sample[1] },
-             "19b-biggest-explain-terminal", to: folder)
+        draw(panelScene(sample[1], .before), "19b-biggest-explain-terminal", to: folder)
         draw(updateScene { f in f.install.needsCommit = true; f.install.phase = .needsCommit },
              "19c-biggest-update-refused", to: folder)
         // (v0.9.5) And the four screens that carry the most listen controls, at
@@ -700,6 +1028,19 @@ enum Snapshots {
         // (0.17.0 review) And the job tile that says Switch on again, with its
         // refusal line, which is the longest a tile's words get.
         draw(homeScene { $0.homeModel.tiles = [jobAgain] }, "19q-biggest-home-job-switch-on-again", to: folder)
+        // (next release) The new screens at the biggest size: the chooser's
+        // three cards, the report with every line it can carry, the question
+        // with its warning, the finished run with its line underneath, the
+        // promise with a taken name, and the welcome screen's two big buttons.
+        for (name, configure) in adoptScenes.scenes where AdoptPictures.biggest[name] != nil {
+            draw(adoptScenes.flow(configure), AdoptPictures.biggest[name]!, to: folder)
+        }
+        draw(scene(.promise) { f in
+            f.ownerName = "Sam"
+            f.chosenPlace = ("Sam Wiki 2", f.home.appendingPathComponent("Wiki/Sam Wiki 2", isDirectory: true))
+            f.adopt.found = [AdoptModel.Found(path: f.home.appendingPathComponent("Wiki/Sam Wiki").path, name: "Sam Wiki",
+                                              version: "0.17.2", pages: 214, current: false, untouched: false)]
+        }, "19v-biggest-promise-name-taken", to: folder)
         TextSize.shared.drawAt(started)
     }
 
@@ -736,5 +1077,125 @@ enum Snapshots {
         print("phase: \(flow.install.phase)")
         print("wiki: \(flow.install.vaultPath ?? "none")")
         exit(flow.install.phase == .finished ? 0 : 1)
+    }
+}
+
+/// (0.18.0) The window a picture is drawn in: drawn as the window in use (its
+/// title bar and its default button as the owner sees them), but never made
+/// the key or the main window, so it takes neither the keyboard nor the menus,
+/// and kept wherever it is put, which is outside every screen.
+final class PictureWindow: NSWindow {
+    static let outOfSight = NSPoint(x: -32000, y: -32000)
+    override var canBecomeKey: Bool { false }
+    override var canBecomeMain: Bool { false }
+    override var isKeyWindow: Bool { true }
+    override var isMainWindow: Bool { true }
+    override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect { frameRect }
+}
+
+/// (next release) The scenes of "use my existing wiki", drawn at the usual
+/// size and (those named in `biggest`) at the biggest. Every folder and name
+/// in them is made up.
+@MainActor
+struct AdoptPictures {
+    let home: URL
+
+    func flow(_ configure: (Flow) -> Void) -> Flow {
+        let f = Flow()
+        f.mode = .adopt
+        configure(f)
+        return f
+    }
+
+    static func found(_ f: Flow) -> [AdoptModel.Found] {
+        [AdoptModel.Found(path: f.home.appendingPathComponent("Wiki/Sam Wiki").path, name: "Sam Wiki",
+                          version: "0.17.2", pages: 214, current: false, untouched: false),
+         AdoptModel.Found(path: f.home.appendingPathComponent("Library/Mobile Documents/iCloud~md~obsidian/Documents/Work Notes").path,
+                          name: "Work Notes", version: "0.16.1", pages: 38, current: false, untouched: false),
+         AdoptModel.Found(path: f.home.appendingPathComponent("Wiki/Sam Wiki 2").path, name: "Sam Wiki 2",
+                          version: "0.17.2", pages: 12, current: false, untouched: true)]
+    }
+
+    static func report(_ f: Flow, status: String = "ready", switching: Bool = false) -> AdoptModel.Report {
+        var r = AdoptModel.Report(status: status, path: f.home.appendingPathComponent("Wiki/Sam Wiki").path, name: "Sam Wiki")
+        r.wikiVersion = "0.17.2"; r.pages = 214
+        if switching {
+            r.recorded = f.home.appendingPathComponent("Wiki/Sam Wiki 2").path
+            r.oldUntouched = true; r.olderThanPack = true; r.hub = true
+        }
+        return r
+    }
+
+    static let biggest: [String: String] = [
+        "28a-adopt-chooser-found": "19r-biggest-adopt-chooser",
+        "28d-adopt-report-switching": "19s-biggest-adopt-report-switching",
+        "28o-adopt-finished": "19t-biggest-adopt-finished",
+        "28l-adopt-question-rename-warning": "19u-biggest-adopt-question-warning",
+        "28f-adopt-not-arrived": "19x-biggest-adopt-not-arrived",
+        "28u-adopt-not-arrived-long-ago": "19y-biggest-adopt-not-arrived-long-ago",
+    ]
+
+    var scenes: [(String, (Flow) -> Void)] {
+        func run(_ f: Flow, _ phase: InstallRun.Phase) {
+            f.adopt.report = Self.report(f, switching: true)
+            f.adopt.assistant = .claude
+            f.adopt.stage = .running
+            f.install.items = InstallRun.adoptItems()
+            for i in f.install.items.indices { f.install.items[i].state = .done }
+            f.install.phase = phase
+        }
+        return [
+            ("28a-adopt-chooser-found", { f in f.adopt.stage = .chooser; f.adopt.found = Self.found(f) }),
+            ("28b-adopt-chooser-none", { f in f.adopt.entry = .welcome; f.adopt.stage = .chooser }),
+            ("28c-adopt-looking", { f in f.adopt.entry = .menu; f.adopt.stage = .looking }),
+            ("28s-adopt-checking", { f in
+                f.adopt.chosen = f.home.appendingPathComponent("Wiki/Sam Wiki"); f.adopt.stage = .checking }),
+            ("28d-adopt-report-switching", { f in
+                f.adopt.entry = .menu; f.adopt.show(Self.report(f, switching: true)) }),
+            ("28e-adopt-report-first", { f in f.adopt.show(Self.report(f)) }),
+            ("28f-adopt-not-arrived", { f in
+                var r = Self.report(f, status: "not-arrived")
+                r.missing = ["wiki/_context.md", "wiki/Identity.md", "scripts/lint-v2.py", "scripts/vault-gate.py"]
+                f.adopt.show(r) }),
+            // (fix round) No version file and nothing proving one: the line
+            // about a wiki made long ago is added.
+            ("28u-adopt-not-arrived-long-ago", { f in
+                var r = Self.report(f, status: "not-arrived")
+                r.missing = ["VERSION", "scripts/"]; r.maybeOld = true
+                f.adopt.show(r) }),
+            // (fix round) A run that stopped part-way, met again at the next
+            // opening: the same report, offering to finish it.
+            ("28t-adopt-report-unfinished", { f in
+                var r = Self.report(f, switching: true); r.unfinished = true; r.olderThanPack = false
+                f.adopt.entry = .menu; f.adopt.show(r) }),
+            // (fix round) An older wiki, its tick given: Use it is live.
+            ("28v-adopt-report-older-ticked", { f in
+                f.adopt.show(Self.report(f, switching: true)); f.adopt.otherMacConfirmed = true }),
+            ("28g-adopt-not-moblee", { f in f.adopt.show(Self.report(f, status: "not-moblee")) }),
+            ("28h-adopt-newer", { f in f.adopt.entry = .menu; f.adopt.show(Self.report(f, status: "newer")) }),
+            ("28i-adopt-unusable", { f in f.adopt.show(Self.report(f, status: "unusable")) }),
+            ("28j-adopt-no-answer", { f in
+                f.adopt.chosen = f.home.appendingPathComponent("Wiki/Sam Wiki"); f.adopt.stage = .noAnswer }),
+            ("28k-adopt-already-in-use", { f in
+                var r = Self.report(f); r.isCurrent = true; r.recorded = r.path
+                f.adopt.entry = .menu; f.adopt.show(r) }),
+            ("28l-adopt-question-rename-warning", { f in
+                var r = Self.report(f); r.rulesShape = "chatgpt"
+                f.adopt.show(r); f.adopt.assistant = .claude; f.adopt.stage = .question }),
+            ("28m-adopt-question-unanswered", { f in f.adopt.show(Self.report(f)); f.adopt.stage = .question }),
+            ("28n-adopt-running", { f in
+                run(f, .running)
+                for i in 3..<f.install.items.count { f.install.items[i].state = .waiting }
+                f.install.items[2].state = .running }),
+            ("28o-adopt-finished", { f in
+                UpdateScreen.drawOldAsPresent = true
+                // (stage 4c, screens L1) With the box to stop its jobs unticked,
+                // the only case in which any can still name the old wiki.
+                run(f, .finished); f.adopt.stopOld = false; f.install.oldWikiJobs = "reader" }),
+            ("28p-adopt-failed", { f in
+                UpdateScreen.drawOldAsPresent = false
+                run(f, .failed(why: "skills")); f.install.items[3].state = .failed }),
+            ("28q-adopt-needs-commit", { f in run(f, .needsCommit); f.install.needsCommit = true }),
+        ]
     }
 }

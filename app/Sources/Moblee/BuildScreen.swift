@@ -1,56 +1,49 @@
 import SwiftUI
 
-/// The build itself: pictures that light up as the engine reports each step.
+/// The build itself: a list of what is being made, each line ticking as the
+/// engine reports it, and a bar under it.
+///
+/// (0.18.0, stage 2) Rebuilt to the Mac redesign. While the build runs there is
+/// no button at all, where a greyed-out Next used to stand in as the sign of
+/// work (review 1: a dead button as progress): the bar and the ticks say it.
+/// When it finishes, Next is the one main button; when it fails, Try again (or
+/// Change the name) is, with Show details beside it. The list's own speaker has
+/// gone to the toolbar's Read to me, which reads the sentence and then the list.
 struct BuildScreen: View {
-    /// Drawn again when the owner presses "Bigger text". (v0.9.4)
-    @ObservedObject private var textSize = TextSize.shared
     @EnvironmentObject var flow: Flow
     @EnvironmentObject var install: InstallRun
     @Environment(\.stillPicture) private var still
+    @Environment(\.textScale) private var scale
+
+    static let showDetails = "Show details"
+    static let rowsId = "build-list"
 
     var body: some View {
-        ScreenFrame(
-            sentence: sentence,
-            buttonTitle: buttonTitle,
-            buttonEnabled: install.phase != .running && install.phase != .idle,
-            showsBack: false,
-            quietTitle: isFailed ? "Show what happened" : nil,
-            quietAction: isFailed ? { install.showDiary() } : nil,
-            action: act
-        ) {
-            VStack(spacing: Theme.pt(12)) {
-                LazyVGrid(columns: Array(repeating: GridItem(.fixed(Theme.pt(150)), spacing: Theme.pt(16)), count: 3),
-                          spacing: Theme.pt(install.items.count > 6 ? 8 : 16)) {
-                    ForEach(install.items) { item in
-                        BuildTile(item: item, small: install.items.count > 6)
+        MacScreen(headline: Self.sentence(install.phase, items: install.items),
+                  speech: Self.speech(install),
+                  buttons: buttons, growsWindow: true) {
+            VStack(spacing: Room.of(12, scale)) {
+                RowList(width: 520) {
+                    ForEach(Array(install.items.enumerated()), id: \.element.id) { i, item in
+                        if i > 0 { Divider().padding(.leading, Room.of(60, scale)) }
+                        BuildRow(item: item)
                     }
                 }
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier(Self.rowsId)
                 if install.phase == .running {
-                    Text("\(install.items.filter { $0.state == .done }.count) of \(install.items.count)")
-                        .font(Theme.font(14, .semibold))
-                        .foregroundStyle(.secondary)
-                        .contentTransition(.numericText())
+                    VStack(spacing: Room.of(6, scale)) {
+                        ProgressView(value: Double(Self.done(install.items)), total: Double(max(install.items.count, 1)))
+                            .frame(maxWidth: 520 * scale)
+                        Text(Self.countLine(install.items))
+                            .words(.small)
+                            .foregroundStyle(.secondary)
+                            .contentTransition(.numericText())
+                    }
+                    .padding(.horizontal, 28)
+                    .accessibilityElement(children: .combine)
+                    .accessibilityIdentifier("build-progress")
                 }
-            }
-            // (v0.9.5) One listen control for the whole list, not one for each of
-            // the six or nine tiles. A build tile carries two or three words and
-            // is 150 by 76 at the smallest; nine speakers on nine of them would
-            // crowd the tiles they belong to, which is the one thing a small
-            // control on a full screen must not do. Read together the tiles ARE
-            // one block — the list of what is being made, and how far it has got —
-            // and that is what this reads. It sits in the corner of the room the
-            // grid is given, not in the grid, so nothing in the layout moves: this
-            // screen carries the longest sentence in the app and is the tightest
-            // in the window at the biggest text size.
-            //
-            // The strip it is given is as wide as the grid and a little more
-            // (three columns of 150 with 16 between them is 482), so it lands
-            // just outside the grid's top corner and plainly belongs to it,
-            // rather than away at the edge of the window where the picture area
-            // really ends.
-            .overlay(alignment: .top) {
-                ListenButton(id: Self.listenId, speech: Self.listSpeech(install), what: "the list")
-                    .frame(width: Theme.pt(Self.stripWidth), alignment: .trailing)
             }
         }
         .onAppear {
@@ -59,66 +52,95 @@ struct BuildScreen: View {
         }
     }
 
+    private var buttons: [ScreenButton] {
+        switch install.phase {
+        case .idle, .running: return []
+        case .failed(let why):
+            return [ScreenButton(id: "show-details", title: Self.showDetails, kind: .secondary) { install.showDiary() },
+                    ScreenButton(id: "main-button", title: why == "place-taken" ? "Change the name" : "Try again",
+                                 kind: .main, action: act)]
+        case .needsCommit:
+            // (stage 4b, screens H3) The words to say, copied, with the press.
+            let a = flow.assistant ?? .claude
+            return [ScreenButton(id: UpdateScreen.copyWordsId, title: HomeScreen.copyAndOpen(a.talksTo),
+                                 trailingSymbol: HomeScreen.outward, kind: .secondary) {
+                        HomeScreen.copyWordsAndOpen(Self.saveWords, chatgpt: a == .chatgpt, flow: flow, home: flow.homeModel)
+                    },
+                    ScreenButton(id: "main-button", title: "Next", kind: .main, action: act)]
+        case .finished:
+            return [ScreenButton(id: "main-button", title: "Next", kind: .main, action: act)]
+        }
+    }
+
+    static let saveWords = "Moblee has just made my wiki, but could not save it into its history. Please save it for me."
+
+    static func done(_ items: [InstallRun.Item]) -> Int { items.filter { $0.state == .done }.count }
+    static func countLine(_ items: [InstallRun.Item]) -> String { "\(done(items)) of \(items.count) done" }
+
+    /// (stage 2) The words of the buttons the screen shows in each phase, in
+    /// reading order, for the logic check: none while it runs.
+    static func buttonTitles(_ phase: InstallRun.Phase) -> [String] {
+        switch phase {
+        case .idle, .running: return []
+        case .failed(let why): return [showDetails, why == "place-taken" ? "Change the name" : "Try again"]
+        case .finished: return ["Next"]
+        case .needsCommit: return [HomeScreen.copyAndOpen("your assistant"), "Next"]
+        }
+    }
+
+    /// Everything Read to me says here: the sentence, the list as it stands,
+    /// then the buttons by name.
+    static func speech(_ install: InstallRun) -> Speech {
+        let titles = buttonTitles(install.phase)
+        return Speech(sentence(install.phase, items: install.items)) + listSpeech(install)
+            + (titles.isEmpty ? Speech(pieces: []) : Speech("Buttons: " + titles.joined(separator: ", ") + "."))
+    }
+
+    /// The name the update screen's list speaker is still found by (the home
+    /// builder's screen, not yet rebuilt).
     static let listenId = "listen-build-list"
 
-    /// Wide enough to hold the grid of tiles and leave the listen control just
-    /// clear of its corner. (v0.9.5)
+    /// Wide enough to hold the update screen's grid of tiles and leave its
+    /// listen control just clear of its corner. (v0.9.5)
     static let stripWidth: CGFloat = 530
 
-    /// Each thing being made, in the words on its own tile, and where it has got
-    /// to — which no owner could hear before, since the tiles were silent and the
-    /// sentence above them says only "Building your wiki…". (v0.9.5)
+    /// Each thing being made, in the words on its own line, and where it has got
+    /// to. (v0.9.5)
     static func listSpeech(_ install: InstallRun) -> Speech {
-        let done = install.items.filter { $0.state == .done }.count
-        var said = "\(done) of \(install.items.count) done."
+        var said = "\(done(install.items)) of \(install.items.count) done."
         for item in install.items { said += " " + BuildTile.said(item) }
         return Speech(said)
     }
 
-    private var isFailed: Bool {
-        if case .failed = install.phase { return true }
-        return false
-    }
-
-    private var why: String {
-        if case .failed(let w) = install.phase { return w }
-        return ""
-    }
-
-    private var sentence: String {
-        switch install.phase {
+    static func sentence(_ phase: InstallRun.Phase, items: [InstallRun.Item]) -> String {
+        switch phase {
         case .idle, .running: return "Building your wiki…"
         case .finished:
             // a step the engine carries on past (Claude's skills) can fail without stopping the build
-            return install.items.contains { $0.state == .failed }
-                ? "Your wiki is ready. One part needs a repair: open Moblee again later and press Repair."
+            return items.contains { $0.state == .failed }
+                ? "Your wiki is ready. One part needs a repair: open Moblee again later and press \(HomeScreen.repairTitle)."
                 : "Your wiki is ready."
         case .needsCommit:
             // the words name the *install*, because this screen is only ever a
             // first build; the update screen says "update" for the same reason
-            return "Your wiki is ready, but one thing is not saved into its history. "
-                 + "Open your assistant and say: the Moblee install did not commit, please look and commit it."
+            return "Your wiki is ready, but it is not saved into its history yet. "
+                 + HomeScreen.pasteSteps(nil)
         case .failed(let why):
             switch why {
             case "place-taken": return "There is already a folder with that name. Nothing was changed."
             case "no-room": return "This Mac is almost full, so nothing was started. Make some room, then try again."
-            case "safety-layer": return "The guard could not switch on, so the build stopped. Nothing of yours was changed."
+            // (0.18.0 review) Not "Nothing of yours was changed" beside rows
+            // marked Done: what is done is kept, and Try again goes on from it.
+            case "safety-layer": return "The safety guard could not switch on, so the build stopped part-way. Press Try again to finish it."
             case "no-pack", "pack-copy": return "This copy of Moblee is incomplete. Download it again."
-            default: return "Something stopped the build. Nothing of yours was changed."
+            default: return "Something stopped the build part-way. Press Try again to finish it."
             }
-        }
-    }
-
-    private var buttonTitle: String {
-        switch install.phase {
-        case .failed: return why == "place-taken" ? "Change the name" : "Try again"
-        default: return "Next"
         }
     }
 
     private func act() {
         switch install.phase {
-        case .failed:
+        case .failed(let why):
             if why == "place-taken" {
                 install.phase = .idle
                 flow.chosenPlace = nil
@@ -145,6 +167,57 @@ struct BuildScreen: View {
     }
 }
 
+/// One line of the build's list: what it is, and where it has got to, in words
+/// as well as a mark, so it is never told by colour alone.
+struct BuildRow: View {
+    let item: InstallRun.Item
+    /// (stage 4b) Done, but one part inside it did not finish.
+    var partial = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.textScale) private var scale
+
+    var body: some View {
+        HStack(spacing: Room.of(12, scale)) {
+            SymbolTile(symbol: item.symbol, colour: item.state == .waiting ? .secondary : Theme.blue, size: 32)
+                .symbolEffect(.pulse, options: .repeating, isActive: item.state == .running && !reduceMotion)
+            Text(item.label)
+                .words(.body)
+                .foregroundStyle(item.state == .waiting ? Theme.pendingText : Color.primary)
+            Spacer(minLength: Room.of(8, scale))
+            state
+        }
+        .padding(.vertical, Room.of(7, scale))
+        .padding(.horizontal, Room.of(14, scale))
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(item.label)
+        .accessibilityValue(partial ? Self.partialWord : BuildTile.stateWord(item))
+    }
+
+    static let partialWord = "Not all of it finished"
+
+    @ViewBuilder private var state: some View {
+        switch item.state {
+        case .waiting:
+            // (stage 4b, dark review M13) A grey that can be read on a dark card.
+            Text("Waiting").words(.small).foregroundStyle(Theme.pendingText)
+        case .running:
+            ProgressView().controlSize(.small)
+        case .done where partial:
+            Label(Self.partialWord, systemImage: "exclamationmark.triangle.fill")
+                .words(.small).foregroundStyle(Theme.waitingText)
+        case .done:
+            Label("Done", systemImage: "checkmark.circle.fill")
+                .words(.small).foregroundStyle(Theme.goodText)
+                .transition(.scale.combined(with: .opacity))
+        case .failed:
+            Label("Did not work", systemImage: "exclamationmark.circle.fill")
+                .words(.small).foregroundStyle(Theme.badText)   // (stage 4c, screens L3) the lighter red in dark mode
+        }
+    }
+}
+
+/// One tile of the update screen's grid (the home builder's screen, which
+/// still draws them).
 struct BuildTile: View {
     let item: InstallRun.Item
     var small = false
@@ -175,7 +248,7 @@ struct BuildTile: View {
             .accessibilityHidden(true)
             Text(item.label)
                 .font(Theme.font(small ? 13 : 15, .semibold))
-                .foregroundStyle(item.state == .waiting ? .secondary : .primary)
+                .foregroundStyle(item.state == .waiting ? Theme.pendingText : Color.primary)
         }
         .frame(width: Theme.pt(150), height: Theme.pt(small ? 76 : 118))
         .background(CardBackground(corner: small ? 16 : 20, dimmed: item.state == .waiting))

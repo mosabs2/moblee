@@ -69,6 +69,12 @@ def main() -> int:
     os.environ["HOME"] = str(home)
     for k in ("MOBLEE_GH", "MOBLEE_VAULT", "MOBLEE_PRACTICE", "MOBLEE_CLAUDE"):
         os.environ.pop(k, None)
+    # (0.18.0 review) the folders of GitHub's stand-ins, named, so the practice
+    # run lets them run: nothing else in the throwaway folder counts as one
+    cli = home / "Apps" / "github-cli"
+    os.environ["MOBLEE_PRACTICE_STAND_INS"] = ":".join(
+        str(p) for p in (cli / "gh_2.9.0_macOS_arm64" / "bin", cli / "gh_2.10.0_macOS_arm64" / "bin",
+                         tmp / "gh-out", tmp / "gh-stale"))
     print(f"Moblee false-missing tests (throwaway folders under {tmp})")
     m = load("moblee_setup", PKG / "scripts" / "moblee-setup.py")
     d = load("moblee_doctor", PKG / "scripts" / "moblee-doctor.py")

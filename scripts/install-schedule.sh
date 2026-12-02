@@ -83,16 +83,57 @@ sed "s|__HOME__|$HOME|g" "$PLIST_SRC" > "$PLIST_DST"
 echo "Schedule written to $PLIST_DST"
 
 # ----- 3. (re)load it --------------------------------------------------------
-if launchctl print "gui/$UID_NUM/$LABEL" >/dev/null 2>&1; then
-  launchctl bootout "gui/$UID_NUM/$LABEL" >/dev/null 2>&1 \
-    || launchctl unload "$PLIST_DST" >/dev/null 2>&1 \
+# (stage 3, security read H1) launchd's gui/<uid> session is the real Mac's
+# whatever HOME says. So a practice run (MOBLEE_PRACTICE=1), or any run whose
+# home folder is not this account's own, never asks the Mac's own scheduler to
+# unload or load anything: the schedule file is written and left. (Security
+# read S5, S6) A real run asks the Mac's own scheduler by its full path, never
+# one first on the PATH; a practice run asks only a test's stand-in, named in
+# MOBLEE_PRACTICE_LAUNCHCTL, when that is a plain file (not a link) inside the
+# pretend home. The Mac's own path is set only on the real run's branch.
+LAUNCHCTL=""
+# (0.18.0 review) This account's own home folder, from the Mac's account
+# record as the Python helpers ask it (pwd), with id -P as the second way.
+# Until now dscl was asked, and an empty answer made a real owner's run count
+# as practice, so the job was never loaded: an answer that cannot be had now
+# stops the run as an error.
+OWN_HOME="$(/usr/bin/python3 -c 'import os, pwd; print(pwd.getpwuid(os.getuid()).pw_dir)' 2>/dev/null || true)"
+if [[ -z "$OWN_HOME" ]]; then
+  OWN_HOME="$(/usr/bin/id -P 2>/dev/null | /usr/bin/cut -d: -f9 || true)"
+fi
+HOME_REAL="$(cd "$HOME" 2>/dev/null && pwd -P || true)"
+OWN_REAL="$(cd "${OWN_HOME:-/nonexistent}" 2>/dev/null && pwd -P || true)"
+if [[ -z "$OWN_REAL" && "${MOBLEE_PRACTICE:-}" != "1" ]]; then
+  echo "Error: this Mac did not say which home folder is this account's, so the schedule"
+  echo "was written but not loaded. Run this again; if it says the same, ask your assistant."
+  exit 1
+fi
+if [[ "${MOBLEE_PRACTICE:-}" == "1" || -z "$OWN_REAL" || -z "$HOME_REAL" || "$HOME_REAL" != "$OWN_REAL" ]]; then
+  NAMED="${MOBLEE_PRACTICE_LAUNCHCTL:-}"
+  if [[ -n "$NAMED" && "$NAMED" == /* && -f "$NAMED" && ! -L "$NAMED" && -n "$HOME_REAL" && -n "$OWN_REAL" \
+        && "$HOME_REAL" != "$OWN_REAL" ]]; then
+    NAMED_DIR="$(cd "$(dirname "$NAMED")" 2>/dev/null && pwd -P || true)"
+    if [[ -n "$NAMED_DIR" && "$NAMED_DIR/" == "$HOME_REAL"/* ]]; then LAUNCHCTL="$NAMED"; fi
+  fi
+  if [[ -z "$LAUNCHCTL" ]]; then
+    echo "Schedule written but not loaded: this is a practice run, or a home folder that is"
+    echo "not this account's own, and this Mac's scheduler is never asked to take anything then."
+    exit 0
+  fi
+else
+  LAUNCHCTL=/bin/launchctl
+fi
+
+if "$LAUNCHCTL" print "gui/$UID_NUM/$LABEL" >/dev/null 2>&1; then
+  "$LAUNCHCTL" bootout "gui/$UID_NUM/$LABEL" >/dev/null 2>&1 \
+    || "$LAUNCHCTL" unload "$PLIST_DST" >/dev/null 2>&1 \
     || true
   echo "A previous copy of the schedule was loaded; unloaded it first."
 fi
 
-if launchctl bootstrap "gui/$UID_NUM" "$PLIST_DST" >/dev/null 2>&1; then
+if "$LAUNCHCTL" bootstrap "gui/$UID_NUM" "$PLIST_DST" >/dev/null 2>&1; then
   echo "Schedule loaded."
-elif launchctl load "$PLIST_DST" >/dev/null 2>&1; then
+elif "$LAUNCHCTL" load "$PLIST_DST" >/dev/null 2>&1; then
   echo "Schedule loaded (using the older launchctl load command)."
 else
   echo "Error: launchctl refused to load the schedule. Try running these by hand:"
@@ -101,7 +142,7 @@ else
   exit 1
 fi
 
-if launchctl print "gui/$UID_NUM/$LABEL" >/dev/null 2>&1; then
+if "$LAUNCHCTL" print "gui/$UID_NUM/$LABEL" >/dev/null 2>&1; then
   STATUS="confirmed loaded"
 else
   STATUS="loaded, but launchctl could not confirm it (this can happen on some macOS versions; check next Saturday's log)"

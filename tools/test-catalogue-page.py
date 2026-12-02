@@ -4,7 +4,7 @@
 The page "What Your Wiki Can Do" is generated from the Moblee folder's own
 checklist, never written by hand. These cases build it from a stand-in
 checklist with every kind of item in it, and once from the pack's real one:
-the four groups, one line per item with its title, what it does and how long,
+the five groups, one line per item with its title, what it does and how long,
 the generated header, the ChatGPT wording, that it writes that one page and
 nothing else, that a page of that name Moblee did not write is left alone,
 and that a run which would change only the date writes nothing.
@@ -68,6 +68,12 @@ ITEMS = [
      "what": "Thirty-two short lessons.", "minutes": 1, "cost": "free", "paid": False, "how": "silent"},
     {"key": "vault-fn", "group": "Looking after the wiki", "title": "The vault shortcut",
      "what": "Type vault.", "minutes": 1, "cost": "free", "paid": False, "how": "hidden"},
+    # (stage 3) Put on the Mac with no window, then finished by the owner in
+    # another app; and a Homebrew item this Mac adds by itself.
+    {"key": "dictation", "group": "Read and make things", "title": "Talk instead of typing (Handy)",
+     "what": "Hold two keys, speak, let go.", "minutes": 5, "cost": "free", "paid": False, "how": "handoff"},
+    {"key": "pictures", "group": "Read and make things", "title": "Picture editing",
+     "what": "Crop and resize photos.", "minutes": 5, "cost": "free", "paid": False, "how": "silent"},
 ]
 
 STUB = '''import json, sys, pathlib
@@ -138,6 +144,7 @@ def main():
         check("groups", f"has the group '{title}'", f"## {title}" in text)
     already = section(text, "Already in your wiki")
     press = section(text, "Added by itself in one press")
+    waiting = section(text, "Added by itself, then a few steps of yours")
     window = section(text, "Opens a Terminal window or needs a few clicks")
     paid = section(text, "Paid or with a paid option")
     check("groups", "a part of every wiki is under Already", any("The companion" in l for l in already))
@@ -160,9 +167,16 @@ def main():
     check("groups", "an item in the paid group with a free start is under Paid too",
           any("reads its replies aloud" in l for l in paid) and not any("aloud" in l for l in press))
     check("groups", "a hidden item is not listed", "vault shortcut" not in text)
+    check("groups", "an item put on the Mac with no window, then finished by the owner, has its own heading",
+          any("Talk instead of typing" in l for l in waiting)
+          and not any("Talk instead" in l for l in press + window))
+    check("groups", "and is never said to open a Terminal window, only that steps of the owner's follow",
+          any("Talk instead of typing" in l and "Terminal" not in l and "a few steps of yours" in l for l in waiting))
+    check("groups", "a Homebrew item this Mac adds by itself is under one press",
+          any("Picture editing" in l for l in press))
     check("lines", "every extra's line has its title, what it does and how long",
-          all(l.startswith("- **") and "**: " in l and "About " in l for l in press + window + paid),
-          "; ".join(press + window + paid))
+          all(l.startswith("- **") and "**: " in l and "About " in l for l in press + waiting + window + paid),
+          "; ".join(press + waiting + window + paid))
     check("lines", "one minute is said in the singular", any("About 1 minute." in l for l in press))
     nolink = mod.build_page(PARTS, ITEMS, today, mail_pass_page=False)
     check("lines", "no link to a Mail Pass page the wiki does not have", "[[Mail Pass" not in nolink)

@@ -136,6 +136,20 @@ def test_entry(tmp: Path) -> None:
     rep = subprocess.run([sys.executable, str(SETUP), "--parts"], env=env, capture_output=True, text=True, timeout=120)
     extras = json.loads(rep.stdout).get("extras", {})
     check(extras.get("sidebar") == "unknown", "the parts report the Add more screen draws carries it, never looked at yet")
+    # (stage 3) The list now answers how each item is added on the Mac at hand.
+    # The sidebar is set up in conversation whatever the Mac has.
+    hows = set()
+    for mac in ("none", "homebrew node devtools chrome gh ollama"):
+        practice = dict(env, MOBLEE_PRACTICE="1", MOBLEE_PRACTICE_MAC=mac)
+        out = subprocess.run([sys.executable, str(SETUP), "--list", "--json"], env=practice, capture_output=True,
+                             text=True, timeout=120).stdout
+        hows.add(next((i["how"] for i in json.loads(out) if i["key"] == "sidebar"), None))
+        steps_now = next((i["steps"] for i in json.loads(out) if i["key"] == "sidebar"), [])
+        hows.add("same steps" if steps_now == steps else "other steps")
+    check(hows == {"say", "same steps"}, "on a Mac with nothing and on one with everything, it is the same 'say' item with the same three cards")
+    gate = SETUP.read_text(encoding="utf-8")
+    check('"sidebar": "say"' in gate and 'ALWAYS_QUIET = {' in gate and '"sidebar"' not in gate.split("ALWAYS_QUIET = {", 1)[1].split("}", 1)[0],
+          "and it is never one the app adds with no window: the assistant sets it up with the owner")
 
 
 def test_state(tmp: Path) -> None:

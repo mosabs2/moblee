@@ -61,8 +61,9 @@ enum Hub {
 
     // MARK: - opening the Hub's page
 
-    static let openTitle = "Open the hub"
-    static let openingSentence = "Opening the hub in your browser…"
+    /// (0.18.0) "Hub" with a capital, as everywhere else (review 1's renames).
+    static let openTitle = "Open the Hub"
+    static let openingSentence = "Opening the Hub in your browser…"
 
     /// The Hub's own page, started the way its README says: `python3
     /// hub/app/server.py --open`, from the wiki folder. It opens the browser
@@ -98,10 +99,12 @@ enum Hub {
         return report.replacingOccurrences(of: owner, with: hubName)
     }
 
-    static func sendTitle(to name: String) -> String { "Send it to \(name)" }
+    /// (0.18.0) "Send it to …" until now: a button says what it sends.
+    static func sendTitle(to name: String) -> String { "Send report to \(name)" }
     static let sendingTitle = "Sending…"
     static func sendSaid(to name: String) -> String {
-        "Send it to \(name). The same report goes into the Hub for \(name), where everyone in the Hub can read it. It names you by your Hub name and no page, and has nothing private in it. Only when you press."
+        // (0.18.0 review) In plain sentences; the last named the button only as "press".
+        "The report goes into the Hub for \(name), and everyone in the Hub can read it. It shows your Hub name, and none of your pages or anything private. It goes only when you press \(sendTitle(to: name))."
     }
 
     static let noteStampFormat: DateFormatter = {
@@ -351,23 +354,34 @@ enum Hub {
         (gitOut(["-C", folder, "stash", "list"], home: home) ?? "").split(separator: "\n").count
     }
 
-    static let bringInTitle = "Bring them in"
+    /// (0.18.0) Says what comes in ("Bring them in" said only "them").
+    static let bringInTitle = "Get the group's changes"
+    static let bringingTitle = "Getting the group's changes…"
 
     /// The line about what is waiting. A change to the Hub's code or rules has
     /// no button: the owner is told who to say "check the hub" to.
+    /// (0.18.0 review) In an owner's words: "changes" from the group, not
+    /// "saves", the names joined as a sentence joins them, and "how the Hub
+    /// works" for its programs and rules.
     static func waitingSentence(_ w: Incoming, to assistant: String = "Claude") -> String {
-        let saves = w.saves == 1 ? "1 new save" : "\(w.saves) new saves"
-        let from = w.who.joined(separator: ", ")
+        let changes = w.saves == 1 ? "1 new change" : "\(w.saves) new changes"
+        let from = joinedNames(w.who)
         return w.changesCode
-            ? "\(saves) from \(from) in the Hub. Some change the Hub's programs or rules, so \(assistant) shows you those first: say 'check the hub' to \(assistant)."
-            : "\(saves) from \(from) in the Hub: notes and recipes."
+            ? "Your group has sent \(changes) to the Hub, from \(from). Some change how the Hub works, so \(assistant) goes through those with you first. Say “check the hub” to \(assistant)."
+            : "Your group has sent \(changes) to the Hub, from \(from): notes and recipes."
+    }
+
+    /// "kim", "kim and alex", "kim, alex and sam".
+    static func joinedNames(_ names: [String]) -> String {
+        guard names.count > 1 else { return names.first ?? "the group" }
+        return names.dropLast().joined(separator: ", ") + " and " + names.last!
     }
 
     /// (0.17.0) The same line on the home screen, for an owner who never opens
     /// the menu: where the button is, when there is one.
     static func homeSentence(_ w: Incoming, to assistant: String = "Claude") -> String {
         w.changesCode ? waitingSentence(w, to: assistant)
-            : waitingSentence(w, to: assistant) + " To bring them in, open the menu at the top of the window."
+            : waitingSentence(w, to: assistant) + " To get them, click More at the top of the window, then \(bringInTitle)."
     }
 
     /// (0.17.0) What came of a press of "Bring them in".
@@ -385,11 +399,11 @@ enum Hub {
             return "Brought in."
         case .changedHere(let files):
             let named = files.prefix(3).joined(separator: ", ") + (files.count > 3 ? " and \(files.count - 3) more" : "")
-            return "They could not come in, because you have changes of your own to \(named), which they change too. Say 'check the hub' to \(assistant)."
+            return "They could not come in, because you have changes of your own to \(named), which they change too. Say “check the hub” to \(assistant)."
         case .leftUnsettled:
-            return "They came in, but a change of yours could not be put back on top of them. Nothing is lost. Say 'check the hub' to \(assistant)."
+            return "They came in, but a change of yours could not be put back on top of them. Nothing is lost. Say “check the hub” to \(assistant)."
         case .failed:
-            return "They could not come in. Say 'check the hub' to \(assistant)."
+            return "They could not come in. Say “check the hub” to \(assistant)."
         }
     }
 
@@ -473,8 +487,9 @@ enum Hub {
     static func sentSentence(_ result: SendResult, to name: String) -> String {
         switch result {
         case .sent: return "Sent to \(name) through the Hub."
-        case .savedNotSent: return "Not sent yet. It is saved in the hub folder and goes the next time your assistant checks the hub."
-        case .failed: return "It could not be put in the Hub. The report is still saved in your raw folder."
+        // (stage 4b, screens L8) Said for what it is, with the Hub's capital.
+        case .savedNotSent: return "Saved for \(name). It goes the next time your assistant checks the Hub."
+        case .failed: return "It could not be put in the Hub. The report is still saved in your wiki's inbox folder (raw)."
         }
     }
 }
@@ -506,10 +521,26 @@ final class HubWatch: ObservableObject {
         guard let hub, !practice, !bringing else { return }
         if !force, let at = askedAt, Date().timeIntervalSince(at) < 300 { return }
         askedAt = Date()
+        let asked = generation
         DispatchQueue.global(qos: .utility).async { [weak self] in
             let found = Hub.incoming(hub, home: home)
-            DispatchQueue.main.async { MainActor.assumeIsolated { self?.waiting = found } }
+            DispatchQueue.main.async { MainActor.assumeIsolated {
+                // an answer about a wiki this Mac has since stopped using is dropped
+                guard let self, self.generation == asked else { return }
+                self.waiting = found
+            } }
         }
+    }
+
+    /// (next release) The wiki shown changed: nothing said about the old
+    /// wiki's Hub is kept, and a look still running for it is not taken.
+    private var generation = 0
+    func forget() {
+        generation += 1
+        waiting = nil
+        result = nil
+        resultAt = nil
+        askedAt = nil
     }
 
     func bringIn(_ hub: Hub.Linked, home: URL) {

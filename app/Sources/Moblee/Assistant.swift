@@ -152,77 +152,189 @@ enum ChatGPTApp {
     }
 }
 
-/// "Which assistant do you use?" Three large choices, one tap, then the big
-/// button. Nothing is chosen for the owner beforehand. Asked once in the
-/// install, after the name; asked before an update on a Mac that has no choice
-/// on record; and asked again whenever the owner presses Change at home.
+/// "Which assistant do you use?" Three choices, one click, then Next. Nothing
+/// is chosen for the owner beforehand. Asked once in the install, after the
+/// name; asked before an update on a Mac that has no choice on record; asked
+/// again whenever the owner presses Change assistant; and asked when a wiki
+/// already on this Mac is taken on.
 ///
 /// If the chosen assistant's app is not on the Mac, the same screen shows it
 /// with a Get button, as the check-up does, before going on.
+///
+/// (0.18.0, stage 2) Rebuilt to the Mac redesign: the three choices are cards
+/// that plainly are choices (a ring and a tick on the one chosen, and the
+/// words "Chosen" under it), Next is the one main button, and the four small
+/// speakers have gone to the toolbar's Read to me.
 struct AssistantScreen: View {
-    /// Drawn again when the owner presses "Bigger text". (v0.9.4)
-    @ObservedObject private var textSize = TextSize.shared
-    enum Purpose { case install, update }
+    /// (next release) `adopt`: taking on a wiki already on this Mac. Always
+    /// asked there, since a choice on record on this Mac may have been made for
+    /// a different wiki; nothing is chosen beforehand.
+    enum Purpose { case install, update, adopt }
     let purpose: Purpose
 
     @EnvironmentObject var flow: Flow
+    @EnvironmentObject var adopt: AdoptModel
     @StateObject private var checkup = Checkup()
     @State private var showingNeeds = false
+    @Environment(\.textScale) private var scale
 
-    private var choice: Assistant? { purpose == .install ? flow.assistant : flow.updateAssistant }
+    private var choice: Assistant? {
+        switch purpose {
+        case .install: return flow.assistant
+        case .update: return flow.updateAssistant
+        case .adopt: return adopt.assistant
+        }
+    }
+
+    static let question = "Which assistant do you use?"
+    static let chooseAgain = "Choose again"
+    static let notNow = "Not now"
+
+    /// (next release) The second plain line when a wiki is being taken on.
+    static let adoptLine = "Choose the same as on your other Mac."
+    /// (stage 4b, screens M16) Says which card to pick.
+    static let renameWarning = "This wiki is set up for ChatGPT. Choose ChatGPT unless you mean to change it on every Mac."
+    /// (stage 4b, screens H7 and M12)
+    static let paidLine = "With Claude, your wiki works in Claude's Code tab, which needs a paid Claude plan."
+    static let chooseToGoOn = "Click one to go on."
+    static let updateAsks = "The update sets your wiki up for the one you choose."
+
+    /// The lines under the question, when a wiki is being taken on.
+    static func adoptLines(report: AdoptModel.Report?, choice: Assistant?) -> [String] {
+        [adoptLine] + (AdoptModel.renameWarning(report, choice: choice) ? [renameWarning] : [])
+    }
+
+    /// What the quiet button is called: "Choose again" while the missing app
+    /// is shown, "Not now" outside the install, and nothing in the install's
+    /// own question, where the way back is in the toolbar.
+    static func quietTitle(purpose: Purpose, showingNeeds: Bool) -> String? {
+        if showingNeeds { return chooseAgain }
+        return purpose == .install ? nil : notNow
+    }
+
+    /// Everything Read to me says while the question is shown: the question,
+    /// the lines under it, each choice and which is chosen, then the buttons.
+    static func speech(purpose: Purpose, chosen: Assistant?, lines: [String]) -> Speech {
+        var said = Speech(question)
+        for line in lines { said = said + Speech(line) }
+        for a in Assistant.allCases {
+            said = said + AssistantChoice.speech(a, chosen: chosen == a).part(AssistantChoice.id(a))
+        }
+        said = said + Speech(paidLine)
+        if chosen == nil { said = said + Speech(chooseToGoOn) }
+        let names = [quietTitle(purpose: purpose, showingNeeds: false), "Next"].compactMap { $0 }
+        return said + Speech("Buttons: " + names.joined(separator: ", ") + ".")
+    }
+
+    private var lines: [String] {
+        // (stage 4c, screens L17) The update says why it asks.
+        purpose == .adopt ? Self.adoptLines(report: adopt.report, choice: choice)
+            : purpose == .update ? [Self.updateAsks] : []
+    }
+
+    private var subline: AnyView? {
+        guard !showingNeeds, !lines.isEmpty else { return nil }
+        let lines = self.lines
+        return AnyView(
+            VStack(spacing: Room.of(4, scale)) {
+                Text(lines[0]).words(.lead).foregroundStyle(.secondary)
+                if lines.count > 1 {
+                    Text(lines[1]).words(.body).foregroundStyle(Theme.waitingText)
+                }
+            }
+            .multilineTextAlignment(.center)
+            .fixedSize(horizontal: false, vertical: true))
+    }
+
+    private var speech: Speech {
+        guard showingNeeds else { return Self.speech(purpose: purpose, chosen: choice, lines: lines) }
+        var said = Speech(sentence)
+        for need in checkup.needs { said = said + Speech(need.name) }
+        return said + Speech("Buttons: \(Self.chooseAgain), Next.")
+    }
 
     var body: some View {
-        ScreenFrame(
-            sentence: sentence,
-            buttonTitle: "Next",
-            buttonEnabled: showingNeeds ? checkup.readyToGoOn : choice != nil,
-            showsBack: purpose == .install && !showingNeeds,
-            quietTitle: quietTitle,
-            quietAction: quietAction,
-            spoken: showingNeeds ? nil : "Which assistant do you use? Claude, ChatGPT, or both.",
-            action: act
-        ) {
-            if showingNeeds {
-                HStack(spacing: Theme.pt(22)) {
-                    ForEach(checkup.needs) { need in
-                        NeedTile(need: need, present: checkup.present[need.name],
-                                 asked: checkup.asked.contains(need.name), fix: { checkup.fix(need) })
-                    }
-                }
-                .padding(.horizontal, Theme.pt(40))
-            } else {
-                HStack(spacing: Theme.pt(22)) {
-                    ForEach(Assistant.allCases) { a in
-                        AssistantChoice(assistant: a, chosen: choice == a) { choose(a) }
-                    }
-                }
-                .padding(.horizontal, Theme.pt(40))
-            }
+        var buttons: [ScreenButton] = []
+        if let quiet = Self.quietTitle(purpose: purpose, showingNeeds: showingNeeds), let quietAction {
+            buttons.append(ScreenButton(id: "quiet", title: quiet, kind: .quiet, closes: true, action: quietAction))
         }
+        buttons.append(ScreenButton(id: "main-button", title: "Next", kind: .main,
+                                    enabled: showingNeeds ? checkup.readyToGoOn : choice != nil, action: act))
+        return MacScreen(headline: sentence, subline: subline, speech: speech, buttons: buttons) {
+            Group {
+                if showingNeeds {
+                    HStack(spacing: Room.of(22, scale)) {
+                        ForEach(checkup.needs) { need in
+                            NeedTile(need: need, present: checkup.present[need.name],
+                                     asked: checkup.asked.contains(need.name), fix: { checkup.fix(need) })
+                        }
+                    }
+                } else {
+                    VStack(spacing: Room.of(14, scale)) {
+                        ViewThatFits(in: .horizontal) {
+                            HStack(spacing: Room.of(18, scale)) { choices }
+                            VStack(spacing: Room.of(12, scale)) { choices }
+                        }
+                        // (stage 4b, screens H7) The paid plan is said where
+                        // Claude is chosen, not first at the very last step.
+                        // (stage 4c, screens L9) A plain fact, in grey, and not
+                        // once ChatGPT alone is chosen.
+                        if choice != .chatgpt {
+                            NoteLine(symbol: "creditcard", words: Self.paidLine)
+                                .padding(.horizontal, -28)
+                        }
+                        // (stage 4b, screens M12) Why Next is grey, while it is.
+                        if choice == nil {
+                            Text(Self.chooseToGoOn).words(.body).foregroundStyle(Theme.hintText)
+                                .accessibilityIdentifier("why-next-is-grey")
+                        }
+                    }
+                }
+            }
+            .padding(.horizontal, 28)
+        }
+        .wayBack(purpose == .install && !showingNeeds ? { flow.back() } : nil)
         .onDisappear { checkup.stop() }
     }
 
+    @ViewBuilder private var choices: some View {
+        ForEach(Self.order(advisingChatGPT: purpose == .adopt && AdoptModel.renameWarning(adopt.report, choice: .claude))) { a in
+            AssistantChoice(assistant: a, chosen: choice == a) { choose(a) }
+        }
+    }
+
+    /// (stage 4c, screens M3) A wiki already set up for ChatGPT puts ChatGPT,
+    /// the choice the warning advises, first: at the biggest size the cards
+    /// stack, and the advised one was a sliver under the fade.
+    static func order(advisingChatGPT: Bool) -> [Assistant] {
+        advisingChatGPT ? [.chatgpt] + Assistant.allCases.filter { $0 != .chatgpt } : Array(Assistant.allCases)
+    }
+
     private var sentence: String {
-        guard showingNeeds else { return "Which assistant do you use?" }
+        guard showingNeeds else { return Self.question }
         if !checkup.asked.isEmpty && !checkup.readyToGoOn { return "Install it from the page that opened, then come back here." }
         if checkup.readyToGoOn { return "Your Mac is ready." }
         if checkup.chatgptIsOlder { return ChatGPTApp.olderSentence }
-        return checkup.needs.count == 1 ? "Your Mac needs this first. Tap Get." : "Your Mac needs these first. Tap Get."
-    }
-
-    private var quietTitle: String? {
-        if showingNeeds { return "Choose again" }
-        return purpose == .update ? "Not now" : nil
+        return checkup.needs.count == 1 ? "Your Mac needs this first. Click Get." : "Your Mac needs these first. Click Get."
     }
 
     private var quietAction: (() -> Void)? {
         if showingNeeds { return { checkup.stop(); withAnimation(.easeInOut(duration: 0.25)) { showingNeeds = false } } }
-        return purpose == .update ? { flow.cancelUpdateQuestion() } : nil
+        switch purpose {
+        case .install: return nil
+        case .update: return { flow.cancelUpdateQuestion() }
+        // back to the report on the wiki, with nothing started
+        case .adopt: return { adopt.assistant = nil; adopt.stage = .report }
+        }
     }
 
     private func choose(_ a: Assistant) {
         withAnimation(.easeOut(duration: 0.15)) {
-            if purpose == .install { flow.assistant = a } else { flow.updateAssistant = a }
+            switch purpose {
+            case .install: flow.assistant = a
+            case .update: flow.updateAssistant = a
+            case .adopt: adopt.assistant = a
+            }
         }
     }
 
@@ -238,7 +350,11 @@ struct AssistantScreen: View {
             }
         }
         checkup.stop()
-        if purpose == .install { flow.next() } else { flow.updateQuestionAnswered() }
+        switch purpose {
+        case .install: flow.next()
+        case .update: flow.updateQuestionAnswered()
+        case .adopt: flow.adoptAnswered()
+        }
     }
 }
 
@@ -253,72 +369,43 @@ extension Assistant {
     }
 }
 
-/// One of the three large choices.
+/// One of the three choices. A card that is plainly a thing to press: it is a
+/// button, the keyboard reaches it, and the one chosen wears a blue ring, a
+/// tick and the word "Chosen", so the choice is never told by colour alone.
 struct AssistantChoice: View {
-    /// Drawn again when the owner presses "Bigger text". (v0.9.4)
-    @ObservedObject private var textSize = TextSize.shared
     let assistant: Assistant
     let chosen: Bool
     let action: () -> Void
+    @Environment(\.textScale) private var scale
+
+    static func id(_ assistant: Assistant) -> String { "assistant-" + assistant.rawValue }
+    static let chosenWord = "Chosen"
 
     var body: some View {
         Button(action: action) {
-            VStack(spacing: Theme.pt(14)) {
-                ZStack(alignment: .bottomTrailing) {
-                    Image(systemName: assistant.symbol)
-                        .font(Theme.font(46, .medium, .default))
-                        .foregroundStyle(Theme.accent)
-                        .frame(width: Theme.pt(96), height: Theme.pt(96))
-                    if chosen {
-                        Image(systemName: "checkmark.circle.fill")
-                            .font(Theme.font(30, .regular, .default))
-                            .foregroundStyle(.white, Theme.accent)
-                            .offset(x: 6, y: 6)
-                            .transition(.scale.combined(with: .opacity))
-                    }
-                }
-                .accessibilityHidden(true)
-                Text(assistant.name)
-                    .font(Theme.font(20, .semibold))
-                    .foregroundStyle(.primary)
+            VStack(spacing: Room.of(12, scale)) {
+                SymbolTile(symbol: assistant.symbol, size: 64)
+                    .environment(\.layoutDirection, .leftToRight)   // (stage 4b, dark review L5) a picture, unturned, as the other two
+                Text(assistant.name).words(.title).foregroundStyle(.primary)
+                Label(Self.chosenWord, systemImage: "checkmark.circle.fill")
+                    .words(.small)
+                    .foregroundStyle(Theme.blue)
+                    .opacity(chosen ? 1 : 0)
+                    .accessibilityHidden(true)
             }
-            .frame(width: Theme.pt(170), height: Theme.pt(236))
-            .background(CardBackground())
-            .overlay(RoundedRectangle(cornerRadius: Theme.pt(22), style: .continuous)
-                .stroke(Theme.accent, lineWidth: chosen ? 3 : 0))
-            .contentShape(RoundedRectangle(cornerRadius: Theme.pt(22), style: .continuous))
+            .padding(.vertical, Room.of(22, scale))
+            .frame(width: (180 * scale).rounded())
+            .background(ContentCard(corner: 14, outlined: chosen))
+            .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
         }
         .buttonStyle(.plain)
         .accessibilityLabel(assistant.name)
         .accessibilityAddTraits(chosen ? [.isSelected] : [])
-        // (v0.9.4) The card says where it really is, so the self-drive walk can
-        // tap it: it used to be tapped where the walk worked out it would be
-        // drawn, from the card's size and the height of the sentence above
-        // them, and no such sum holds once the window and the words can be made
-        // bigger.
-        //
-        // And the keyboard can reach it, which until 26 September 2026 it could
-        // not. This screen is the one nobody can get past: Next is greyed out
-        // until one of the three is chosen, and the only way to choose was a
-        // mouse. Without macOS's own Full Keyboard Access switched on, an owner
-        // who cannot use a mouse could not finish the install at all — which is
-        // the very thing being able to work Moblee from the keyboard is for.
-        .keyboardReachable("assistant-" + assistant.rawValue, corner: 22, press: action)
-        // (v0.9.5) The card's own word, read aloud, with whether it is the one
-        // chosen. This is the screen nobody can get past, and the three cards
-        // carry nothing but a symbol and a name: an owner who would rather be
-        // told than read could not hear which was which, nor which they had
-        // picked. The control sits OUTSIDE the card's own button — a button
-        // inside a button's label is not a button — and in an overlay, so the
-        // card is laid out exactly as it was.
-        .overlay(alignment: .topTrailing) {
-            ListenButton(id: Self.listenId(assistant), speech: Self.speech(assistant, chosen: chosen),
-                         what: assistant.name)
-                .padding(Theme.pt(8))
-        }
+        // (v0.9.4) The keyboard reaches it: Next is greyed out until one of the
+        // three is chosen, so a card the keyboard could not reach would stop an
+        // owner who cannot use a mouse from finishing at all.
+        .keyboardReachable(Self.id(assistant), corner: 14, press: action)
     }
-
-    static func listenId(_ assistant: Assistant) -> String { "listen-assistant-" + assistant.rawValue }
 
     static func speech(_ assistant: Assistant, chosen: Bool) -> Speech {
         Speech(assistant.name + (chosen ? ". This is the one you have chosen." : ""))

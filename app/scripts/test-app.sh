@@ -2,16 +2,19 @@
 # Test the Moblee app before anyone is asked to open it.
 #
 #   bash app/scripts/test-app.sh
+#   bash app/scripts/test-app.sh --walk-only <Moblee.app>   (the walk alone)
 #
 # Builds the app, then, in a fresh temporary practice home so nothing on this
 # Mac is changed:
 #   1. draws every screen to picture files (no window), and checks the app's
 #      decisions about the assistant (no window, no scripts run),
 #   2. rehearses a real install through the app's own code (no window),
-#   3. opens the real window and lets the app click through every screen by
-#      itself, with a real install on the way.
+#   3. lets the app walk through every screen by itself, with a real install
+#      on the way, in a real window kept off every screen (stage 4: the walk
+#      of 0.18.0; it puts nothing on the screen), then again mirrored and dark.
 # The third is the one that catches faults which only happen while live
-# screens are being drawn. A window appears for about half a minute.
+# screens are being drawn. The move to Applications and the cold drop, at the
+# end, still open Moblee windows of their own for a few seconds each.
 # Nothing is deleted. Prints PASS or FAIL for each check and a total.
 set -u
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -19,6 +22,120 @@ WORK=$(mktemp -d /tmp/moblee-app-test.XXXXXX)
 PASS=0; FAIL=0
 ok()   { echo "PASS  $1"; PASS=$((PASS+1)); }
 bad()  { echo "FAIL  $1"; FAIL=$((FAIL+1)); }
+
+# --- every screen, walked off screen ------------------------------------------
+# (stage 4) The walk the app has had since 0.18.0, and nothing of the old one.
+# It runs inside the app's own process, in a real window kept outside every
+# screen that never becomes the key window, with no Dock icon and every voice
+# at nought, and finds each control by its accessibility identifier (the guide
+# is at the top of app/Sources/Moblee/SelfDrive.swift). It asks for no
+# permission and puts nothing on the screen, so it is started as a bare program
+# and its exit code is its verdict: the old walk's `open`, its posted clicks and
+# keys, its Tab round and its NOT RUN when macOS kept its window behind are all
+# gone. The keyboard's round is held by the logic checks above, against each
+# screen's own list of its stops, because Tab is never sent to a window that is
+# not the key one. The walk ends with a tally of what it left in the practice
+# home. With a time limit: four times the usual hundred seconds or so.
+walk_checks() {
+drive_limit=480
+run_walk() {   # <output file> <practice home> [more switches]
+  local out="$1" whose="$2"; shift 2
+  mkdir -p "$whose"
+  MOBLEE_PRACTICE=1 "$BIN" --home "$whose" --self-drive --latest 99.0.0 "$@" > "$out" 2>&1 &
+  local pid=$! waited=0
+  while kill -0 "$pid" 2>/dev/null; do
+    if [[ $waited -ge $drive_limit ]]; then
+      # The walk's own process, by its id: no other Moblee on this Mac is touched.
+      kill "$pid" 2>/dev/null || true
+      echo ""
+      echo "HUNG     the walk did not finish within ${drive_limit}s and was ended ($out)."
+      echo ""
+      break
+    fi
+    sleep 2; waited=$((waited+2))
+  done
+  wait "$pid" 2>/dev/null
+}
+walk_held() { grep -q "^self-drive: walked .* every step held" "$1" && ! grep -q "^self-drive: FAILED" "$1"; }
+said() { grep -q "^self-drive: ok: $1" "$WORK/drive.txt"; }
+
+run_walk "$WORK/drive.txt" "$WORK/home-drive"
+RC=$?
+[[ $RC -eq 0 ]] && walk_held "$WORK/drive.txt" && ok "the walk goes through every screen, off screen, and every step holds (see $WORK/drive.txt)" || bad "the walk through every screen (exit $RC; see $WORK/drive.txt)"
+grep "^self-drive: walked " "$WORK/drive.txt" | sed 's/^/      /'
+for area in welcome first-run home adding rest tally; do
+  grep -q "^self-drive: \[$area\]" "$WORK/drive.txt" && ok "  walked: $area" || bad "  walked: $area"
+done
+said "nothing has spoken, because nothing speaks unasked" && said "nothing has spoken but what the walk asked for, through the install and the home screen alike" && ok "  nothing speaks unasked, through the install and the home screen" || bad "  nothing speaks unasked"
+said "the box shows the Arabic name as written" && said "and the wiki is called after it, with nothing invisible in its name" && ok "  a name typed in Arabic reaches the name box as typed, and names the wiki with nothing invisible in it" || bad "  an Arabic name in the name box"
+said "the answer went to the installer as --assistant claude" && [[ "$(tr -d '[:space:]' < "$WORK/home-drive/.config/moblee/assistant" 2>/dev/null)" == "claude" ]] && grep -q "assistant: claude" "$WORK/home-drive/.config/moblee/install-diary.txt" 2>/dev/null && ok "  --assistant claude reached the installer, which kept it on record and noted it in the diary" || bad "  --assistant claude reached the installer"
+said "an install for Claude asks for no Trust step" && [[ ! -e "$WORK/home-drive/.codex" && ! -e "$WORK/home-drive/.config/moblee/trust-pending" ]] && ok "  an install for Claude puts nothing of ChatGPT's on the Mac and asks for no Trust step" || bad "  an install for Claude asks for no Trust step"
+said "with --latest 99.0.0, the newer Moblee is offered, with Skip this version and Update Moblee" && said "with --latest 99.0.0, Skip this version is pressed, and the version is remembered as skipped" && ok "  a newer Moblee is offered at home, and Skip this version keeps it away" || bad "  the newer-Moblee line"
+said "and trips is added" && [[ -f "$WORK/home-drive/.claude/skills/trips/SKILL.md" ]] && ok "pressing Add on a quiet item adds it (the skill is really there)" || bad "pressing Add on a quiet item adds it"
+said "and the item is handed to the black window and the panel goes; a practice run opens no window" && ok "a Terminal item is explained, then handed over as a command file, with no window opened" || bad "a Terminal item is handed over"
+RUN="$WORK/home-drive/Library/Application Support/Moblee/run"
+CMD="$RUN/add-mac-apps.command"
+[[ -x "$CMD" ]] && grep -q "^if python3 scripts/moblee-setup.py --only mac-apps --yes; then$" "$CMD" && ok "  the command file runs the pack's own checklist for that one item, without asking 'Start now?' a third time" || bad "  the command file runs the pack's own checklist for that one item"
+bash -n "$CMD" 2>/dev/null && grep -q 'kill -9 "\$PPID"' "$CMD" && grep -q 'Apple_Terminal' "$CMD" && grep -q 'opened_for_this" = yes' "$CMD" && grep -q 'That did not finish' "$CMD" && ok "  the command file is sound, and ends Terminal's own shell only in a window opened for it" || bad "  the command file is sound"
+[[ "$(ls "$RUN" | wc -l | tr -d " ")" == "1" ]] && ok "  no other command file was written" || bad "  no other command file was written"
+said "and it is handed to Claude; a practice run opens no browser" && said "and the owner's word finishes it" && ok "clicks inside Claude open no browser in practice, and are finished by the owner's word" || bad "a clicks item is finished by the owner's word"
+said "what quitting does is said beside it" && said "and Done only closes it: Claude is not asked to quit" && said "and only then is Claude asked to quit, which a practice run never does, and the panel closes" && ok "Return on Added presses Done; Quit and reopen Claude, beside what quitting does, quits nothing until it is pressed" || bad "Quit and reopen Claude is never on Return, and asks nothing of Claude until pressed"
+said "which is the button rule's one exception, a list page" && ok "  a list page of Add more has no main button, as the button rule allows for list pages only" || bad "  the list page's main button"
+said "and the pace's words grow with them" && ok "Settings' reading pace grows with the text" || bad "Settings' reading pace grows with the text"
+# (v0.9.5) Something dropped on Moblee, into the real wiki the walk made. The
+# receipt is drawn on the walk's window and its own button pressed; macOS's
+# own dragging, which wants a hand on a trackpad, is checked in the logic
+# checks against item providers of the shape macOS really sends.
+said "all four land, and it is one receipt for the whole drop" && said "THE PROMISE: everything dropped is still exactly where the owner left it, and nothing half-copied is left" && ok "files dropped on Moblee land in the inbox, four at once in one receipt, and every original is left where it was" || bad "drops on the walk's window"
+V2="$WORK/home-drive/Wiki/Tom Wiki"
+[[ -f "$V2/raw/Gym plan.md" && -f "$V2/raw/Gym plan 2.md" && -f "$V2/raw/Together 1.pdf" && -f "$V2/raw/Together 4.pdf" && -f "$WORK/home-drive/what the owner has/Gym plan.md" ]] && ok "  the dropped files really are in the wiki's raw folder, and the originals really are still where they were" || bad "  the dropped files and their originals"
+cmp -s "$V2/raw/Gym plan.md" "$WORK/home-drive/what the owner has/Gym plan.md" && ok "  and the copy in the inbox is the same bytes as the original" || bad "  the copy in the inbox is the same bytes as the original"
+[[ -z "$(ls -A "$V2/raw" | grep '^\.moblee-incoming-')" ]] && ok "  with no half-made copy of Moblee's own left in the inbox" || bad "  no half-made copy is left in the inbox"
+DIARY="$WORK/home-drive/.config/moblee/install-diary.txt"
+grep -q "  drop: .* copied into the wiki's inbox" "$DIARY" && grep -q "drop: one thing was not taken: it is a folder" "$DIARY" && ok "  and each drop wrote its line in the install diary, saying how many landed" || bad "  the drops write their lines in the install diary"
+! grep -qi "Gym plan\|Together \|Cold \|Dropped note\|Dropped picture\|what the owner has" "$DIARY" && ok "  with not one file name of what was dropped in it, because that is the owner's own content" || bad "  the diary must carry no name of what was dropped"
+# Repair, against the real scripts, really pressed on the walk's window.
+POINTS_AT="$(cat "$WORK/home-drive/.config/moblee/package-path" 2>/dev/null)"
+[[ -f "$POINTS_AT/scripts/moblee-doctor.py" ]] && ok "a stale note of where the Moblee folder is gets put right by the app, so the check-up compares with the right copies" || bad "a stale note of where the Moblee folder is gets put right by the app"
+( cd "$WORK/home-drive" && HOME="$WORK/home-drive" /usr/bin/python3 "$POINTS_AT/scripts/moblee-doctor.py" > "$WORK/doctor-after.txt" 2>&1 )
+said "it is noticed, and a repair is offered" && said "and Put back brings the guard level with this Moblee's" && cmp -s "$WORK/home-drive/.claude/hooks/bash-guard.py" "$POINTS_AT/safety/bash-guard.py" && ! grep -q "F02\|F23" "$WORK/doctor-after.txt" && ok "a guard that is on but older is noticed, Put back (really pressed) brings it level, and the check-up then has no complaint about the guard or the skills" || bad "a stale guard is noticed and repaired (see $WORK/doctor-after.txt)"
+said "and Not now sets a repair about differing copies aside, so the cards can still be reached" && ok "  Not now sets aside a repair that is only about copies differing, so an owner is never shut out of their cards" || bad "  Not now on a repair about differing copies"
+grep -q "^.*  --- Moblee repair ---$" "$DIARY" 2>/dev/null && grep -q "repair: started; pack version" "$DIARY" && grep -q "repair: what looked wrong: the delete guard is an older copy" "$DIARY" && ok "  a repair writes itself into the install diary: that it started and what it found" || bad "  a repair writes itself into the install diary"
+grep -q "repair: the safety layer: done" "$DIARY" 2>/dev/null && grep -q "repair: Moblee's skills: done" "$DIARY" && grep -q "^.*      | " "$DIARY" && grep -q "repair: ended; nothing is still wrong" "$DIARY" && ok "  with what each of the two scripts replaced, and how it ended" || bad "  the repair's diary lines"
+! grep -q "Tom" "$DIARY" 2>/dev/null && ok "  and no owner's name in any of it, not even through the wiki's folder name" || bad "  the diary holds no name"
+said "it is a repair this app can make, and is never called the owner's" && said "it is named, and no repair is offered for it" && ok "a skill an earlier Moblee left is put back as Moblee's, and a skill that is nobody's of Moblee's is named and left alone" || bad "the earlier Moblee's skill and the owner's own"
+said "it is left alone: no repair with older copies, and the note is not re-pointed" && ok "an old Moblee opened on a wiki a NEWER Moblee made offers no repair with its older guard and skills, and leaves the note of where Moblee is alone" || bad "an old app must never 'repair' a newer wiki with older copies"
+# The tally, and the files behind it.
+said "tally: the skill Claude drafted, gym-log, is in place as ordinary files" && [[ -f "$WORK/home-drive/.claude/skills/gym-log/.made-for-you" && ! -L "$WORK/home-drive/.claude/skills/gym-log" ]] && ok "a skill Claude drafted is shown, then added as ordinary files" || bad "a skill Claude drafted is shown, then added as ordinary files"
+said "the draft that is a link to outside the wiki is refused" && said "tally: the drafted skill that is a link to outside the wiki is not in place" && [[ ! -e "$WORK/home-drive/.claude/skills/sneaky" ]] && ok "a drafted skill that is a link to outside the wiki is refused" || bad "a drafted skill that is a link to outside the wiki is refused"
+said "and so is the draft wearing a Moblee skill's name" && said "tally: the drafted skill wearing a Moblee skill's name never took the real one's place" && ! grep -q "Write the sets to the Gym Log page" "$WORK/home-drive/.claude/skills/brain/SKILL.md" 2>/dev/null && ok "a drafted skill wearing a Moblee skill's name is refused, and the real one keeps its place" || bad "a drafted skill wearing a Moblee skill's name is refused"
+said "tally: a request with a command or a path in its key made no card and ran nothing" && [[ ! -e /tmp/moblee-pwned ]] && ok "a request with a command or a path in its key makes no card and runs nothing" || bad "a request with a command or a path in its key makes no card and runs nothing"
+# (v0.9.4, stage 4) The whole walk again, mirrored as a Mac whose own
+# language is read right to left lays it out, and in dark mode: the old
+# `--rtl` walk was a short one of its own; the new walk mirrors every area.
+run_walk "$WORK/drive-rtl.txt" "$WORK/home-rtl" --rtl --dark
+RC=$?
+[[ $RC -eq 0 ]] && walk_held "$WORK/drive-rtl.txt" && ok "the same walk, mirrored and in dark mode, holds at every step (see $WORK/drive-rtl.txt)" || bad "the mirrored dark walk (exit $RC; see $WORK/drive-rtl.txt)"
+grep "^self-drive: walked " "$WORK/drive-rtl.txt" | sed 's/^/      /'
+grep -q "^self-drive: ok: the main button is at the end the reading ends at" "$WORK/drive-rtl.txt" && grep -q "^self-drive: ok: the main button is at the end the reading ends at" "$WORK/drive.txt" && ok "  the main button sits at the end the reading ends at, both ways round" || bad "  where the main button sits, both ways round"
+}
+
+# (stage 4) `bash app/scripts/test-app.sh --walk-only <Moblee.app>` runs the
+# walk section below on its own, against an app already built: no build, no
+# pictures, no move to Applications, no cold drop (the two parts that open a
+# window on the screen), no signing and no update rig. It writes only inside
+# its own working folder.
+if [[ "${1:-}" == "--walk-only" ]]; then
+  APP="${2:-}"
+  BIN="$APP/Contents/MacOS/Moblee"
+  [[ -x "$BIN" ]] || { echo "--walk-only needs a built Moblee.app after it"; exit 2; }
+  echo "Moblee app test, the walk alone, of $APP. Working folder: $WORK"
+  walk_checks
+  echo ""
+  echo "$PASS passed, $FAIL failed (the walk alone). Outputs are in $WORK"
+  [[ $FAIL -eq 0 ]]
+  exit
+fi
 
 echo "Moblee app test. Working folder: $WORK"
 if bash "$here/build-app.sh" > "$WORK/build.txt" 2>&1; then ok "the app builds"; else bad "the app builds (see $WORK/build.txt)"; echo "$PASS passed, $FAIL failed."; exit 1; fi
@@ -62,9 +179,18 @@ defaults write moblee.practice moblee.textSize -int 0 2>/dev/null
 # (0.17.0 review) A hundred and twenty-one: a switched-on job whose files changed,
 # its tile saying Switch on again with its last refusal, at the usual size and at
 # the biggest.
-[[ "$(ls "$WORK/screens" 2>/dev/null | grep -c '\.png$')" == "121" ]] && ok "a hundred and twenty-one screens drawn to picture files ($WORK/screens)" || bad "a hundred and twenty-one screens drawn (see $WORK/draw.txt)"
+# (stage 4c) A hundred and seventy-five now, 30j gone with its state. (next release) A hundred and fifty-one: "use my existing wiki", which is the
+# chooser (found, none, looking, looking at one, no answer), the report in each
+# of its states (switching from another wiki, a first opening, not arrived, not
+# Moblee's, newer, unusable, already in use), the question with and without its
+# warning, the run (running, finished, stopped, not committed), and the promise
+# with a taken name: nineteen; and seven of them again at the biggest size, with
+# the welcome screen's two big buttons. Then four more: the not-arrived screen of
+# a wiki that may be from long ago (also at the biggest size), a run that stopped
+# part-way offered again, and an older wiki with its tick about the other Mac given.
+[[ "$(ls "$WORK/screens" 2>/dev/null | grep -c '\.png$')" == "175" ]] && ok "a hundred and seventy-five screens drawn to picture files ($WORK/screens)" || bad "a hundred and seventy-five screens drawn (see $WORK/draw.txt)"
 "$BIN" --dark --home "$WORK/home-draw" --snapshot "$WORK/screens-dark" > "$WORK/draw-dark.txt" 2>&1
-[[ "$(ls "$WORK/screens-dark" 2>/dev/null | grep -c '\.png$')" == "121" ]] && ok "and the same hundred and twenty-one in dark mode ($WORK/screens-dark)" || bad "a hundred and twenty-one dark screens drawn (see $WORK/draw-dark.txt)"
+[[ "$(ls "$WORK/screens-dark" 2>/dev/null | grep -c '\.png$')" == "175" ]] && ok "and the same hundred and seventy-five in dark mode ($WORK/screens-dark)" || bad "a hundred and seventy-five dark screens drawn (see $WORK/draw-dark.txt)"
 # (v0.9.4) The eleven added: how the move ends, in each of its ways (none of
 # which had ever been drawn), how an UPDATE ends, in each of its four ways (only
 # the running state had been drawn), and a skill wearing a Moblee name that no
@@ -154,9 +280,9 @@ fi
 # than a list of its own; a later version puts both appearances and both
 # directions on one page from the same switch.
 "$BIN" --rtl --home "$WORK/home-draw" --snapshot "$WORK/screens-rtl" > "$WORK/draw-rtl.txt" 2>&1
-[[ "$(ls "$WORK/screens-rtl" 2>/dev/null | grep -c '\.png$')" == "121" ]] && ok "and all hundred and twenty-one again laid out right to left ($WORK/screens-rtl)" || bad "a hundred and twenty-one mirrored screens drawn (see $WORK/draw-rtl.txt)"
+[[ "$(ls "$WORK/screens-rtl" 2>/dev/null | grep -c '\.png$')" == "175" ]] && ok "and all hundred and seventy-five again laid out right to left ($WORK/screens-rtl)" || bad "a hundred and seventy-five mirrored screens drawn (see $WORK/draw-rtl.txt)"
 "$BIN" --rtl --dark --home "$WORK/home-draw" --snapshot "$WORK/screens-rtl-dark" > "$WORK/draw-rtl-dark.txt" 2>&1
-[[ "$(ls "$WORK/screens-rtl-dark" 2>/dev/null | grep -c '\.png$')" == "121" ]] && ok "  and in dark mode too ($WORK/screens-rtl-dark)" || bad "a hundred and twenty-one mirrored dark screens drawn (see $WORK/draw-rtl-dark.txt)"
+[[ "$(ls "$WORK/screens-rtl-dark" 2>/dev/null | grep -c '\.png$')" == "175" ]] && ok "  and in dark mode too ($WORK/screens-rtl-dark)" || bad "a hundred and seventy-five mirrored dark screens drawn (see $WORK/draw-rtl-dark.txt)"
 # A switch that drew the same picture twice would pass every count above, so
 # the key screens are required to have really come out different. These are the
 # ones the eye was put on: the welcome picture, the check-up, the name with an
@@ -204,6 +330,9 @@ RC=$?
 [[ $RC -eq 0 ]] && grep -q "^logic: every check held" "$WORK/logic.txt" && ! grep -q "^logic: FAILED" "$WORK/logic.txt" && ok "the app's decisions about the assistant hold (see $WORK/logic.txt)" || bad "the app's decisions about the assistant hold (exit $RC; see $WORK/logic.txt)"
 grep -q "^logic: ok: with no choice on record, an update asks the question first" "$WORK/logic.txt" && grep -q "^logic: ok: and the updater is told nothing, so the record stands" "$WORK/logic.txt" && ok "  an update asks which assistant only on a Mac with no choice on record, and otherwise tells the updater nothing" || bad "  when an update asks which assistant"
 grep -q "^logic: ok: lines about steps the app does not count are ignored" "$WORK/logic.txt" && ok "  progress lines about steps the app does not count are ignored" || bad "  progress lines about steps the app does not count are ignored"
+# (next release) A wiki already on this Mac: which screen follows which, what the
+# engine is told, the menu's new stop, and the defaults.
+grep -q "^logic: ok: adopt: with a wiki found, the check-up offers it before the name question" "$WORK/logic.txt" && grep -q "^logic: ok: adopt: on a first opening with no wiki found, the check-up goes on to the name, as before" "$WORK/logic.txt" && grep -q "^logic: ok: adopt: and --stop-old-actions only when the owner left it on" "$WORK/logic.txt" && grep -q "^logic: ok: adopt: the corner menu holds Use a different wiki, once, by its own name" "$WORK/logic.txt" && ok "  a wiki already on this Mac is offered, and taken on, by the engine's own answers" || bad "  a wiki already on this Mac"
 # (v0.9.1) The three that stop a refused commit reading as success. This layer —
 # the progress protocol between the scripts and the app — was the one nothing
 # tested, which is how the fault reached a release.
@@ -332,7 +461,7 @@ grep -q "^logic: ok: the receipt names what landed and where, and what to do nex
 grep -q "^logic: ok: and not one of them names an assistant the wiki is not for" "$WORK/logic.txt" && grep -q "^logic: ok: the receipt's button is Done when something landed and Carry on when nothing did" "$WORK/logic.txt" && ok "  not one refusal names an assistant the wiki is not for, and the receipt's button is asked of the screen itself" || bad "  the refusals must not name the wrong assistant"
 # And the receipt says the very words the pack's own instructions say, so the
 # screen and the wiki's own HOW-TO cannot drift apart.
-grep -qF "Process the new files in raw/." "$here/../../vault-template/raw/HOW-TO-ADD-CONTENT.md" && grep -qF 'static let nextStep = "process the new files in raw/"' "$here/../Sources/Moblee/Inbox.swift" && ok "  in the same words vault-template/raw/HOW-TO-ADD-CONTENT.md tells the owner to say" || bad "  the receipt and the pack's own instructions say the same words"
+grep -qF "Process the new files in raw/." "$here/../../vault-template/raw/HOW-TO-ADD-CONTENT.md" && grep -qF 'static let nextStep = "Process the new files in raw/."' "$here/../Sources/Moblee/Inbox.swift" && ok "  in the same words vault-template/raw/HOW-TO-ADD-CONTENT.md tells the owner to say" || bad "  the receipt and the pack's own instructions say the same words"
 # (v0.9.5) "Read it to me", beside every block of words rather than beside the
 # big sentence alone. There was ONE listen control in the whole app and it read
 # the headline; the cards, the tiles and their reasons, the check-up's findings,
@@ -520,147 +649,11 @@ mkdir -p "$WORK/downloads2"; cp -R "$APP" "$WORK/downloads2/Moblee.app"; echo "k
 grep -q "^self-drive: already there" "$WORK/move-again.txt" && [[ -f "$MOVED/Contents/kept-marker.txt" && -x "$WORK/downloads2/Moblee.app/Contents/MacOS/Moblee" && "$(ls "$PBIN" | wc -l | tr -d ' ')" == "2" ]] && ok "  the same Moblee opened again from Downloads uses the one in Applications and copies nothing over it" || bad "  an equal version is not copied over the one in Applications (see $WORK/move-again.txt)"
 }
 
-# --- every screen, with the real window ---------------------------------------
-# Started the way Finder starts an app (through `open`), because macOS only
-# lets an app take the front when it was opened that way. Started as a bare
-# program from this script it stays behind whatever the person at the Mac is
-# using, its window is never the key window, and its clicks on the screens'
-# own controls go nowhere, which reads as two dozen failures that are not the
-# app's. `open` does not pass the app's exit code on, so the walk's last line
-# is what says whether it passed.
-# (v0.9.5) With a time limit on it. `open -n -W` waits for ever, and on this Mac
-# the walk hangs outright now and then: the app starts, draws nothing, writes not
-# one byte, and never exits. Without a limit the whole test simply stops, with no
-# word of why; and the app it leaves running holds the window server in a state
-# where the NEXT run's drawing dies part way through, so one hang quietly spoils
-# every run after it until somebody notices and ends the process by hand. Four
-# minutes is about four times the walk's usual length. A hang is now a named
-# failure and the process is ended, so the run after it starts clean.
-drive_limit=240
-open -n -W -a "$APP" --env MOBLEE_PRACTICE=1 --stdout "$WORK/drive.txt" --stderr "$WORK/drive.txt" \
-     --args --home "$WORK/home-drive" --self-drive --latest 99.0.0 &
-drive_waiter=$!
-drive_hung=0
-waited=0
-while kill -0 "$drive_waiter" 2>/dev/null; do
-  if [[ $waited -ge $drive_limit ]]; then drive_hung=1; break; fi
-  sleep 2; waited=$((waited+2))
-done
-if [[ $drive_hung -eq 1 ]]; then
-  # The app itself, not `open`: ended by the exact bundle it was started from, so
-  # no other Moblee on this Mac is touched.
-  pkill -f "^$APP/Contents/MacOS/Moblee " 2>/dev/null || true
-  kill "$drive_waiter" 2>/dev/null || true
-  sleep 2
-  # Not counted as a failure here: the checks below read drive.txt, find nothing
-  # in it and report every one of them, which is the count the summary needs.
-  # This only says WHY they are all about to fail.
-  echo ""
-  echo "HUNG     the live-window walk did not start within ${drive_limit}s and was ended."
-  echo "         It wrote $(wc -c < "$WORK/drive.txt" | tr -d ' ') bytes. This comes and goes on this Mac and is not a"
-  echo "         fault in the app: run the test again. The checks below all fail for this one"
-  echo "         reason. If it hangs twice running: pgrep -fl Moblee, and end anything left."
-  echo ""
-fi
-wait "$drive_waiter" 2>/dev/null || true
-if grep -q "^self-drive: every screen opened, the install finished" "$WORK/drive.txt" && ! grep -q "^self-drive: FAILED" "$WORK/drive.txt"; then RC=0; else RC=1; fi
-if grep -q "^self-drive: NOT RUN" "$WORK/drive.txt"; then
-  echo ""
-  echo "NOT RUN  the live-window walk: macOS would not let the test window come to the front,"
-  echo "         because another app was being used. This is not a pass and not a fault in the"
-  echo "         app. Run the test again when nobody is using the Mac. ($WORK/drive.txt)"
-  echo ""
-  echo "$PASS passed, $FAIL failed, and the live-window walk was not run. Screens and outputs are in $WORK"
-  exit 3
-fi
-[[ $RC -eq 0 ]] && ok "the real window opens every screen and finishes an install" || bad "the real window opens every screen and finishes an install (exit $RC; see $WORK/drive.txt)"
-for s in welcome check-up name assistant build hand-off home; do
-  grep -q "^self-drive: $s" "$WORK/drive.txt" && ok "  reached: $s" || bad "  reached: $s"
-done
-grep -q "^self-drive: ok: Return moves on exactly one screen, to the question of which assistant" "$WORK/drive.txt" && grep -q "^self-drive: ok: nothing is chosen for the owner beforehand" "$WORK/drive.txt" && grep -q "^self-drive: ok: tapping the Claude card answers the question" "$WORK/drive.txt" && ok "the question of which assistant appears after the name, with nothing chosen beforehand, and a tap on Claude answers it" || bad "the question of which assistant appears after the name and a tap answers it"
-grep -q "^self-drive: ok: the answer went to the installer as --assistant claude" "$WORK/drive.txt" && [[ "$(tr -d '[:space:]' < "$WORK/home-drive/.config/moblee/assistant" 2>/dev/null)" == "claude" ]] && grep -q "assistant: claude" "$WORK/home-drive/.config/moblee/install-diary.txt" 2>/dev/null && ok "  --assistant claude reached the installer, which kept it on record and noted it in the diary" || bad "  --assistant claude reached the installer"
-grep -q "^self-drive: ok: an install for Claude asks for no Trust step" "$WORK/drive.txt" && [[ ! -e "$WORK/home-drive/.codex" && ! -e "$WORK/home-drive/.config/moblee/trust-pending" ]] && ok "  an install for Claude puts nothing of ChatGPT's on the Mac and asks for no Trust step" || bad "  an install for Claude asks for no Trust step"
-grep -q "^self-drive: ok: at home the wiki is known to be for Claude, and an update would ask nothing" "$WORK/drive.txt" && ok "  at home the choice is read from the record, so an update would ask nothing" || bad "  at home the choice is read from the record"
-# (v0.9.4) The whole install from the keyboard, on the real window. "Which
-# assistant?" is the screen nobody can skip — Next is greyed out until one of
-# the three cards is chosen — and the cards took no keyboard at all, so without
-# macOS's own Full Keyboard Access an owner who cannot use a mouse could not
-# finish the install.
-grep -q "^self-drive: ok: Tab alone reaches one of the three cards" "$WORK/drive.txt" && grep -q "^self-drive: ok: and Space alone answers the question" "$WORK/drive.txt" && grep -q "^self-drive: ok: and Space alone changes the answer" "$WORK/drive.txt" && ok "the three assistant cards are reached by Tab and answered by Space, with no mouse at all" || bad "the assistant cards from the keyboard"
-grep -q "^self-drive: ok: Tab reaches the way back" "$WORK/drive.txt" && grep -q "^self-drive: ok: and Space alone goes back one screen" "$WORK/drive.txt" && ok "  and the way back, on every screen that has one, is reached by Tab and pressed by Space" || bad "  the way back from the keyboard"
-grep -q "^self-drive: ok: the name box is reached without a mouse" "$WORK/drive.txt" && grep -q "^self-drive: ok: and neither does Return, which is what presses it when it is live" "$WORK/drive.txt" && ok "  the name box takes the keyboard without a mouse, and Return does nothing on a greyed-out Next" || bad "  the name box from the keyboard"
-grep -q "^self-drive: ok: every screen of the install can be got past with the keyboard alone" "$WORK/drive.txt" && ok "  so the whole install — welcome, check-up, name, which assistant, promise, build — can be finished from the keyboard alone" || bad "  the whole install from the keyboard alone"
-grep -q "^self-drive: tiles waiting: trips, videos" "$WORK/drive.txt" && ok "home screen shows the two things agreed with Claude" || bad "home screen shows the two things agreed with Claude"
-# (v0.9.4) The keyboard alone, on the real window. The tile buttons and the
-# quiet "Not now" could be worked by the mouse and by nothing else, which shut
-# out anybody who cannot use one.
-grep -q "^self-drive: ok: Tab alone reaches a tile's button" "$WORK/drive.txt" && grep -q "^self-drive: ok: and Space alone presses it" "$WORK/drive.txt" && ok "Tab reaches a tile's own button and Space presses it, with no mouse at all" || bad "the keyboard reaches and presses a tile's button"
-# (v0.9.5) The new listen controls, on the real window, with the keyboard alone.
-# Everything a picture file cannot show: that Tab really reaches one, that Space
-# really starts it, that starting a second really stops the first, and that
-# leaving the screen really stops it. A test cannot hear, so what is read is
-# which control the app says is speaking.
-grep -q "^self-drive: ok: nothing has spoken on the welcome screen" "$WORK/drive.txt" && grep -q "^self-drive: ok: through the whole install and home again, nothing has spoken by itself" "$WORK/drive.txt" && ok "on the real window, the whole install and the home screen go by without one word being spoken unasked" || bad "  nothing speaks unasked on the real window"
-grep -q "^self-drive: ok: Tab alone reaches the one read-aloud in the corner" "$WORK/drive.txt" && grep -q "^self-drive: ok: and Space alone starts it reading the whole screen, every card in it" "$WORK/drive.txt" && ok "  Tab reaches the corner's one read-aloud and Space starts it reading every card, with no mouse at all" || bad "  the corner's read-aloud from the keyboard"
-grep -q "^self-drive: ok: and pressing it again stops it" "$WORK/drive.txt" && grep -q "^self-drive: ok: and it starts again" "$WORK/drive.txt" && grep -q "^self-drive: ok: leaving the screen stops it reading" "$WORK/drive.txt" && ok "  pressing it again stops it, and leaving the screen stops it" || bad "  stopping the read-aloud on the real window"
-# (v0.9.5) The tab order, counted on the real window. v0.9.4's whole point was
-# that every control can be reached by Tab; a listen control beside every block
-# of words is exactly the change that could turn three presses into twenty.
-grep -q "^self-drive: ok: the keyboard crosses the busiest screen in twenty presses or fewer" "$WORK/drive.txt" && grep -q "^self-drive: ok: and every tile's own button, the read-aloud, the menu and Add more are on that round" "$WORK/drive.txt" && grep -q "^self-drive: ok: with one listening control on the whole round" "$WORK/drive.txt" && ok "  and the keyboard crosses the home screen in a handful of presses, with every control on the round" || bad "  the tab order on the home screen"
-# (v0.9.5) The round is walked from its very first control, not from wherever
-# "Bigger text" happens to sit in it: Tab stops at the end rather than coming
-# round again, so starting at that control measured the part of the round after
-# it and called it the whole. And the real round is required to be EXACTLY the
-# list the screen itself says it has, in that order, so neither can drift.
-grep -q "^self-drive: ok: and the keyboard's real round is exactly the round the screen says it has, in that order" "$WORK/drive.txt" && ok "  and on the real window the round is the very order the screen says" || bad "  the real tab order, measured from its first control"
-grep -q "^self-drive: ok: Tab alone reaches the corner menu" "$WORK/drive.txt" && grep -q "^self-drive: ok: and every control the menu says it holds is drawn in it" "$WORK/drive.txt" && grep -q "^self-drive: ok: and while it is open the keyboard stays inside it" "$WORK/drive.txt" && grep -q "^self-drive: ok: and Escape closes it" "$WORK/drive.txt" && ok "  (0.16.0) the corner menu opens from the keyboard, holds every control it says, keeps the keyboard inside it, and Escape closes it" || bad "  the corner menu on the real window"
-grep -q "^self-drive: ok: and it opens on For you" "$WORK/drive.txt" && grep -q "^self-drive: ok: and Space opens it in place" "$WORK/drive.txt" && grep -q "^self-drive: ok: and Space again closes it" "$WORK/drive.txt" && grep -q "^self-drive: ok: Return presses Done, which puts the owner back on the home screen" "$WORK/drive.txt" && ok "  (0.16.0) Add more opens on For you, a group and a row open from the keyboard, and Return is Done" || bad "  Add more's two panes on the real window"
-grep "^self-drive: the keyboard goes round the home screen in this order" "$WORK/drive.txt" | sed 's/^/      /'
+# --- every screen, walked off screen: see walk_checks, near the top ----------
+walk_checks
+# (stage 4) What the old walk's section also read from the logic checks,
+# kept here: it needs the logic checks' output, which --walk-only has not.
 grep -q "^logic: ok: each tile's own buttons are named, so the keyboard and the walk can find them" "$WORK/logic.txt" && grep -q "^logic: ok: each thing the Mac still needs has a named Get button, for the keyboard and for the walk" "$WORK/logic.txt" && ok "  and every small button in the app has a name the keyboard ring and the walk can find it by" || bad "  the names the keyboard finds the small buttons by"
-grep -q "^self-drive: ok: Escape does what Not now does" "$WORK/drive.txt" && grep -q "^self-drive: ok: Escape presses nothing where there is no Not now" "$WORK/drive.txt" && ok "  Escape is \"Not now\" where there is one, and presses nothing where there is not" || bad "  Escape on the real window"
-# (v0.9.6) The example wiki, on the real window, from the keyboard alone. The
-# links on a page are drawn as buttons under it as well as as coloured words
-# inside it, because an inline link in wrapping text takes no keyboard focus on
-# macOS at all — so an owner who cannot use a mouse could not follow one. That,
-# and where the way out goes, are what this measures; everything else about the
-# example is checked without a window above.
-grep -q "^self-drive: ok: Tab alone reaches the way into the example wiki" "$WORK/drive.txt" && grep -q "^self-drive: ok: and Space alone opens it, on the page it opens on and not on the catalogue" "$WORK/drive.txt" && ok "the way into the example wiki is reached by Tab and opened by Space, on its welcome page" || bad "  the way into the example wiki, from the keyboard"
-grep -q "^self-drive: ok: Tab alone reaches a link on the page" "$WORK/drive.txt" && grep -q "^self-drive: ok: and Space alone follows it to that page" "$WORK/drive.txt" && ok "  and a link on a page is reached by Tab and followed by Space, with no mouse at all" || bad "  following a link in the example from the keyboard"
-grep -q "^self-drive: ok: Tab reaches the way back inside the example" "$WORK/drive.txt" && grep -q "^self-drive: ok: and Space alone goes back to the page before, not back through the install" "$WORK/drive.txt" && grep -q "^self-drive: ok: Tab reaches the list of every page" "$WORK/drive.txt" && ok "  back inside the example goes back a page and never a screen of the install, and the list of every page opens" || bad "  back, and the list of pages, on the real window"
-grep -q "^self-drive: ok: nothing spoke inside the example unasked" "$WORK/drive.txt" && grep -q "^self-drive: ok: and the way out puts an owner back on the home screen they came from" "$WORK/drive.txt" && ok "  nothing speaks inside the example unasked, and the way out goes back to the home screen" || bad "  leaving the example on the real window"
-grep -q "^self-drive: ok: Tab reaches Bigger text" "$WORK/drive.txt" && grep -q "^self-drive: ok: the words can be brought back to normal by the keyboard alone" "$WORK/drive.txt" && grep -q "^self-drive: ok: and Space makes the words bigger" "$WORK/drive.txt" && grep -q "^self-drive: ok: a third press puts the words back to normal" "$WORK/drive.txt" && ok "  Bigger text is reached and pressed by the keyboard, and goes round its three sizes" || bad "  Bigger text by the keyboard"
-# (v0.9.4) The window itself: fixed at 720 by 520 with no way to make it, or
-# the words in it, any bigger at all.
-grep -q "^self-drive: ok: the window grows with the words" "$WORK/drive.txt" && grep -q "^self-drive: ok: and the window with them" "$WORK/drive.txt" && grep -q "^self-drive: ok: a window made bigger still draws its screens, with the big button in the middle" "$WORK/drive.txt" && grep -q "^self-drive: ok: and it can never be made smaller than 720 by 520" "$WORK/drive.txt" && ok "the window can be made bigger, grows with the words, keeps its layout centred, and never goes below 720 by 520" || bad "the window's sizes on the real window"
-# (v0.9.4) And the other order, which nothing had ever tried: the owner sizes
-# the window first and THEN presses "Bigger text". The second press used to
-# take the window back to the size the words alone want, and the third to 720
-# by 520, throwing away the size the owner had chosen.
-grep -q "^self-drive: ok: and a window the owner sized is never made smaller by it" "$WORK/drive.txt" && grep -q "^self-drive: ok: nor by the second press, which is where the owner's size used to go" "$WORK/drive.txt" && grep -q "^self-drive: ok: and the words coming back down bring the window back to exactly the size the owner left it" "$WORK/drive.txt" && ok "  a window the owner sized themselves survives every press of Bigger text, and comes back to exactly their size" || bad "  an owner-sized window through the three text sizes"
-# (v0.9.4) The Terminal explanation, one picture at a time, on the real window.
-grep -q "^self-drive: ok: nothing is handed over on the first picture" "$WORK/drive.txt" && grep -q "^self-drive: ok: Next stays on the explanation and hands nothing over" "$WORK/drive.txt" && grep -q "^self-drive: ok: Back goes to the picture before, and still hands nothing over" "$WORK/drive.txt" && grep -q "^self-drive: ok: still nothing is handed over on the way through the three" "$WORK/drive.txt" && ok "the Terminal explanation is walked one picture at a time, forwards and back, and opens nothing until the last of the three" || bad "the Terminal explanation one picture at a time"
-# (v0.9.3) Walked with --latest 99.0.0 standing in for GitHub.
-grep -q "^self-drive: an install looked for a newer Moblee: false" "$WORK/drive.txt" && grep -q "^self-drive: ok: at home, a newer Moblee is offered, and the install before it never looked" "$WORK/drive.txt" && ok "  a newer Moblee is never looked for during an install, and is offered at home" || bad "  a newer Moblee: not during an install, offered at home"
-grep -q "^self-drive: ok: the line is in the menu, with Install and Not now" "$WORK/drive.txt" && grep -q "^self-drive: ok: Not now takes the line away, and the version is remembered" "$WORK/drive.txt" && grep -q "^self-drive: ok: and the same version is not offered again" "$WORK/drive.txt" && ok "  the line is on the real window, its Not now works when clicked, and the version stays away" || bad "  the newer-Moblee line on the real window"
-grep -q "^self-drive: trips ended: .*done" "$WORK/drive.txt" && [[ -f "$WORK/home-drive/.claude/skills/trips/SKILL.md" ]] && ok "pressing Add on a quiet item adds it (the skill is really there)" || bad "pressing Add on a quiet item adds it"
-grep -q "^self-drive: videos ended: .*handedOver" "$WORK/drive.txt" && [[ -x "$WORK/home-drive/Library/Application Support/Moblee/run/add-videos.command" ]] && ok "a Terminal item is explained, then handed over as a command file" || bad "a Terminal item is explained, then handed over as a command file"
-CMD="$WORK/home-drive/Library/Application Support/Moblee/run/add-videos.command"
-grep -q "^if python3 scripts/moblee-setup.py --only videos --yes; then$" "$CMD" && ok "the command file runs the pack's own checklist for that one item, without asking 'Start now?' a third time" || bad "the command file runs the pack's own checklist for that one item"
-bash -n "$CMD" 2>/dev/null && grep -q 'kill -9 "\$PPID"' "$CMD" && grep -q 'Apple_Terminal' "$CMD" && grep -q 'opened_for_this" = yes' "$CMD" && grep -q 'That did not finish' "$CMD" && ok "the command file is sound, and ends Terminal's own shell before it can print 'Deleting expired sessions'" || bad "the command file is sound and silences Terminal's closing lines"
-grep -q "^self-drive: ok: the three cards are the pack's own" "$WORK/drive.txt" && ok "the Google tile says where to go, what to switch on by name, and how to tell it worked" || bad "the Google tile's three cards"
-grep -q "^self-drive: google ended: .*done" "$WORK/drive.txt" && grep -q '"item:google@2026-09-20"' "$WORK/home-drive/.config/moblee/app-state.json" 2>/dev/null && ok "clicks inside Claude are finished by the owner pressing Done, and it stays done" || bad "a clicks item can be marked done"
-[[ "$(ls "$WORK/home-drive/Library/Application Support/Moblee/run/" | wc -l | tr -d " ")" == "1" ]] && ok "no other command file was written" || bad "no other command file was written"
-POINTS_AT="$(cat "$WORK/home-drive/.config/moblee/package-path" 2>/dev/null)"
-grep -q "^self-drive: the note of where Moblee is was put right: true" "$WORK/drive.txt" && [[ -f "$POINTS_AT/scripts/moblee-doctor.py" ]] && ok "a stale note of where the Moblee folder is gets put right by the app, so the check-up compares with the right copies" || bad "a stale note of where the Moblee folder is gets put right by the app"
-( cd "$WORK/home-drive" && HOME="$WORK/home-drive" /usr/bin/python3 "$POINTS_AT/scripts/moblee-doctor.py" > "$WORK/doctor-after.txt" 2>&1 )
-grep -q "^self-drive: stale guard repaired: true" "$WORK/drive.txt" && cmp -s "$WORK/home-drive/.claude/hooks/bash-guard.py" "$POINTS_AT/safety/bash-guard.py" && ! grep -q "F02\|F23" "$WORK/doctor-after.txt" && ok "a guard that is on but older is noticed, Repair (really pressed) brings it level, and the check-up then has no complaint about the guard or the skills" || bad "a stale guard is noticed and repaired (see $WORK/doctor-after.txt)"
-# (v0.9.4) The Repair above was really pressed, on the real window, against the
-# real scripts. It must now be in the install diary: that it started, what it
-# found, what the two scripts said, and how it ended. And still no owner's name,
-# the wiki's folder name among them ("Tom Wiki").
-DIARY="$WORK/home-drive/.config/moblee/install-diary.txt"
-grep -q "^.*  --- Moblee repair ---$" "$DIARY" 2>/dev/null && grep -q "repair: started; pack version" "$DIARY" && grep -q "repair: what looked wrong: the delete guard is an older copy" "$DIARY" && ok "a Repair writes itself into the install diary: that it started, and what looked wrong" || bad "a Repair writes itself into the install diary (see $DIARY)"
-grep -q "repair: the safety layer: done" "$DIARY" 2>/dev/null && grep -q "repair: Moblee's skills: done" "$DIARY" && grep -q "^.*      | " "$DIARY" && grep -q "repair: ended; nothing is still wrong" "$DIARY" && ok "  with what each of the two scripts replaced, and how the repair ended" || bad "  what the repair replaced, and how it ended"
 # (v0.9.4) The diary is the one file an owner is told is safe to send when they
 # need help, and it must never name a fault that was looked for and not found:
 # a script that exits non-zero over a Mac the check afterwards finds nothing
@@ -679,75 +672,12 @@ grep -q "^logic: ok: a Moblee half-way through a repair refuses to close, exactl
 grep -q "^logic: ok: a Moblee part-way through putting a dropped file in the wiki refuses to close too" "$WORK/logic.txt" && grep -q "^logic: ok: and two drops at once are still busy when the first of them ends" "$WORK/logic.txt" && grep -q "^logic: ok: and the moment the last drop has landed it lets itself be closed again" "$WORK/logic.txt" && ok "  a drop still copying is work that must not be cut off, and two at once are counted rather than flagged" || bad "  a drop in flight is busy work"
 grep -q "^logic: ok: an update cannot start while a dropped file is still being copied into the wiki" "$WORK/logic.txt" && grep -q "^logic: ok: nor a repair, which runs the same scripts over the same wiki" "$WORK/logic.txt" && grep -q "^logic: ok: and the moment the drop has landed, Update works again" "$WORK/logic.txt" && ok "  so neither an update nor a repair can start underneath a drop, and both work again the moment it has landed" || bad "  an update or a repair must not start under a drop"
 grep -q "^logic: ok: but a drop does not make another drop wait, which is what two quick drops are" "$WORK/logic.txt" && ok "  and a drop never makes another drop wait, which is what two files let go over the Dock icon a moment apart are" || bad "  a drop must not refuse another drop"
-! grep -q "Tom" "$DIARY" 2>/dev/null && ok "  and no owner's name in any of it, not even through the wiki's folder name" || bad "  the repair's diary lines hold no name"
-# (v0.9.4) The live failure of 24 September, end to end with the real scripts:
-# a skill an earlier Moblee left is recognised and really put back, and a skill
-# that matches no Moblee pack is named instead, and left exactly as it was.
-grep -q "^self-drive: ok: a skill an earlier Moblee left is a repair this app can make, and is never called the owner's" "$WORK/drive.txt" && grep -q "^self-drive: ok: and pressing Repair really puts this Moblee's own copy back" "$WORK/drive.txt" && grep -q "^self-drive: an earlier Moblee's copy of a skill was recognised and put back: true" "$WORK/drive.txt" && ok "a skill an earlier Moblee left is recognised as Moblee's and Repair (really pressed) puts it back" || bad "a skill an earlier Moblee left is recognised and put back"
-grep -q "^self-drive: ok: a skill matching no Moblee pack is named, and no repair is offered for it" "$WORK/drive.txt" && grep -q "^self-drive: the owner's own skill was named and left exactly as it was: true" "$WORK/drive.txt" && grep -q "^self-drive: and the skills are settled again afterwards: true" "$WORK/drive.txt" && ok "  and a skill that is nobody's of Moblee's is named, never replaced, and never offered a repair that cannot succeed" || bad "  a skill that is not Moblee's is named and left alone"
-grep -q "^self-drive: ok: Not now sets a repair about differing copies aside" "$WORK/drive.txt" && ok "Not now sets aside a repair that is only about copies differing, so an owner is never shut out of their tiles" || bad "Not now on a repair about differing copies"
-grep -q "^self-drive: a wiki newer than this app is left alone .*: true" "$WORK/drive.txt" && ok "an old Moblee opened on a wiki a NEWER Moblee made offers no repair with its older guard and skills, and leaves the note of where Moblee is alone" || bad "an old app must never 'repair' a newer wiki with older copies"
-grep -q "^self-drive: skill gym-log ended: .*done" "$WORK/drive.txt" && [[ -f "$WORK/home-drive/.claude/skills/gym-log/.made-for-you" && ! -L "$WORK/home-drive/.claude/skills/gym-log" ]] && ok "a skill Claude drafted is shown, then added as ordinary files" || bad "a skill Claude drafted is shown, then added as ordinary files"
-grep -q "^self-drive: skill sneaky: .*blocked" "$WORK/drive.txt" && [[ ! -e "$WORK/home-drive/.claude/skills/sneaky" ]] && ok "a drafted skill that is a link to outside the wiki is refused" || bad "a drafted skill that is a link to outside the wiki is refused"
-grep -q "^self-drive: skill brain: .*blocked" "$WORK/drive.txt" && grep -q "brain untouched: true" "$WORK/drive.txt" && ok "a drafted skill wearing a Moblee skill's name is refused, and the real one is untouched" || bad "a drafted skill wearing a Moblee skill's name is refused"
-grep -q "nothing smuggled: true" "$WORK/drive.txt" && [[ ! -e /tmp/moblee-pwned ]] && ok "a request with a command or a path in its key makes no tile and runs nothing" || bad "a request with a command or a path in its key makes no tile and runs nothing"
-# (v0.9.4) The real window, mirrored, as a Mac whose own language is read right
-# to left draws it. A short walk of its own, because what it has to prove is
-# where things are and not what they do: nothing is clicked or typed, so it does
-# not matter whether macOS lets the window come to the front. Started through
-# `open` for the same reason the walk above is — started as a bare program from
-# this script the app makes no window at all.
-mkdir -p "$WORK/home-rtl"
-open -n -W -a "$APP" --env MOBLEE_PRACTICE=1 --stdout "$WORK/drive-rtl.txt" --stderr "$WORK/drive-rtl.txt" \
-     --args --home "$WORK/home-rtl" --rtl --self-drive
-grep -q "^self-drive: mirrored: every side that means something is the right way round" "$WORK/drive-rtl.txt" && ! grep -q "^self-drive: FAILED" "$WORK/drive-rtl.txt" && ok "the real window, mirrored, puts every side that means something the right way round" || bad "the mirrored window (see $WORK/drive-rtl.txt)"
-grep -q "^self-drive: ok: mirrored: the way back sits on the side the reading starts from, which is the right one" "$WORK/drive-rtl.txt" && grep -q "^self-drive: ok: mirrored: Bigger text sits in the top corner the reading ends at, which is the left one" "$WORK/drive-rtl.txt" && grep -q "^self-drive: ok: mirrored: and the big button is still in the middle" "$WORK/drive-rtl.txt" && ok "  back on the right, Bigger text on the left, the big button still in the middle" || bad "  where the controls sit on a mirrored window"
-grep -q "^self-drive: ok: mirrored: an Arabic name makes a wiki folder called after it, with nothing invisible in it" "$WORK/drive-rtl.txt" && ok "  and an Arabic name still makes the wiki folder it is called after" || bad "  an Arabic name on a mirrored window"
-# And the same two sides read the other way round on the unmirrored window, in
-# the walk above, so both directions are looked at on a real window.
-grep -q "^self-drive: ok: the way back sits on the side the reading starts from, which is the left one" "$WORK/drive.txt" && grep -q "^self-drive: ok: and Bigger text sits in the top corner the reading ends at, which is the right one" "$WORK/drive.txt" && ok "  and the other way round on the window that is not mirrored" || bad "  where the controls sit on the window that is not mirrored"
-# (v0.9.4) A name typed in Arabic into the real box, on the real window. An
-# owner's Mac may be in English while their own name is not, and the box had
-# never once been given one.
-grep -q "^self-drive: ok: a name typed in Arabic reaches the name box exactly as typed" "$WORK/drive.txt" && grep -q "^self-drive: ok: and the wiki folder is called after it, with nothing invisible in the name" "$WORK/drive.txt" && ok "a name typed in Arabic reaches the real name box as typed, and names the wiki folder" || bad "a name typed in Arabic into the real name box"
 # (v0.9.4) And the wiki folder's name, which is the one instruction an owner has
 # to match against Finder. Told to stand on its own, "نور Wiki" was drawn
 # "Wiki نور" while Finder showed "نور Wiki"; a folder's name now takes the
 # direction of the line it sits in, which puts the name first, as Finder does.
 grep -q "^logic: ok: a wiki folder's name is left exactly as Finder will show it, with no invisible mark at all" "$WORK/logic.txt" && grep -q "^logic: ok: and the screens that send an owner to that folder put no mark in it either" "$WORK/logic.txt" && grep -q "^logic: ok: a name on its own still stands on its own, which is what settles the full stop after it" "$WORK/logic.txt" && ok "  a wiki folder's name is written the way Finder writes it, and a name on its own still stands on its own" || bad "  the wiki folder's name against Finder"
-# (v0.9.5) Something dropped on Moblee, on the real window, into the real wiki
-# the walk above really made. The receipt is drawn on the live screen and its
-# own button is really clicked; the Dock route goes through the very delegate
-# method macOS calls. What is not walked is macOS's own dragging, which wants a
-# hand on a trackpad: the piece between it and the app is checked in the logic
-# check above, against item providers of the shape macOS really sends.
-grep -q "^self-drive: ok: a file dropped on Moblee lands in the wiki's inbox, and the receipt is on the real window" "$WORK/drive.txt" && grep -q "^self-drive: ok: and the receipt's own button, really clicked, puts the owner back where they were" "$WORK/drive.txt" && grep -q "^self-drive: ok: which is the home screen they were on" "$WORK/drive.txt" && ok "a file dropped on the real window lands in the wiki's inbox, and its receipt is drawn and really pressed" || bad "a file dropped on the real window"
-# The Dock route is walked as macOS really works it: `open -a` asks Launch
-# Services to give the file to this running copy, which is the same Apple event
-# the Dock sends. (v0.9.5) A WindowGroup opens a SECOND window for a file given
-# to it from outside, so an owner who dropped a PDF on the icon was left with
-# two Moblee windows and the receipt on one of them; the count is checked here
-# so it cannot come back.
-grep -q "^self-drive: ok: a file dropped on the Dock icon lands the same way, with the same receipt" "$WORK/drive.txt" && grep -q "^self-drive: ok: and Moblee is still one window, not two" "$WORK/drive.txt" && ok "  and a file dropped on the Dock icon comes through Launch Services, lands the same way, and opens no second window" || bad "  the Dock route"
-# (v0.9.5) AND FOUR AT ONCE, which is what letting go of four scans over the
-# icon really is: one Apple event carrying four file URLs. The walk only ever
-# sent one file this way, and one file was the only case that worked. Four
-# together left exactly the first in the inbox and showed the owner a receipt
-# naming that one and saying it was in their wiki, so an owner told the drop had
-# worked stopped looking for the other three. `onOpenURL` is handed one URL at a
-# time; Moblee now takes the whole event itself.
-grep -q "^self-drive: ok: four files let go over the Dock icon at once all land, and the receipt says how many" "$WORK/drive.txt" && grep -q "^self-drive: ok: and it is ONE receipt for the whole drop, not one for each file" "$WORK/drive.txt" && grep -q "^self-drive: ok: and Moblee is still one window after four files at once" "$WORK/drive.txt" && ok "  and FOUR files let go over the Dock icon at once all land, under one receipt that says how many" || bad "  four files let go over the Dock icon at once"
-grep -q "^self-drive: ok: the same name dropped again gets a number, and the one already there is untouched" "$WORK/drive.txt" && ok "  the same name dropped twice gets a number, and the file already in the inbox is untouched" || bad "  a name already taken, on the real window"
-grep -q "^self-drive: ok: a folder dropped on Moblee is refused out loud, and nothing of it is copied in" "$WORK/drive.txt" && grep -q "^self-drive: ok: a drop while a wiki is being made is refused, and never half-lands" "$WORK/drive.txt" && ok "  a folder, and a drop into the middle of an install, are both refused on the real window" || bad "  the refusals on the real window"
-grep -q "^self-drive: ok: words dropped on Moblee become a dated note in the inbox that says where they came from" "$WORK/drive.txt" && ok "  and words dropped become a dated note in the inbox that says it was dropped, not written" || bad "  words dropped on the real window"
-grep -q "^self-drive: ok: a picture dropped with no file behind it becomes a dated picture in the inbox" "$WORK/drive.txt" && grep -q "^self-drive: ok: and that receipt is read the same way as a file's" "$WORK/drive.txt" && ok "  and a photo with no file behind it becomes a dated picture in the inbox, with the same receipt a file gets" || bad "  a photo dropped on the real window"
-grep -q "^self-drive: everything dropped is still exactly where the owner left it: true" "$WORK/drive.txt" && ok "  and after all of it, every original is still exactly where the owner left it, byte for byte" || bad "  the originals must be left exactly as they were"
-V2="$WORK/home-drive/Wiki/Tom Wiki"
-[[ -f "$V2/raw/Gym plan.md" && -f "$V2/raw/Gym plan 2.md" && -f "$V2/raw/Scan 1.pdf" && -f "$V2/raw/Together 1.pdf" && -f "$V2/raw/Together 4.pdf" && -f "$WORK/home-drive/what the owner has/Gym plan.md" ]] && ok "  the dropped files really are in the wiki's raw folder, and the originals really are still in theirs" || bad "  the dropped files are in raw/ and the originals are still where they were"
-cmp -s "$V2/raw/Gym plan.md" "$WORK/home-drive/what the owner has/Gym plan.md" && ok "  and the copy in the inbox is the same bytes as the original" || bad "  the copy in the inbox is the same bytes as the original"
-[[ -z "$(ls -A "$V2/raw" | grep '^\.moblee-incoming-')" ]] && ok "  with no half-made copy of Moblee's own left in the inbox" || bad "  no half-made copy is left in the inbox"
-grep -q "  drop: .* copied into the wiki's inbox" "$DIARY" && grep -q "drop: one thing was not taken: it is a folder" "$DIARY" && ok "  and each drop wrote its line in the install diary, saying how many landed" || bad "  the drops write their lines in the install diary"
-! grep -qi "Gym plan\|Scan 1\|Together \|Cold \|Dropped note\|Dropped picture\|what the owner has" "$DIARY" && ok "  with not one file name of what was dropped in it, because that is the owner's own content" || bad "  the diary must carry no name of what was dropped"
+
 # (v0.9.5) AND THE COLD ONE. Three files let go over the Dock icon of a Moblee
 # that is not open at all: macOS starts the app and hands it the event before
 # there is a window or a run to give them to, which is the route `Dropped`

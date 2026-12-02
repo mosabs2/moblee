@@ -15,18 +15,29 @@ import AVFoundation
 /// read the step from here. A view that draws anything sized says so, by
 /// holding this object, so that it is drawn again the moment the step changes;
 /// a screen whose words grew but whose cards did not would be worse than none.
+///
+/// (0.18.0, the Mac redesign) Five steps from normal to three quarters bigger
+/// again, made smaller and bigger by two controls in the toolbar and by
+/// Command-minus and Command-plus, as in Safari and Mail. Three steps that went
+/// round (Biggest wrapped to Normal) surprised owners who overshot. The size is
+/// carried to the rebuilt screens in the SwiftUI environment (`textScale`), so
+/// a view cannot forget to follow it; the screens not yet rebuilt still read
+/// `Theme.scale`, which stops at the old biggest (half as big again), the most
+/// they were ever laid out for.
 @MainActor
 final class TextSize: ObservableObject {
     enum Step: Int, CaseIterable, Identifiable {
-        case normal = 0, bigger, biggest
+        case normal = 0, littleBigger, bigger, muchBigger, largest
 
         var id: Int { rawValue }
 
         var scale: CGFloat {
             switch self {
             case .normal: return 1.00
+            case .littleBigger: return 1.12
             case .bigger: return 1.25
-            case .biggest: return 1.50
+            case .muchBigger: return 1.50
+            case .largest: return 1.75
             }
         }
 
@@ -34,15 +45,37 @@ final class TextSize: ObservableObject {
         var name: String {
             switch self {
             case .normal: return "Normal"
+            case .littleBigger: return "A little bigger"
             case .bigger: return "Bigger"
-            case .biggest: return "Biggest"
+            case .muchBigger: return "Much bigger"
+            case .largest: return "Biggest"
             }
         }
 
-        /// One press of "Bigger text" moves on one step, and round again from
-        /// the biggest, so one control is the whole of it: there is no second
-        /// button to find, and no way to get stuck at a size.
-        var next: Step { Step(rawValue: rawValue + 1) ?? .normal }
+        /// The largest step before 0.18.0, half as big again, and the most the
+        /// screens not yet rebuilt are drawn at. Kept by this name so that the
+        /// code written against the three steps still means what it meant.
+        static var biggest: Step { .muchBigger }
+
+        /// One step up or down, stopping at either end rather than going round.
+        var up: Step? { Step(rawValue: rawValue + 1) }
+        var down: Step? { Step(rawValue: rawValue - 1) }
+
+        /// What is kept in the owner's settings: the size in hundredths (100,
+        /// 112, 125, 150, 175). The three steps before 0.18.0 kept 0, 1 and 2,
+        /// which can never be mistaken for these, so the owner's choice is
+        /// carried over exactly, and a Moblee from before reads these as a
+        /// number it does not know, which it reads as normal (never refused).
+        var kept: Int { Int((scale * 100).rounded()) }
+
+        static func fromKept(_ value: Int) -> Step? {
+            switch value {
+            case 0: return .normal            // kept by a Moblee before 0.18.0
+            case 1: return .bigger
+            case 2: return .muchBigger
+            default: return allCases.first { $0.kept == value }
+            }
+        }
     }
 
     /// Moblee's own key, in Moblee's own settings. Nothing else kept there is
@@ -60,10 +93,14 @@ final class TextSize: ObservableObject {
 
     @Published var step: Step {
         didSet {
-            Theme.scale = step.scale
+            Theme.scale = Self.oldScreens(step)
             if !drawing { Self.write(step, to: Self.store) }
         }
     }
+
+    /// The size the screens not yet rebuilt are drawn at: the step, up to the
+    /// old biggest.
+    static func oldScreens(_ step: Step) -> CGFloat { min(step.scale, Step.biggest.scale) }
 
     /// Set only while a screen is being drawn to a picture file at a size
     /// nobody asked for (`--text-scale`): the kept choice is not touched.
@@ -72,7 +109,7 @@ final class TextSize: ObservableObject {
     private init() {
         let kept = Self.read(from: Self.store)
         step = kept
-        Theme.scale = kept.scale
+        Theme.scale = Self.oldScreens(kept)
     }
 
     /// No setting at all, or one written by some later Moblee that this one
@@ -80,10 +117,16 @@ final class TextSize: ObservableObject {
     /// owner reads are never left to a number that cannot be understood.
     static func read(from store: UserDefaults) -> Step {
         guard store.object(forKey: key) != nil else { return .normal }
-        return Step(rawValue: store.integer(forKey: key)) ?? .normal
+        return Step.fromKept(store.integer(forKey: key)) ?? .normal
     }
 
-    static func write(_ step: Step, to store: UserDefaults) { store.set(step.rawValue, forKey: key) }
+    static func write(_ step: Step, to store: UserDefaults) { store.set(step.kept, forKey: key) }
+
+    /// Command-plus, Command-minus and the two toolbar controls. Each moves one
+    /// step and stops at the end; neither goes round.
+    func bigger() { if let up = step.up { withAnimation(.easeOut(duration: 0.15)) { step = up } } }
+    func smaller() { if let down = step.down { withAnimation(.easeOut(duration: 0.15)) { step = down } } }
+    func actualSize() { if step != .normal { withAnimation(.easeOut(duration: 0.15)) { step = .normal } } }
 
     func drawAt(_ step: Step) {
         drawing = true
@@ -252,10 +295,72 @@ enum OwnWords {
     /// here, and does nothing, so that every name still goes through one place
     /// and the reason this one is left alone is written down beside it.
     static func asFinderShowsIt(_ folderName: String) -> String { folderName }
+
+    /// (stage 4b) A folder's name on its own, where nothing round it sets the
+    /// direction (the title bar, a piece of a path): held left to right, as
+    /// it reads inside Moblee's English sentences, so the same folder is
+    /// written one way everywhere ("نور Wiki", never "Wiki نور" in one place).
+    static func folderAlone(_ folderName: String) -> String {
+        folderName.isEmpty ? folderName : "\u{2066}" + folderName + pop
+    }
 }
 
 enum Theme {
-    static let accent = Color(red: 0.16, green: 0.38, blue: 0.86)
+    /// (0.18.0) Moblee's own blue, kept on every Mac rather than following the
+    /// Mac's accent colour (decided 1 December 2026), and the app's tint, so the
+    /// system's own controls wear it.
+    /// The same blue as always in light mode; a lighter one in dark mode, where
+    /// the old blue sat too dark on near-black; and a stronger one of each when
+    /// the owner has switched on Increase Contrast, as Apple asks of any colour
+    /// an app brings of its own.
+    static let blue = Color(nsColor: NSColor(name: NSColor.Name("MobleeBlue")) { appearance in
+        let c: (Double, Double, Double)
+        switch appearance.bestMatch(from: [.aqua, .darkAqua, .accessibilityHighContrastAqua,
+                                           .accessibilityHighContrastDarkAqua]) {
+        case .darkAqua?: c = (0.36, 0.58, 1.00)
+        case .accessibilityHighContrastAqua?: c = (0.06, 0.24, 0.66)
+        case .accessibilityHighContrastDarkAqua?: c = (0.56, 0.75, 1.00)
+        default: c = (0.16, 0.38, 0.86)
+        }
+        return NSColor(srgbRed: c.0, green: c.1, blue: c.2, alpha: 1)
+    })
+    static let accent = blue
+
+    /// (stage 4b) The main button's fill, and the numbered circles', which
+    /// carry white words. The same blue in light mode; in dark mode a deeper
+    /// one than `blue` (which is light, to be read as words on near-black), so
+    /// that the white on it clears 4.5 to 1 (about 5.1).
+    static let mainFill = Color(nsColor: NSColor(name: NSColor.Name("MobleeMainFill")) { appearance in
+        let c: (Double, Double, Double)
+        switch appearance.bestMatch(from: [.aqua, .darkAqua, .accessibilityHighContrastAqua,
+                                           .accessibilityHighContrastDarkAqua]) {
+        case .darkAqua?: c = (0.20, 0.40, 0.88)
+        case .accessibilityHighContrastAqua?: c = (0.06, 0.24, 0.66)
+        case .accessibilityHighContrastDarkAqua?: c = (0.10, 0.30, 0.78)
+        default: c = (0.16, 0.38, 0.86)
+        }
+        return NSColor(srgbRed: c.0, green: c.1, blue: c.2, alpha: 1)
+    })
+
+    /// (stage 4b) A main button that cannot be pressed yet: a neutral blue-grey
+    /// rather than a darker blue, which in dark mode passed for a live button.
+    static let mainFillOff = adaptive(light: (0.66, 0.70, 0.78), dark: (0.18, 0.23, 0.36))
+
+    /// (stage 4b) Words that say "not yet" (a row or tile still waiting its
+    /// turn): the system's secondary grey sank to about 3 to 1 on a dark card.
+    static let pendingText = adaptive(light: (0.40, 0.41, 0.45), dark: (0.62, 0.63, 0.67))
+
+    /// (stage 4b, dark review H1) Words in a picture file's sidebar. The
+    /// sidebar's own words are the system's label colours, which follow the
+    /// theme; in the window they are drawn with vibrancy, which the window
+    /// server blends, and a picture taken without it came out black on dark.
+    /// A picture therefore draws them in these, which follow the theme too
+    /// and need no blending.
+    static let ink = adaptive(light: (0.11, 0.11, 0.12), dark: (0.93, 0.93, 0.95))
+    static let inkSecondary = adaptive(light: (0.40, 0.41, 0.45), dark: (0.66, 0.67, 0.71))
+
+    /// (stage 4b) A sheet in dark mode stands a step above the window behind it.
+    static let sheet = adaptive(light: (0.96, 0.96, 0.97), dark: (0.17, 0.17, 0.19))
 
     /// Colours that carry words are darker in light mode and lighter in dark
     /// mode, so that small text on a card clears 4.5 to 1 either way. The
@@ -265,6 +370,9 @@ enum Theme {
     static let goodText = adaptive(light: (0.05, 0.42, 0.24), dark: (0.45, 0.86, 0.62))
     static let waitingText = adaptive(light: (0.62, 0.33, 0.00), dark: (1.00, 0.74, 0.35))
     static let badText = adaptive(light: (0.72, 0.10, 0.10), dark: (1.00, 0.55, 0.52))
+    /// (stage 4c, screens L4) The line that says why the main button is grey:
+    /// stronger than the system's secondary ink, which was about 4:1 in dark.
+    static let hintText = adaptive(light: (0.30, 0.30, 0.33), dark: (0.82, 0.82, 0.86))
 
     /// Cards sit on the window background. In dark mode the system's control
     /// background is almost the same black as the window, so cards get their
@@ -287,14 +395,10 @@ enum Theme {
         })
     }
 
-    static var background: some View {
-        ZStack {
-            Color(nsColor: .windowBackgroundColor)
-            LinearGradient(
-                colors: [accent.opacity(0.0), accent.opacity(0.10)],
-                startPoint: .top, endPoint: .bottom)
-        }
-    }
+    /// (0.18.0) The window's own background, plain, as a Mac app's is. The
+    /// blue wash behind the cards went with the redesign: content sits on the
+    /// window, and only the system's controls carry the glass.
+    static var background: some View { Color(nsColor: .windowBackgroundColor) }
 
     /// (v0.9.4) What every size in the app is multiplied by. It mirrors the
     /// step the owner has set in `TextSize`, and is kept here as a plain
@@ -319,10 +423,11 @@ enum Theme {
     static var leastWidth: CGFloat { pt(720) }
     static var leastHeight: CGFloat { pt(520) }
 
-    /// The strip along the top of every screen, which holds the practice badge
-    /// in the middle and "Bigger text" in the corner. The screen below it
-    /// starts where it ends, so nothing is ever drawn under either of them.
-    static var topStrip: CGFloat { pt(28) }
+    /// The strip along the top of every screen, which held the practice badge
+    /// in the middle and "Bigger text" in the corner. (0.18.0) Gone: the
+    /// window's own title bar and toolbar hold both now, and the screens are
+    /// drawn below them, so the strip takes no room at all.
+    static var topStrip: CGFloat { 0 }
 }
 
 /// The card every tile is drawn on.
@@ -413,12 +518,22 @@ struct KeyboardReachable: ViewModifier {
     var returnPresses = false
     /// (0.16.0) Takes the keyboard as it appears (the menu's first item).
     var takesFocus = false
+    /// (0.18.0) On one of the system's own buttons. When the owner has switched
+    /// on Keyboard navigation in System Settings, macOS takes Tab to that button
+    /// itself and draws its own ring, so this steps aside rather than adding a
+    /// second stop; with it off, as on most Macs, this is what Tab reaches.
+    var systemButton = false
     @FocusState private var focused: Bool
     @Environment(\.keyboardHeldByMenu) private var held
+    /// (0.18.0) A picture file is drawn in a real window, which hands the
+    /// keyboard to its first control; only the ring asked for is drawn there.
+    @Environment(\.stillPicture) private var still
+
+    private var stepsAside: Bool { systemButton && NSApp.isFullKeyboardAccessEnabled }
 
     func body(content: Content) -> some View {
         content
-            .focusable(!held)
+            .focusable(!held && !stepsAside)
             .focused($focused)
             .onKeyPress(.space) {
                 guard let press else { return .ignored }
@@ -437,7 +552,7 @@ struct KeyboardReachable: ViewModifier {
                 RoundedRectangle(cornerRadius: Theme.pt(corner) + 3, style: .continuous)
                     .strokeBorder(Theme.focusRing, lineWidth: 3)
                     .padding(-3)
-                    .opacity(focused || (Practice.on && FocusedControl.drawnRing == id) ? 1 : 0)
+                    .opacity((focused && !still) || (Practice.on && FocusedControl.drawnRing == id) ? 1 : 0)
                     .allowsHitTesting(false))
             .onChange(of: focused) { _, now in
                 if now {
@@ -455,41 +570,16 @@ struct KeyboardReachable: ViewModifier {
 extension View {
     func keyboardReachable(_ id: String, corner: CGFloat = 10,
                            press: (() -> Void)? = nil, returnPresses: Bool = false,
-                           takesFocus: Bool = false) -> some View {
+                           takesFocus: Bool = false, systemButton: Bool = false) -> some View {
         modifier(KeyboardReachable(id: id, corner: corner, press: press,
-                                   returnPresses: returnPresses, takesFocus: takesFocus))
+                                   returnPresses: returnPresses, takesFocus: takesFocus,
+                                   systemButton: systemButton))
     }
 }
 
-/// (v0.9.4) "Bigger text", in the top corner of every screen, once. One press
-/// makes every word on every screen a quarter bigger, a second press half as
-/// big again, a third puts it back; the window grows with it. The choice is
-/// kept, so an owner who needs bigger words sets it once and never again.
-struct BiggerTextButton: View {
-    @ObservedObject private var textSize = TextSize.shared
-
-    private func bigger() {
-        withAnimation(.easeOut(duration: 0.15)) { textSize.step = textSize.step.next }
-    }
-
-    var body: some View {
-        Button(action: bigger) {
-            HStack(spacing: Theme.pt(5)) {
-                Image(systemName: "textformat.size")
-                Text("Bigger text")
-            }
-            .font(Theme.font(12, .semibold))
-            .padding(.horizontal, Theme.pt(9)).padding(.vertical, Theme.pt(4))
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .foregroundStyle(Theme.accent)
-        .help("Make every word bigger. Press again for bigger still, and again to go back to normal.")
-        .accessibilityLabel("Bigger text")
-        .accessibilityValue(textSize.step.name)
-        .keyboardReachable("bigger-text", corner: 8, press: bigger)
-    }
-}
+/// (0.18.0) "Bigger text", which was a blue line in the top corner of every
+/// screen, is now the pair of text-size controls in the toolbar
+/// (`TextSizeControl`, in MacParts.swift), and Command-plus and Command-minus.
 
 /// (v0.9.5) Which of the Mac's own voices reads a piece of words.
 ///
@@ -661,8 +751,11 @@ struct Speech: Equatable {
     struct Piece: Equatable {
         let words: String
         let whose: Voices.Whose
+        /// (0.18.0) Which part of the screen these words belong to (a card's
+        /// name), so that the part being read can be outlined while it is.
+        var part: String? = nil
 
-        init(_ words: String, _ whose: Voices.Whose) {
+        init(_ words: String, _ whose: Voices.Whose, part: String? = nil) {
             // The invisible marks that let a name stand on its own in a written
             // sentence must never reach a voice; see `OwnWords`. A voice would
             // not say them, but they have no business in a string handed to the
@@ -672,7 +765,14 @@ struct Speech: Equatable {
                 .replacingOccurrences(of: OwnWords.pop, with: "")
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             self.whose = whose
+            self.part = part
         }
+    }
+
+    /// The same words, every piece of them said to belong to one part of the
+    /// screen. (0.18.0)
+    func part(_ name: String) -> Speech {
+        Speech(pieces: pieces.map { Piece($0.words, $0.whose, part: name) })
     }
 
     var pieces: [Piece]
@@ -754,6 +854,11 @@ final class Speaker: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
     /// every other one draws a speaker.
     @Published private(set) var speakingId: String?
 
+    /// (0.18.0) The part of the screen being read this moment (a card's name),
+    /// or nothing: the screen outlines that part while its words are said.
+    @Published private(set) var readingPart: String?
+    private var parts: [ObjectIdentifier: String] = [:]
+
     /// How many times the owner has asked for something to be read since the
     /// app opened. Nothing anywhere in the app starts a voice, so a screen that
     /// has been drawn, walked and left with this still at nought is the proof
@@ -787,9 +892,14 @@ final class Speaker: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
             utterance.voice = Voices.voice(for: piece.words, piece.whose)
             // A shade under the Mac's ordinary pace. Several of Moblee's owners
             // are older, and one would rather be told than read; the default
-            // rate is pitched at somebody skimming.
-            utterance.rate = AVSpeechUtteranceDefaultSpeechRate * 0.92
+            // rate is pitched at somebody skimming. (stage 2) That shade is
+            // Usual in Settings, where Slower and Faster can be chosen.
+            utterance.rate = ReadingPace.shared.rate
+            // (0.18.0) The self-drive walk presses Read to me for real, and must
+            // never be heard at the Mac it runs on: the words are read, at nought.
+            if SelfDrive.asked { utterance.volume = 0 }
             mine.insert(ObjectIdentifier(utterance))
+            if let part = piece.part { parts[ObjectIdentifier(utterance)] = part }
             synth.speak(utterance)
         }
     }
@@ -798,15 +908,27 @@ final class Speaker: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
     /// and by the screen itself going away.
     func stop() {
         mine.removeAll()
+        parts.removeAll()
         if synth.isSpeaking || synth.isPaused { synth.stopSpeaking(at: .immediate) }
         speakingId = nil
+        readingPart = nil
+    }
+
+    private func started(_ utterance: AVSpeechUtterance) {
+        guard mine.contains(ObjectIdentifier(utterance)) else { return }
+        let part = parts[ObjectIdentifier(utterance)]
+        if part != readingPart { readingPart = part }
     }
 
     private func finished(_ utterance: AVSpeechUtterance) {
         guard mine.remove(ObjectIdentifier(utterance)) != nil else { return }
-        if mine.isEmpty { speakingId = nil }
+        parts[ObjectIdentifier(utterance)] = nil
+        if mine.isEmpty { speakingId = nil; readingPart = nil }
     }
 
+    nonisolated func speechSynthesizer(_ s: AVSpeechSynthesizer, didStart u: AVSpeechUtterance) {
+        Task { @MainActor in self.started(u) }
+    }
     nonisolated func speechSynthesizer(_ s: AVSpeechSynthesizer, didFinish u: AVSpeechUtterance) {
         Task { @MainActor in self.finished(u) }
     }
@@ -888,6 +1010,8 @@ enum Headline {
 /// under the big button is not always a "not now": on the home screen it is
 /// "Open Claude", at the hand-off "What did Moblee make?", on the Trust screen
 /// "Later". Escape must press none of those.
+/// (stage 4b) The rebuilt screens follow `EscapeRule` in MacParts.swift, which
+/// is this rule widened to every button that only closes or cancels.
 enum QuietWords {
     static func escapeCancels(_ quietTitle: String?) -> Bool { quietTitle == "Not now" }
 }
@@ -944,6 +1068,12 @@ struct ScreenFrame<Picture: View>: View {
     /// something small but true to say (the home screen, when a settings file
     /// cannot be read). The picture gives up the room it takes.
     var subline: AnyView? = nil
+    /// (0.18.0) Whether Escape presses the quiet button. A screen rebuilt to the
+    /// Mac redesign says so itself, because Escape is the way out whatever the
+    /// way out is called; a screen not yet rebuilt says nothing, and keeps the
+    /// rule it was written against (Escape only on "Not now"), since its quiet
+    /// line is sometimes a side trip rather than a way out.
+    var quietCancels: Bool? = nil
     let action: () -> Void
     @ViewBuilder let picture: () -> Picture
 
@@ -951,6 +1081,18 @@ struct ScreenFrame<Picture: View>: View {
     @ObservedObject private var speaker = Speaker.shared
     @ObservedObject private var textSize = TextSize.shared
     @Environment(\.keyboardHeldByMenu) private var keyboardHeldByMenu
+
+    /// (0.18.0) What the toolbar's Read to me says on this screen: the
+    /// sentence, then the buttons by name. The small speakers beside the
+    /// screen's other words stay until the screen is rebuilt.
+    private var screenSpeech: Speech {
+        var said = Headline.speech(sentence: sentence, spoken: spoken, speech: speech)
+        var names = [buttonTitle]
+        if let secondTitle { names.append(secondTitle) }
+        if let quietTitle { names.append(quietTitle) }
+        said = said + Speech("Buttons: " + names.joined(separator: ", ") + ".")
+        return said
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -976,16 +1118,9 @@ struct ScreenFrame<Picture: View>: View {
                     // about the width it has always had, in the middle.
                     .frame(maxWidth: Theme.pt(600))
                     .accessibilityAddTraits(.isHeader)
-                // (v0.9.4) "Read it to me" is on every screen in the app, and
-                // an owner who cannot use a mouse is exactly the owner most
-                // likely to want it read to them; it had no way to the keyboard.
-                // (v0.9.5) It is now one of many on a screen rather than the
-                // only one, so it is the same control as the rest, drawn larger.
-                if !listenInCorner {
-                    ListenButton(id: "read-aloud",
-                                 speech: Headline.speech(sentence: sentence, spoken: spoken, speech: speech),
-                                 what: reads, size: 22)
-                }
+                // (0.18.0) The speaker that sat beside the sentence is the
+                // toolbar's Read to me now, on every screen, in one place; it
+                // reads `screenSpeech`.
             }
             .padding(.horizontal, Theme.pt(48))
             if let subline {
@@ -999,27 +1134,8 @@ struct ScreenFrame<Picture: View>: View {
                 .frame(height: Theme.pt(pictureHeight - (subline == nil ? 0 : 34)))
             Spacer(minLength: Theme.pt(10))
             HStack {
-                if showsBack {
-                    // (v0.9.6) Where back goes is the screen's own to say; the
-                    // install's screens say nothing and get the step before.
-                    let goBack = { speaker.stop(); (backAction ?? flow.back)() }
-                    Button(action: goBack) {
-                        // (v0.9.4) The arrow points the way back goes, which is
-                        // the other way once the layout is mirrored; see `Layout`.
-                        Image(systemName: Layout.backSymbol)
-                            .font(Theme.font(30))
-                            .frame(width: Theme.pt(44), height: Theme.pt(44))
-                    }
-                    .buttonStyle(.plain)
-                    .foregroundStyle(.secondary)
-                    .accessibilityLabel("Back")
-                    // (v0.9.4) Says where it really is, so the self-drive walk
-                    // can read which side of the big button it sits on — and,
-                    // since 26 September 2026, takes the keyboard like every
-                    // other control: the way back was a mouse-only arrow on
-                    // every screen that has one.
-                    .keyboardReachable("back", corner: 22, press: goBack)
-                }
+                // (0.18.0) The way back is in the toolbar, at its leading end,
+                // where a Mac puts it; see `.toolbar` below.
                 Button(action: { speaker.stop(); action() }) {
                     Text(buttonTitle)
                         .font(Theme.font(19, .semibold))
@@ -1058,10 +1174,6 @@ struct ScreenFrame<Picture: View>: View {
                     .keyboardReachable("second-button", corner: 16,
                                        press: { speaker.stop(); secondAction() })
                 }
-                if showsBack {
-                    // Balances the back arrow so the big button stays centred.
-                    Color.clear.frame(width: Theme.pt(44), height: Theme.pt(44))
-                }
             }
             Group {
                 if let quietTitle, let quietAction {
@@ -1073,7 +1185,7 @@ struct ScreenFrame<Picture: View>: View {
                     // owner who would rather be told than read had no way at all
                     // to find out which of them it was.
                     HStack(spacing: Theme.pt(6)) {
-                        QuietButton(title: quietTitle, cancels: QuietWords.escapeCancels(quietTitle),
+                        QuietButton(title: quietTitle, cancels: quietCancels ?? QuietWords.escapeCancels(quietTitle),
                                     action: { speaker.stop(); quietAction() })
                         if !listenInCorner {
                             ListenButton(id: "listen-quiet", speech: Speech(quietTitle),
@@ -1095,6 +1207,16 @@ struct ScreenFrame<Picture: View>: View {
         // there, a repair finishes — and a voice reading the screen the owner has
         // just left is a voice reading words that are no longer in front of them.
         .onDisappear { speaker.stop() }
+        .preference(key: ScreenSpeechKey.self, value: screenSpeech)
+        .toolbar {
+            if showsBack {
+                // (v0.9.6) Where back goes is the screen's own to say; the
+                // install's screens say nothing and get the step before.
+                ToolbarItem(placement: .navigation) {
+                    BackButton { speaker.stop(); (backAction ?? flow.back)() }
+                }
+            }
+        }
     }
 }
 
