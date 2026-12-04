@@ -680,13 +680,16 @@ final class Flow: ObservableObject {
         adopt.report = nil
         install.phase = .idle
         mode = .adopt
-        if entry == .menu || !adopt.answered {
+        // (0.18.1) A look that failed earlier (at the check-up) is tried again.
+        if entry == .menu || !adopt.answered || adopt.lookFailed {
             adopt.stage = .looking
             adopt.find(home: home, pack: bundledPack, except: entry == .menu ? homeModel.vault : nil) { [weak self] in
                 guard let self, self.mode == .adopt, self.adopt.stage == .looking else { return }
                 // On a first opening with nothing found, the install carries on
-                // exactly as it always has.
-                if entry == .firstRun && self.adopt.found.isEmpty { self.adoptBack(); return }
+                // exactly as it always has. (0.18.1, review part 3 no. 7) Only
+                // when the look really answered: a failed look stays on the
+                // chooser, which says so and offers Look again.
+                if entry == .firstRun && self.adopt.found.isEmpty && !self.adopt.lookFailed { self.adoptBack(); return }
                 self.adopt.stage = .chooser
             }
         } else {
@@ -894,7 +897,7 @@ final class Flow: ObservableObject {
         // one was found. With nothing found the install carries on as before.
         // An install that was started and never finished is finished instead.
         if step == .checkup && mode == .install && resumePlace == nil
-            && (wantsExisting || adopt.found.contains { !$0.current } || !adopt.answered) {
+            && (wantsExisting || adopt.found.contains { !$0.current } || !adopt.answered || adopt.lookFailed) {
             lastMove = Date()
             beginAdopt(from: wantsExisting ? .welcome : .firstRun)
             return

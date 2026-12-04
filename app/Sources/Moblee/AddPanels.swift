@@ -374,12 +374,16 @@ enum AddPanel {
         code.map { $0 == "-" ? "dash" : String($0) }.joined(separator: " ")
     }
 
-    static func yourTurnSpeech(_ tile: HomeModel.Tile) -> Speech {
+    /// `stopShown`: (0.18.1, review part 2 no. 8) the screen shows Stop beside
+    /// Open while the run still waits, so Read to me names it too.
+    static func yourTurnSpeech(_ tile: HomeModel.Tile) -> Speech { yourTurnSpeech(tile, stopShown: false) }
+
+    static func yourTurnSpeech(_ tile: HomeModel.Tile, stopShown: Bool) -> Speech {
         var said = "\(waitingForYou). \(yourTurnTitle(tile)). \(yourTurnLead(tile))"
         if !tile.carry.isEmpty { said += " \(codeLabel(tile)) \(codeNotSpoken)" }
         for (i, s) in yourTurnSteps(tile).enumerated() { said += " \(i + 1). \(s.title). \(s.detail)." }
         if !tile.turnNote.isEmpty { said += " \(tile.turnNote)" }
-        let buttons = (tile.carry.isEmpty ? [] : [copy]) + [notNow, openTitle(tile)]
+        let buttons = (tile.carry.isEmpty ? [] : [copy]) + [notNow] + (stopShown ? [stopTitle(tile)] : []) + [openTitle(tile)]
         said += " \(yourTurnFoot(tile)) Buttons: \(buttons.joined(separator: ", "))."
         return Speech(said)
     }
@@ -857,7 +861,7 @@ struct AddPanelView: View {
                     .padding(.horizontal, Room.of(12, scale)).padding(.vertical, Room.of(5, scale))
                     .background(Capsule().fill(Theme.waiting.opacity(0.16)))
                 Spacer()
-                readButton(AddPanel.yourTurnSpeech(tile))
+                readButton(AddPanel.yourTurnSpeech(tile, stopShown: home.waitingRuns.contains { $0.id == tile.id }))
             }
             VStack(alignment: .leading, spacing: Room.of(4, scale)) {
                 headline(AddPanel.yourTurnTitle(tile))

@@ -1863,6 +1863,19 @@ enum LogicCheck {
                   && LongSentence.split("Your wiki is up to date.").lead == nil
                   && LongSentence.split(UpdateScreen.updateSentence(phase: .finished, partial: true)).lead
                       == "The list shows which.")
+        // (0.18.1, review part 3 no. 6) Never cut inside a quoted name.
+        let dotted = LongSentence.split("“Dr. Jones notes.pdf” is in your wiki’s inbox now. Claude takes it in when you ask it to.")
+        let wikiDotted = LongSentence.split("Moblee now uses “St. Mary Wiki” on this Mac, and keeps the one before. Nothing was deleted.")
+        let straightDotted = LongSentence.split("The file \"Dr. Who.pdf\" could not be copied into the inbox here. Try dropping it again.")
+        check("a long sentence is never cut inside a quoted name with a full stop in it",
+              dotted.headline == "“Dr. Jones notes.pdf” is in your wiki’s inbox now."
+                  && dotted.lead == "Claude takes it in when you ask it to."
+                  && wikiDotted.headline == "Moblee now uses “St. Mary Wiki” on this Mac, and keeps the one before."
+                  && straightDotted.lead == "Try dropping it again.")
+        // (0.18.1, review part 3 no. 5) Try again and a take-over's start wait
+        // for a dropped file still being copied in.
+        check("an update or take-over waits while a dropped file is still being copied in, and only then",
+              UpdateScreen.mustWaitForCopy(dropsInFlight: 1) && !UpdateScreen.mustWaitForCopy(dropsInFlight: 0))
         check("the rest's buttons say what they do, in the rename table's words",
               Clinic.reportTitle == "Show the report" && Hub.sendTitle(to: "Kim") == "Send report to Kim"
                   && AdoptWords.useIt == "Use this wiki" && AdoptWords.finishIt == "Finish setting up"
@@ -2752,6 +2765,11 @@ enum LogicCheck {
                   && ClinicScreen.said(poorlyCard).contains(poorlyCard.wrong[0].line)
                   && ClinicScreen.said(poorlyCard).contains("and 1 more")
                   && ClinicScreen.said(poorlyCard).hasSuffix(Clinic.sendIt))
+        // (0.18.1, review part 3 no. 8) A Hub owner with a keeper sees "Send
+        // report to …" and no email line; Read to me says the same.
+        check("for a Hub owner with a keeper, Read to me leaves out the email line the screen leaves out",
+              !ClinicScreen.said(poorlyCard, keeper: true).contains(Clinic.sendIt)
+                  && ClinicScreen.said(poorlyCard, keeper: true).contains(poorlyCard.headline))
         // (stage 4) The card's "Open the Moblee app" is right in Terminal and in
         // the report, and wrong on the app's own screen, where it is said for
         // the home screen instead. Any other action is shown as the card says it.
@@ -3899,6 +3917,32 @@ enum LogicCheck {
                           && AddMore.groups(m, claude: true).allSatisfy { AddMore.groupSymbol($0.0) != "square.grid.2x2" })
                 check("add more: the sidebar says how many things are being added, and nothing while none is",
                       AddMore.addingLine(0) == nil && AddMore.addingLine(1) == "Adding 1 thing" && AddMore.addingLine(2) == "Adding 2 things")
+                // (0.18.1) The strip across the top of the page while anything
+                // is being added (an owner's report of 4 December 2026).
+                check("add more: the strip is there only while something is being added",
+                      AddMore.addingStrip(running: [], progress: "", done: 0, total: 0) == nil)
+                check("add more: for one thing the strip names it, carries the pack's own line, and does not count",
+                      AddMore.addingStrip(running: ["Dictation"], progress: "Fetching the voice model", done: 0, total: 1)
+                        == AddMore.AddingStrip(headline: "Adding Dictation…", detail: "Fetching the voice model", done: 0, total: 1)
+                      && AddMore.addingStrip(running: ["Dictation"], progress: "  ", done: 0, total: 1)?.detail == AddMore.addingReassurance
+                      && AddMore.addingStrip(running: ["Dictation"], progress: "", done: 0, total: 1)?.counts == false)
+                check("add more: for several the strip counts them, says how many wait for the owner, and never says more done than started",
+                      AddMore.addingStrip(running: ["A", "B"], progress: "ignored with two", done: 2, total: 4)
+                        == AddMore.AddingStrip(headline: "Adding 4 things…", detail: AddMore.addingReassurance, done: 2, total: 4)
+                      && AddMore.addingStrip(running: ["A", "B"], progress: "", done: 2, total: 4)?.countLine == "2 of 4 done"
+                      && AddMore.addingStrip(running: ["A"], progress: "", done: 1, total: 2)?.headline == "Adding 2 things…"
+                      && AddMore.addingStrip(running: ["A"], progress: "", done: 0, total: 1, waiting: ["Trip planning"])?.waitingLine
+                        == "Trip planning is waiting for you."
+                      && AddMore.addingStrip(running: ["A"], progress: "", done: 0, total: 1, waiting: ["X", "Y"])?.waitingLine
+                        == "2 things are waiting for you."
+                      && AddMore.addingStrip(running: ["A"], progress: "", done: 1, total: 2)?.waitingLine == ""
+                      && AddMore.addingStrip(running: ["A"], progress: "", done: 9, total: 2)?.done == 2)
+                check("add more: Read to me says the strip's words, the count among them",
+                      AddMore.stripSaid(AddMore.AddingStrip(headline: "Adding 3 things…", detail: "d.", waitingLine: "", done: 1, total: 3))
+                        == "Adding 3 things… d. 1 of 3 done.")
+                check("add more: the round counts what has settled since nothing was being added",
+                      AddMore.roundCount(round: ["a", "b", "c"], running: ["c"]) == (2, 3)
+                      && AddMore.roundCount(round: [], running: []) == (0, 0))
                 check("add more: a row says how long it takes and whether it costs money, in the pack's figures",
                       AddMore.factsLine(m.itemFacts("trips")) == "About 1 min · free"
                           && AddMore.factsLine(m.itemFacts("generation")) == "About 5 min · can cost money")
@@ -3962,6 +4006,16 @@ enum LogicCheck {
                               && AddPanel.beforeSpeech(videos, m.itemFacts("videos"), what: "x").plain.contains("How long: About 4 minutes.")
                               && AddPanel.yourTurnSpeech(videos).plain.contains("1. It types for itself.")
                               && AddPanel.yourTurnSpeech(videos).plain.hasSuffix("Buttons: Not now, Open the black window."))
+                    // (0.18.1, review part 2 no. 8) While a run still waits, the
+                    // screen shows Stop beside Open; Read to me names it too.
+                    check("add panel: while its run still waits, Read to me names the Stop the screen shows, in its place",
+                          AddPanel.yourTurnSpeech(videos, stopShown: true).plain
+                              .hasSuffix("Buttons: Not now, \(AddPanel.stopTitle(videos)), Open the black window."))
+                    // (0.18.1, review part 3 no. 4) Add more opened before the
+                    // new wiki's pack was known asks for its parts once it is.
+                    check("add more: opened before a taken-on wiki's pack is known, its parts are asked for once it is",
+                          HomeModel.partsWanted(addMoreOpen: true, parts: nil)
+                              && !HomeModel.partsWanted(addMoreOpen: false, parts: nil))
                 }
 
                 // The four moments, through the model.
@@ -4004,6 +4058,16 @@ enum LogicCheck {
                 p.settleHandedOver(status: [:], terminal: false)
                 check("add more: a handed-over row the black window was never seen adding is left waiting, not called a failure",
                       p.extraState("videos") == .handedOver(.terminal))
+                // (0.18.1, review part 2 no. 4) Ended, and the record's check
+                // could not see it: "could not check", never "did not finish".
+                p.settleHandedOver(status: [:], terminal: true, unseen: ["videos"])
+                p.settleHandedOver(status: ["videos": false], terminal: false, unseen: ["videos"])
+                check("add more: a black window that ended where the record could not see the answer says Moblee could not check, not that it did not finish",
+                      p.extraState("videos") == .failed(HomeModel.terminalCouldNotCheck)
+                          && AddMore.extraWord(p.extraState("videos")) == HomeModel.terminalCouldNotCheck
+                          && AddMore.extraButton(p.extraState("videos")) == AddMore.lookAgain
+                          && AddMore.extraButton(.failed(HomeModel.terminalDidNotFinish)) == "Try again")
+                if let i = p.chosen.firstIndex(where: { $0.key == "videos" }) { p.chosen[i].state = .handedOver; p.chosen[i].note = "" }
                 let seen = p.settleHandedOver(status: ["videos": true], terminal: false)
                 check("add panel: when Moblee sees it in place by itself, the row says Added and the Added panel opens (A-08)",
                       seen && p.extraState("videos") == .on && p.explaining?.key == "videos" && p.addStage == .added)
@@ -4676,6 +4740,20 @@ enum LogicCheck {
                   r?.status == "ready" && r?.pages == 214 && r?.oldName == "Sam Wiki 2" && r?.hub == true)
             check("adopt: a version that is not a plain number never reaches the screen",
                   AdoptModel.Report.from(["status": "ready", "path": wiki.path, "wiki_version": "rm -rf"])?.wikiVersion == "")
+            // (0.18.1, review part 1 no. 3, softened by the release review) A
+            // wiki that came with its history is said and asked about: Use
+            // waits for the owner's tick. iCloud keeps its refusal and words.
+            if let arrived = AdoptModel.Report.from(["status": "ready", "path": wiki.path, "history_arrived": true]),
+               let cloud = AdoptModel.Report.from(["status": "synced-history", "path": wiki.path]) {
+                check("adopt: a wiki that came with its history is warned about, and Use waits for the owner's tick",
+                      AdoptReport.lines(arrived).contains(AdoptReport.historyArrived)
+                          && !AdoptReport.canUse(arrived, otherMacConfirmed: true)
+                          && AdoptReport.canUse(arrived, otherMacConfirmed: true, historyConfirmed: true)
+                          && AdoptReport.sentence(cloud) == AdoptReport.syncedHistory
+                          && !AdoptReport.canUse(cloud, otherMacConfirmed: true, historyConfirmed: true))
+            } else {
+                check("adopt: a wiki that came with its history is warned about", false)
+            }
             check("adopt: a found folder whose path is not absolute is dropped",
                   AdoptModel.parseFound(Data(#"[{"path":"Wiki/x","name":"x"},{"path":"/a/b","name":"b"}]"#.utf8)).map(\.name) == ["b"])
 
@@ -4754,6 +4832,56 @@ enum LogicCheck {
                                           : (g.mode == .adopt && g.adopt.stage == .chooser)
                 check("adopt: with the check-up's look still running, Next waits, and its answer leads on to \(wanted)",
                       waited && landed && !g.adopt.findInFlight)
+            }
+
+            // (0.18.1, review part 2 no. 6) Both assistants: the guide's last
+            // step goes back to Moblee while the other is still to open.
+            check("hand-off: with both assistants, the guide for the first ends Back to Moblee, the other still to open",
+                  HandoverGuide.otherToOpen(chosen: .both, opening: .claude, opened: [.claude]) == .chatgpt
+                      && HandoverGuide.otherToOpen(chosen: .both, opening: .chatgpt, opened: [.chatgpt]) == .claude)
+            check("hand-off: once both are opened, or with one assistant, the last step is Done as before",
+                  HandoverGuide.otherToOpen(chosen: .both, opening: .chatgpt, opened: [.claude, .chatgpt]) == nil
+                      && HandoverGuide.otherToOpen(chosen: .claude, opening: .claude, opened: [.claude]) == nil
+                      && HandoverGuide.otherToOpen(chosen: nil, opening: .claude, opened: [.claude]) == nil)
+            do {
+                let last = HandoverGuide.steps(for: .claude, wiki: "Sam Wiki").count - 1
+                let back = HandoverGuide.speech(assistant: .claude, wiki: "Sam Wiki", index: last, open: true,
+                                                practice: true, helping: false, lastWord: HandoverGuide.backToMoblee,
+                                                otherLine: HandoverGuide.otherLine(.chatgpt)).plain
+                let done = HandoverGuide.speech(assistant: .claude, wiki: "Sam Wiki", index: last, open: true,
+                                                practice: true, helping: false).plain
+                check("hand-off: and Read to me names the last step's button as the screen shows it",
+                      back.contains(HandoverGuide.backToMoblee) && !back.contains(HandoffScreen.done + ".")
+                          && back.contains("Then press Back to Moblee to open ChatGPT too.")
+                          && done.contains(HandoffScreen.done + "."))
+            }
+
+            // (0.18.1, review part 3 no. 7) A look that failed or ran out of
+            // time is not "no wiki here": it never carries on to make a new
+            // wiki by itself.
+            do {
+                let g = Flow(); g.mode = .install; g.step = .checkup; g.resumePlace = nil
+                g.adopt.pretendLookRunning()
+                g.next()
+                g.adopt.answerArrived([], failed: true)
+                check("adopt: a failed look on a first opening stays on the chooser, never goes on to make a new wiki",
+                      g.mode == .adopt && g.adopt.stage == .chooser && g.adopt.lookFailed
+                          && AdoptChooser.sentence(g.adopt) == AdoptChooser.lookFailed)
+                g.adopt.answerArrived([])
+                check("adopt: a look that then answers clears the failure",
+                      !g.adopt.lookFailed && AdoptChooser.sentence(g.adopt) == AdoptChooser.foundNone)
+                let h = Flow(); h.mode = .install; h.step = .checkup; h.resumePlace = nil
+                h.adopt.takeAnswer([], failed: true)
+                h.adopt.pretendLookRunning()
+                h.next()
+                check("adopt: a look that failed in the background is tried again when Next is pressed",
+                      h.mode == .adopt && h.adopt.stage == .looking)
+                h.adopt.answerArrived([])
+                check("adopt: and when that one answers with nothing, the install carries on to the name as before",
+                      h.mode == .install && h.step == .name)
+                check("adopt: an engine answer that is not a list is a failed look, an empty list is an answer",
+                      AdoptModel.parseFoundList(Data("oops".utf8)) == nil
+                          && AdoptModel.parseFoundList(Data("[]".utf8))?.isEmpty == true)
             }
 
             // (fix round, F6) An older wiki: Use it waits for the owner's word

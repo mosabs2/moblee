@@ -317,7 +317,7 @@ struct HandoffScreen: View {
             NSWorkspace.shared.openApplication(at: url, configuration: NSWorkspace.OpenConfiguration())
         }
         guide.begin(for: which, wiki: wikiFolderName, vault: install.vaultPath, home: flow.home,
-                    practice: flow.isTestMode, from: window)
+                    practice: flow.isTestMode, from: window, chosen: assistant)
     }
 }
 
@@ -414,6 +414,26 @@ final class HandoverGuide: ObservableObject {
     var step: GuideStep? { steps.indices.contains(index) ? steps[index] : nil }
     var isLast: Bool { index >= steps.count - 1 }
 
+    /// (0.18.1) The other assistant, when the owner chose both and has not
+    /// opened it yet.
+    @Published private(set) var otherStillToOpen: Assistant?
+    /// The last step's button: Done, or Back to Moblee while the other
+    /// assistant is still to open.
+    var lastWord: String { otherStillToOpen == nil ? HandoffScreen.done : Self.backToMoblee }
+    /// Said on the last step while the other assistant is still to open.
+    var otherLine: String? { otherStillToOpen.map(Self.otherLine) }
+    static func otherLine(_ other: Assistant) -> String {
+        "Then press \(backToMoblee) to open \(appName(other)) too."
+    }
+
+    /// The assistant still to open after `opening`, for an owner who chose
+    /// both; nil otherwise. (`opened` already holds `opening`.)
+    static func otherToOpen(chosen: Assistant?, opening: Assistant, opened: Set<Assistant>) -> Assistant? {
+        guard chosen == .both else { return nil }
+        let other: Assistant = opening == .claude ? .chatgpt : .claude
+        return opened.contains(other) ? nil : other
+    }
+
     static let cannotSeeCode = "I can't see Code"
     static let next = "Next"
     static let backToSteps = "Back to the steps"
@@ -480,7 +500,7 @@ final class HandoverGuide: ObservableObject {
 
     /// Everything the guide's Read to me says, in order.
     static func speech(assistant: Assistant, wiki: String, index: Int, open: Bool, practice: Bool,
-                       helping: Bool) -> Speech {
+                       helping: Bool, lastWord: String = HandoffScreen.done, otherLine: String? = nil) -> Speech {
         let all = steps(for: assistant, wiki: wiki)
         guard all.indices.contains(index) else { return Speech(pieces: []) }
         let s = all[index]
@@ -491,7 +511,8 @@ final class HandoverGuide: ObservableObject {
         }
         said = said + Speech.sentence(s.title + ". " + s.detail, theirs: wiki)
         if let note = s.note { said = said + Speech(note) }
-        let names = [s.cannotSee ?? (index == 0 ? backToMoblee : nil), index >= all.count - 1 ? HandoffScreen.done : next]
+        if index >= all.count - 1, let otherLine { said = said + Speech(otherLine) }
+        let names = [s.cannotSee ?? (index == 0 ? backToMoblee : nil), index >= all.count - 1 ? lastWord : next]
             .compactMap { $0 }
         said = said + Speech("Buttons: " + names.joined(separator: ", ") + ".")
         let later = all.enumerated().filter { $0.offset > index }.map { "Then: \($0.element.title)." }
@@ -500,14 +521,16 @@ final class HandoverGuide: ObservableObject {
     }
 
     var speech: Speech {
-        Self.speech(assistant: assistant, wiki: wiki, index: index, open: appOpen, practice: practice, helping: helping)
+        Self.speech(assistant: assistant, wiki: wiki, index: index, open: appOpen, practice: practice, helping: helping,
+                    lastWord: lastWord, otherLine: otherLine)
     }
 
     // MARK: opening and closing
 
     /// The guide for one assistant, opened from the hand-off: it takes the
     /// window's place, beside the assistant's own window.
-    func begin(for which: Assistant, wiki: String, vault: String?, home: URL, practice: Bool, from window: NSWindow?) {
+    func begin(for which: Assistant, wiki: String, vault: String?, home: URL, practice: Bool, from window: NSWindow?,
+               chosen: Assistant? = nil) {
         assistant = which
         self.wiki = wiki
         self.vault = vault
@@ -521,6 +544,10 @@ final class HandoverGuide: ObservableObject {
         ownerMovedIt = false
         lastBeside = nil
         openedApps.insert(which)
+        // (0.18.1, review part 2 no. 6) With both assistants, the other one
+        // still to open: the last step goes back to Moblee's hand-off, where
+        // its Open button waits, instead of ending Moblee.
+        otherStillToOpen = Self.otherToOpen(chosen: chosen, opening: which, opened: openedApps)
         appOpen = Self.isRunning(which)
         show(from: window)
     }
@@ -589,7 +616,10 @@ final class HandoverGuide: ObservableObject {
 
     func nextStep() {
         Speaker.shared.stop()
-        if isLast { finish(); return }
+        if isLast {
+            if otherStillToOpen != nil { backToMobleesWindow(); return }
+            finish(); return
+        }
         withAnimation(.easeInOut(duration: 0.2)) { index += 1 }
         resize()
     }
@@ -984,10 +1014,16 @@ struct GuideView: View {
                         .foregroundStyle(Theme.waitingText)
                         .accessibilityIdentifier("guide-note")
                 }
+                // (0.18.1 words review) Why the last button goes back.
+                if guide.isLast, let then = guide.otherLine {
+                    Text(then).words(.body).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("guide-other")
+                }
                 buttons(quiet: s.cannotSee.map { ($0, { guide.cannotSee() }) }
                             ?? (guide.index == 0 ? (HandoverGuide.backToMoblee, { guide.backToMobleesWindow() }) : nil),
                         secondary: nil,
-                        main: (guide.isLast ? HandoffScreen.done : HandoverGuide.next, { guide.nextStep() }))
+                        main: (guide.isLast ? guide.lastWord : HandoverGuide.next, { guide.nextStep() }))
             }
         }
         .padding(Room.of(16, scale))

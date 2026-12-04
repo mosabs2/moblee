@@ -558,8 +558,22 @@ enum Snapshots {
             for (key, words) in [("documents", "Fetching the PDF tools"), ("videos", "Telling Claude")] {
                 if var t = f.homeModel.itemTile(key, why: "") { t.state = .running; t.progress = words; t.asked = "add-more"; rows.append(t) }
             }
+            // (0.18.1) A third, already added, in the same round: the strip
+            // across the top says "1 of 3 done" over a bar a third full.
+            if var t = f.homeModel.itemTile("news-brief", why: "") { t.state = .done; t.asked = "add-more"; rows.insert(t, at: 0) }
             f.homeModel.chosen = rows
+            f.homeModel.addingRound = rows.map(\.id)
         }, "30b-adding-step-words", to: folder)
+        // (0.18.1) One thing being added: the strip names it and carries the
+        // pack's own line, over a bar that moves without filling.
+        draw(addMoreScene { f in
+            f.homeModel.addMoreSection = .group("Read and make things")
+            if var t = f.homeModel.itemTile("documents", why: "") {
+                t.state = .running; t.progress = "Fetching the PDF tools"; t.asked = "add-more"
+                f.homeModel.chosen = [t]
+                f.homeModel.addingRound = [t.id]
+            }
+        }, "30b2-adding-one", to: folder)
         draw(overAddMore("Connect your life", alertsTurn, .yourTurn), "30c-your-turn-alerts-code", to: folder)
         draw(overAddMore("Connect your life", githubTurn, .yourTurn), "30d-your-turn-github-code", to: folder)
         draw(overAddMore("Read and make things", handyTurn, .yourTurn), "30e-your-turn-handy", to: folder)
@@ -1147,6 +1161,10 @@ struct AdoptPictures {
         return [
             ("28a-adopt-chooser-found", { f in f.adopt.stage = .chooser; f.adopt.found = Self.found(f) }),
             ("28b-adopt-chooser-none", { f in f.adopt.entry = .welcome; f.adopt.stage = .chooser }),
+            // (0.18.1) The look failed or ran out of time on a first run:
+            // said, with Look again, never taken as "none here".
+            ("28b2-adopt-look-failed", { f in
+                f.adopt.entry = .firstRun; f.adopt.takeAnswer([], failed: true); f.adopt.stage = .chooser }),
             ("28c-adopt-looking", { f in f.adopt.entry = .menu; f.adopt.stage = .looking }),
             ("28s-adopt-checking", { f in
                 f.adopt.chosen = f.home.appendingPathComponent("Wiki/Sam Wiki"); f.adopt.stage = .checking }),

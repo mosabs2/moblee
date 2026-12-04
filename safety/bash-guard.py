@@ -152,7 +152,18 @@ import os
 import re
 import shlex
 import sys
+import time
 import unicodedata
+
+# (0.18.1 third attack round) When this check began. A check that would run
+# past the hook's time limit is refused before it does, since a refusal that
+# comes after the limit stops nothing (Codex allows ten seconds).
+_T0 = time.monotonic()
+MAX_SECONDS = 8.0
+
+
+def over_time():
+    return time.monotonic() - _T0 > MAX_SECONDS
 
 VERSION = "v5.4"
 # v5.4 (November 2026, Moblee 0.17.0): git settings that make git run a
@@ -180,6 +191,14 @@ MAX_DEPTH = 6
 MAX_FILE_BYTES = 512 * 1024
 MAX_HASH_BYTES = 4 * 1024 * 1024
 MAX_FILES_PER_CALL = 6
+# (0.18.1) The most readings of script files in one command, a run of the same
+# file counting each time; past it, refused.
+MAX_READS_PER_CALL = 48
+# (0.18.1) The most bytes of script files read in one command: the six full
+# files the cap has always allowed.
+MAX_BYTES_PER_CALL = MAX_FILES_PER_CALL * MAX_FILE_BYTES
+# (0.18.1) The most files a pattern given to `open` may match; past it, refused.
+OPEN_GLOB_CAP = 500
 
 # --- KNOWN_SAFE begin ---
 KNOWN_SAFE_SHA256 = {
@@ -190,7 +209,7 @@ KNOWN_SAFE_SHA256 = {
     "1f6251657d9ac39d61f342e2739ceab9268e88fe56a47f2327798454bad05f69": "extras/recall/recall.py",
     "a4294253dcd091c30997668bd55ce359076597de23e4bf341e690168373ea65c": "learning-path/moblee-tip.sh",
     "2ed93d449ff380db30307d1744cf4fa820ee78266a2fa2cb6585450c47ecd931": "safety/install-safety.py",
-    "a1ed8fc7cfad7a743a7e130d3dac2945478260509f16fc70cd4af8806409de3b": "safety/test-guard.py",
+    "f61372fb8144a42e79b10b3341e9b0be653b2b4f91462db97a62927b11909b70": "safety/test-guard.py",
     "8a5524c075c8643ba9606bcf6243bd94523078dd504d76b52f0b629296be5ad0": "scripts/add-habits-page.py",
     "4b2f688c92a7b56fb2fc98c25a922ecf958b77b13659173e0b86cfa336aff211": "scripts/add-identity.py",
     "e0a74cf640a0a76f0bfedade668fe7cf65042e3c790c0c2e4b4ccbc6525b65ab": "scripts/add-reference-pages.py",
@@ -206,12 +225,12 @@ KNOWN_SAFE_SHA256 = {
     "aea04e2f4b23d1fe669649f7b7847fec941de0dfa8ed54a799739c72b8dcdc73": "scripts/lint-v2.py",
     "95e795c54a8f39cb8a3ba3b4c6993ea6072e45731028dc98cd566a733f4edf29": "scripts/log-append.py",
     "11744dc08848eaf9d6cf8c809da8896ae7b56907bfdcc8f1aed7c6e369568c70": "scripts/moblee-doctor.py",
-    "2b93174556de3807ee11582b6a1c6bbc1bd8e60c81f9e8992a9ffba367c7f582": "scripts/moblee-setup.py",
+    "35dc64cf6eec1f0debc3ef3243b7e503b1d4e5f5f3677618892c072568049ca2": "scripts/moblee-setup.py",
     "82173181e80719f2ff0311d0cefa7f592f12b7ec2439688eb9a624040459cda9": "scripts/patch-claude-md.py",
     "8d1c998cdd9208de0909e6c4b4d68b5ac667466ce2acb3c1a9ba81fbef3febda": "scripts/seed-memory.py",
     "a9adc180414697c74b671809222155e048cac776dda5dd5f165fdf7d382f2a24": "scripts/test-patch-claude-md.py",
     "3f611bcba48f9416790d74fe1202c56c4acbacf0b724d9bc4668fef8c880643b": "scripts/turn-end-commit.py",
-    "a62f1d5932669728d6c11aa73fefee86ef562eb2d84170c11483a9e580812813": "scripts/update.sh",
+    "8cfd530f053e35cb4a838386af2f721c187a6142f464587e8f14d6f7f2eb9311": "scripts/update.sh",
     "83c917abdf8982e35cdef6570f47a9afe1ae23a8bbcc0a432f2de6dec3b40107": "scripts/vault-gate.py",
     "ebecd70937e2dc3b7f31e15877d0e718df2d4bf532146878c9f832e5a6998414": "scripts/vault-orient-preflight.sh",
     "5506f733bb7c75c57fb3f5cc534696bb5a0180719b7f1d060815bf035acf1eba": "scripts/vault.sh",
@@ -2179,20 +2198,53 @@ def strip_comments(content, lang):
 
 
 def scan_file(path_raw, invoker, depth):
+    if over_time():
+        return ("this command takes longer to check than the guard is given; "
+                "run its scripts in separate commands so each can be read")
     if STATE.get("no_files"):
         return None  # (v5.1) a command line lifted out of code: not followed
-    if STATE["files"] >= MAX_FILES_PER_CALL:
-        # (v0.9.2) Reaching the cap used to mean "nothing found", which is the
-        # one answer the guard cannot honestly give about a file it has not
-        # read: six harmless scripts and a seventh that emptied the wiki went
-        # through together. The cap is still a cap; it is now a refusal.
-        return ("this command runs more script files than the guard reads in one go "
-                "(%d); run them in separate commands so each can be read"
-                % MAX_FILES_PER_CALL)
     p = resolve(path_raw)
     if p is None or not os.path.isfile(p):
         return None
-    STATE["files"] += 1
+    # (0.18.1) Each script file counts once per command towards the cap. In
+    # its cautious mode the guard reads every line a second time on its own,
+    # and so met each script twice: four scripts and a message block were
+    # refused as eight. Every run of a script is still read afresh, never
+    # answered from an earlier reading: what a script does depends on the
+    # folder it runs in, and a `cd` between two runs of the same script
+    # changes that (release review, 4 December 2026).
+    real_p = os.path.realpath(p)
+    reads = STATE.get("reads", 0) + 1
+    STATE["reads"] = reads
+    # (0.18.1 second attack round) And no more bytes in all than the six files
+    # the cap always allowed: forty readings of a big script took the check
+    # past the hook's time limit, where a late refusal stops nothing.
+    try:
+        size = min(os.path.getsize(p), MAX_FILE_BYTES)
+    except OSError:
+        size = 0
+    read_bytes = STATE.get("read_bytes", 0) + size
+    STATE["read_bytes"] = read_bytes
+    if reads > MAX_READS_PER_CALL or read_bytes > MAX_BYTES_PER_CALL:
+        return ("this command runs script files more times, or more of them, than the guard reads "
+                "in one go; run them in separate commands so each can be read")
+    counted = STATE.setdefault("counted", set())
+    if real_p not in counted:
+        if len(counted) >= MAX_FILES_PER_CALL:
+            # (v0.9.2) Reaching the cap used to mean "nothing found", which is
+            # the one answer the guard cannot honestly give about a file it has
+            # not read: six harmless scripts and a seventh that emptied the wiki
+            # went through together. The cap is still a cap; it is a refusal.
+            return ("this command runs more script files than the guard reads in one go "
+                    "(%d); run them in separate commands so each can be read"
+                    % MAX_FILES_PER_CALL)
+        counted.add(real_p)
+    STATE["files"] = len(counted)
+    return read_script(p, path_raw, invoker, depth)
+
+
+def read_script(p, path_raw, invoker, depth):
+    """scan_file's reading of one script file, once it has been counted."""
     try:
         size = os.path.getsize(p)
         with open(p, "rb") as fh:
@@ -2640,6 +2692,9 @@ def rule_ssh(b, rest, depth, seg=None):
             if op == "<<<":
                 texts.append(target)
             elif op == "<":
+                if over_time():
+                    return ("this command takes longer to check than the guard is given; "
+                            "run its parts in separate commands so each can be read")
                 p = resolve(target)  # the file is read here, on this Mac
                 if p and os.path.isfile(p):
                     try:
@@ -4069,6 +4124,13 @@ def _opens_to_run(target):
     return not ext
 
 
+_OPEN_GROUP_RE = re.compile(
+    r"(?:^|[;&|\s])open(?=\s)[^;&\n]*?"
+    r"(?:[^\s(=$<>'\"]\([^()\n]*\)"          # joined after a word:  run.(a|b), *(.)
+    r"|\s\([^()\n]*\|[^()\n]*\)"            # a group of choices:   (a|b)
+    r"|\s\([^()\n]*\)[^\s;&|)])")           # joined before a word: (x.comman)d
+
+
 def _open_for_owner(words, rest, known):
     """(0.18.0 attack round 2) `open` aimed at the Terminal app (or another
     terminal), or at a file macOS runs there, starts a run outside this guard
@@ -4143,6 +4205,19 @@ def _open_for_owner(words, rest, known):
             t = unquote(re.sub(r"^file:(//[^/]*)?", "", t, flags=re.I)) or "/"
         if as_text:
             continue
+        # (0.18.1 attack review) Shapes the shell widens and Python's glob does
+        # not: `{a,b}` and `{1..3}`, zsh's `**` (every level down), `[^x]` (not
+        # x), `[[:alpha:]]` and zsh's `(a|b)`. The guard would see fewer files
+        # than the shell opens, or none, so these are refused rather than
+        # half-read. Braces with no comma or `..` are a plain name to the
+        # shell ("notes {draft}.txt"), and parentheses with no `|` likewise
+        # ("Report (1).pdf"): both stay ordinary.
+        # An unquoted `(a|b)` reaches here cut at its `|`, which the guard
+        # reads as a pipe: a target with a `(` and no `)` is that.
+        if (re.search(r"\{[^{}]*(,|\.\.)[^{}]*\}", t) or "**" in t or "[^" in t
+                or "[[:" in t or "|" in t or t.count("(") != t.count(")")):
+            return ("open %s uses a pattern the shell reads differently from this guard; "
+                    "name the files, or open the folder itself" % t)
         if any(c in t for c in "*?["):
             import glob as _glob
             pattern = expand(t, known)
@@ -4150,9 +4225,21 @@ def _open_for_owner(words, rest, known):
                 return say % t
             if not os.path.isabs(pattern) and STATE["cwd"]:
                 pattern = os.path.join(STATE["cwd"], pattern)
-            if os.path.splitext(t.lower())[1] in OWNER_OPEN_EXTS + OPEN_SCRIPT_EXTS \
-                    or any(_opens_to_run(x) for x in _glob.glob(pattern)[:500]):
+            if os.path.splitext(t.lower())[1] in OWNER_OPEN_EXTS + OPEN_SCRIPT_EXTS:
                 return say % t
+            # (0.18.1) The matches are looked at one by one as they are found,
+            # and no more than OPEN_GLOB_CAP of them. Past the cap the answer is
+            # a refusal, never "nothing found": until now only the first 500
+            # were looked at, and the rest went through unread.
+            import itertools as _it
+            seen = 0
+            for x in _it.islice(_glob.iglob(pattern), OPEN_GLOB_CAP + 1):
+                seen += 1
+                if seen > OPEN_GLOB_CAP:
+                    return ("open %s names more than %d files, more than the guard looks at in one go; "
+                            "open fewer at a time, or the folder itself" % (t, OPEN_GLOB_CAP))
+                if _opens_to_run(x):
+                    return say % t
             continue
         if expand(t, known) is None or _opens_to_run(expand(t, known)):
             return say % t
@@ -4279,6 +4366,19 @@ def rule_owners_act(toks, b, rest, known=None, head=None, seg=None):
                 "do it themselves, with the Moblee app's button or in the Terminal app; give them the "
                 "command instead (read-only: --status, --dry-run)")
     if b == "open":
+        # (0.18.1 second attack round) zsh reads a bracket group joined to a
+        # word, `run.(command|txt)` or `*(.)`, as part of the pattern; the
+        # guard's reader splits it at the bracket and the `|`, so it is
+        # looked for in the line as written.
+        # (0.18.1 third attack round) Read with quoted text and comments set
+        # aside, so "file(1).pdf", a quoted link with brackets and an echo's
+        # words are names, not patterns; a quoted part joined to a group,
+        # "dir/"(a|b), still leaves the group in sight.
+        raw = seg.line.text if seg is not None and seg.line is not None else ""
+        raw = re.sub(r"(^|\s)#.*", r"\1", re.sub(r"'[^']*'|\"(?:[^\"\\]|\\.)*\"", "Q", raw))
+        if _OPEN_GROUP_RE.search(raw):
+            return ("open with a pattern group, like name.(a|b), is read differently by the shell and by "
+                    "this guard; name the files, or open the folder itself")
         return _open_for_owner(words, rest, known)
     return _terminal_route(b, head, rest, seg, known)
 
@@ -4973,6 +5073,8 @@ def _under_codex(data):
 
 
 def main():
+    global _T0
+    _T0 = time.monotonic()
     try:
         data = json.load(sys.stdin)
         tool = data.get("tool_name")

@@ -816,7 +816,8 @@ final class Clinic: ObservableObject {
     /// said only when there is something to get help with.
     /// (0.18.0 review) Says how: "send that file to whoever looks after
     /// Moblee" gave no way to do it.
-    static let sendIt = "To get help, press Show the report. Then drag the file it shows into an email to the person who helps you with Moblee."
+    /// (0.18.1) The button named by its own title, so a rename carries here.
+    static let sendIt = "To get help, press \(reportTitle). Then drag the file it shows into an email to the person who helps you with Moblee."
 
     /// The quiet words under the big button, where there are any. Only a saved
     /// report has somewhere to go.

@@ -175,6 +175,58 @@ enum AddMore {
         return waiting > 0 ? adding + ", \(waiting) waiting for you" : adding
     }
 
+    /// (0.18.1, from an owner's report of 4 December 2026) The strip across
+    /// the top of Add more while anything is being added. 0.18.0 said it in a
+    /// small grey line at the top right and a small wheel on the row, and an
+    /// owner adding something did not see that anything was happening. The
+    /// strip says what is being added, in words, with a moving bar under it.
+    /// The bar fills only when several things are being added, where "2 of 4
+    /// done" is a real count; for one thing it moves without filling, because
+    /// the checklist says when an item starts and ends, not how far it has got.
+    struct AddingStrip: Equatable {
+        let headline: String
+        let detail: String
+        /// "Trip planning is waiting for you", in the waiting colour, or empty.
+        var waitingLine: String = ""
+        /// Settled out of everything started in this round; `total` is 0 or 1
+        /// when there is nothing to count.
+        let done: Int
+        let total: Int
+        var counts: Bool { total > 1 }
+        var countLine: String { "\(done) of \(total) done" }
+    }
+
+    /// (0.18.1 words review) "Several minutes", since rows say "About 10 min".
+    static let addingReassurance = "This can take several minutes. You can keep using your Mac; Moblee carries on by itself."
+
+    /// `running` is the titles of what is being added this moment, `progress`
+    /// what the pack last said it is doing (used when only one is running),
+    /// `waiting` the titles of what waits for the owner.
+    static func addingStrip(running: [String], progress: String, done: Int, total: Int, waiting: [String] = []) -> AddingStrip? {
+        guard !running.isEmpty else { return nil }
+        // When it counts, the headline names the round's whole number, so it
+        // never reads "Adding 2 things" beside "1 of 3 done".
+        let n = total > 1 ? max(total, running.count) : running.count
+        let headline = n == 1 ? "Adding \(running[0])…" : "Adding \(n) things…"
+        let said = progress.trimmingCharacters(in: .whitespacesAndNewlines)
+        let detail = running.count == 1 && !said.isEmpty ? said : addingReassurance
+        let waitingLine = waiting.isEmpty ? "" : waiting.count == 1 ? "\(waiting[0]) is waiting for you."
+                                                                     : "\(waiting.count) things are waiting for you."
+        return AddingStrip(headline: headline, detail: detail, waitingLine: waitingLine,
+                           done: max(0, min(done, total)), total: total)
+    }
+
+    /// (0.18.1 words review) What Read to me says of the strip, first.
+    static func stripSaid(_ s: AddingStrip) -> String {
+        [s.headline, s.detail, s.waitingLine, s.counts ? s.countLine + "." : ""].filter { !$0.isEmpty }.joined(separator: " ")
+    }
+
+    /// The round's count: how many of the things started since nothing was
+    /// being added have settled (added, failed, or waiting for the owner).
+    static func roundCount(round: [String], running: Set<String>) -> (done: Int, total: Int) {
+        (round.filter { !running.contains($0) }.count, round.count)
+    }
+
     /// What a row says under its title: how long and whether it costs money,
     /// in the pack's own figures.
     static func factsLine(_ f: HomeModel.Facts?) -> String {
@@ -320,7 +372,8 @@ enum AddMore {
         case .failed(let why):
             if why.isEmpty { return "That did not work" }
             // Moblee's own sentence for the black window already says so.
-            return why.hasPrefix("That did not") ? why : "That did not work: \(why)"
+            // (0.18.1) Nor "could not check", which is not a failure.
+            return why.hasPrefix("That did not") || why == HomeModel.terminalCouldNotCheck ? why : "That did not work: \(why)"
         }
     }
 
@@ -341,7 +394,7 @@ enum AddMore {
         switch state {
         case .off, .unknown: return "Add"
         case .unseen: return "Show me how"
-        case .failed: return "Try again"
+        case .failed(let why): return why == HomeModel.terminalCouldNotCheck ? lookAgain : "Try again"
         // (0.18.0) The same words as the home screen's card.
         case .handedOver(let how): return how.ownerFinishes ? RequestTile.doneWord : RequestTile.againWord
         case .on, .adding: return nil

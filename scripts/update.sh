@@ -1377,8 +1377,13 @@ if [[ -f "$IN_PROGRESS" ]] && ! grep -q "^finished " "$IN_PROGRESS" 2>/dev/null;
 fi
 # A take-over of this wiki that stopped part-way has now been finished by an
 # ordinary update, so its note is closed and the app stops asking about it.
-# (A take-over closes its own note, after its last steps.)
-if [[ "$TAKING_OVER" != "1" && -f "$HOME/.config/moblee/adopt-pending" && -f "$SCRIPT_DIR/existing-wiki.py" ]]; then
+# (A take-over closes its own note, after its last steps.) (0.18.1) The note
+# stays for good, so this runs only while it says something is unfinished, and
+# existing-wiki.py looks for that first too: with nothing to finish it says
+# nothing, rather than "This has to be started by the owner" to an update the
+# assistant ran.
+if [[ "$TAKING_OVER" != "1" && -f "$HOME/.config/moblee/adopt-pending" && -f "$SCRIPT_DIR/existing-wiki.py" ]] \
+   && grep -Eq '"state"[[:space:]]*:[[:space:]]*"(pending|set-aside)"' "$HOME/.config/moblee/adopt-pending" 2>/dev/null; then
   python3 "$SCRIPT_DIR/existing-wiki.py" note-finished --vault "$VAULT" || true
 fi
 if [[ $PROGRESS -eq 1 ]]; then

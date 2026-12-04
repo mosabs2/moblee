@@ -8,10 +8,32 @@ import AppKit
 /// of it, and the words are the same words. The headline is never shrunk.
 enum LongSentence {
     static func split(_ sentence: String) -> (headline: String, lead: String?) {
-        guard sentence.count > 60, let stop = sentence.range(of: ". ") else { return (sentence, nil) }
+        guard sentence.count > 60, let stop = firstStop(sentence) else { return (sentence, nil) }
         let rest = String(sentence[stop.upperBound...]).trimmingCharacters(in: .whitespaces)
         guard !rest.isEmpty else { return (sentence, nil) }
         return (String(sentence[..<stop.lowerBound]) + ".", rest)
+    }
+
+    /// (0.18.1, review part 3 no. 6) The first ". " outside a quoted name, so
+    /// a file called “Dr. Jones notes.pdf” or a wiki called “St. Mary Wiki”
+    /// is never cut in two. Curly quotes open and close; a straight one
+    /// toggles.
+    static func firstStop(_ s: String) -> Range<String.Index>? {
+        var depth = 0
+        var straight = false
+        var i = s.startIndex
+        while i < s.endIndex {
+            let c = s[i]
+            if c == "“" { depth += 1 }
+            else if c == "”" { depth = max(0, depth - 1) }
+            else if c == "\"" { straight.toggle() }
+            else if c == ".", depth == 0, !straight {
+                let next = s.index(after: i)
+                if next < s.endIndex, s[next] == " " { return i..<s.index(after: next) }
+            }
+            i = s.index(after: i)
+        }
+        return nil
     }
 }
 
@@ -59,6 +81,12 @@ struct UpdateScreen: View {
     /// place of the tiles while open, as at the end of an install.
     @State private var showingFilms = false
     @State private var filmChosen: Films.Film?
+    /// (0.18.1, review part 3 no. 5) Watched so Try again greys while a
+    /// dropped file is still being copied in, and a run held for it starts
+    /// the moment the copy ends.
+    @ObservedObject private var dropped = Dropped.shared
+    @State private var waitingForCopy = false
+    private var copying: Bool { dropped.inFlight > 0 }
     /// (next release) The same screen runs the taking-on of a wiki already on
     /// this Mac: the same tiles and states, with words of its own.
     enum Purpose { case update, adopt }
@@ -143,6 +171,9 @@ struct UpdateScreen: View {
         return said.count <= 1 ? (said.first ?? "") : said.dropLast().joined(separator: ", ") + " and " + said.last!
     }
     static let tryAgainId = "update-try-again"
+    /// (0.18.1) Whether a run must wait for a dropped file still being copied.
+    static func mustWaitForCopy(dropsInFlight: Int) -> Bool { dropsInFlight > 0 }
+    static let waitingForCopyLine = "Waiting for the file you dropped to finish copying in."
     static func saveWords(_ purpose: Purpose) -> String {
         purpose == .adopt
             ? "Moblee has just set this Mac to use my wiki, but could not save that change into the wiki's history. Please save it for me."
@@ -240,7 +271,7 @@ struct UpdateScreen: View {
                     if purpose == .update { home.updateSetAside = true }
                     backHome()
                 },
-                ScreenButton(id: "main-button", title: "Try again", kind: .main) { start() },
+                ScreenButton(id: "main-button", title: "Try again", kind: .main, enabled: !copying) { start() },
             ]
         }
         guard done else { return [] }
@@ -385,6 +416,14 @@ struct UpdateScreen: View {
                         .accessibilityElement(children: .combine)
                         .accessibilityLabel("Working. " + BuildScreen.countLine(install.items))
                     }
+                    // (0.18.1 words review) Why Try again is grey, or why the
+                    // run has not started yet.
+                    if copying && (failed || done || waitingForCopy) {
+                        Text(Self.waitingForCopyLine).words(.body).foregroundStyle(Theme.waitingText)
+                            .multilineTextAlignment(.center)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityIdentifier("update-waiting-for-copy")
+                    }
                     if offersDetails {
                         HStack(spacing: Room.of(12, scale)) {
                             MobleeButton(title: Self.detailsTitle, symbol: "doc.text.magnifyingglass", kind: .secondary,
@@ -393,7 +432,7 @@ struct UpdateScreen: View {
                             // that did not finish: run the update again.
                             if !unfinished.isEmpty && purpose == .update {
                                 MobleeButton(title: "Try again", symbol: "arrow.clockwise", kind: .secondary,
-                                             id: Self.tryAgainId) { start() }
+                                             id: Self.tryAgainId, enabled: !copying) { start() }
                             }
                         }
                     }
@@ -418,16 +457,13 @@ struct UpdateScreen: View {
             guard !still, install.phase == .idle else { return }
             start()
         }
+        .onChange(of: dropped.inFlight) { _, now in
+            guard now == 0, waitingForCopy else { return }
+            waitingForCopy = false
+            start()
+        }
     }
 
-    /// Three abreast, as the first build has them, or four for the ten tiles a
-    /// wiki taken on shows; fewer when the words have grown past the window.
-    private var columns: Int {
-        let wanted = install.items.count > 9 ? 4 : 3
-        let one = Theme.pt(150) + Theme.pt(14)
-        let fits = Int(max(0, screenWidth - 56 + Theme.pt(14)) / one)
-        return max(1, min(wanted, fits))
-    }
 
     /// (next release) Said once, when a wiki has been taken on: the wiki used
     /// before is still there, and any jobs still named after it.
@@ -444,6 +480,12 @@ struct UpdateScreen: View {
     }
 
     private func start() {
+        // (0.18.1, review part 3 no. 5) Never over a file still being copied
+        // in: the run saves the wiki's history, and a half-copied file saved
+        // there cannot be undone. Try again is greyed meanwhile; a run that
+        // was due to start (a take-over beginning) waits and starts when the
+        // copy ends.
+        if Self.mustWaitForCopy(dropsInFlight: AppDelegate.dropsInFlight) { waitingForCopy = true; return }
         // (stage 4b, an older fault the cold review found) With nothing to run
         // it on, the screen says the run stopped and offers its way out,
         // where it used to spin "Updating your wiki…" for ever with no button.

@@ -489,6 +489,60 @@ def quiet_cases(tmp: Path) -> None:
     check(code == 1 and not events and "Moblee app's own way in" in said,
           "the no-window path printing to a Terminal is someone at a prompt, and is turned away (M2)")
 
+    # (0.18.1) Two adds at once: a long one (GitHub's sign-in can wait sixteen
+    # minutes) and a quick one that finishes, and saves "added", while the long
+    # one is still going. The long one saves last and must keep it.
+    home, vault = make_home(tmp / "quiet-two-adds")
+    m, rec = load_setup(home, practice=True, name="setup_two_adds")
+    state_file = home / ".config" / "moblee" / "setup-state.json"
+    state_file.parent.mkdir(parents=True, exist_ok=True)
+    state_file.write_text(json.dumps({"status": {"handy": False, "voice": True}, "working": ["voice"],
+                                      "unseen": []}))
+    real_install = m.install_alerts
+
+    def install_while_another_finishes():
+        done = real_install()
+        meanwhile = json.loads(state_file.read_text())
+        meanwhile["status"]["handy"] = True
+        meanwhile["working"] = sorted(set(meanwhile["working"]) | {"handy"})
+        state_file.write_text(json.dumps(meanwhile))
+        return done
+
+    m.install_alerts = install_while_another_finishes
+    code, events, _ = run_main(m, ["--only", "alerts", "--yes", "--progress"])
+    after = json.loads(state_file.read_text())
+    check(code == 0 and after["status"].get("handy") is True and "handy" in after["working"]
+          and after["status"].get("voice") is True and "alerts" in after["unseen"]
+          and not [p for p in state_file.parent.iterdir() if p.name.startswith(".setup-state.")],
+          "two adds at once: the one saving last keeps the other's added, changes only its own item, "
+          "and leaves no half-written copy")
+
+    # (0.18.1) The same race for a full look at every item, which starts its
+    # record afresh: an item another add saved meanwhile keeps what it saved,
+    # and an item no longer on the list still goes.
+    state_file.write_text(json.dumps({"status": {"handy": True, "voice": True, "gone": True},
+                                      "working": ["handy", "voice", "gone"], "unseen": []}))
+    m.RECORD_AT_START = {"status": {"handy": False, "voice": True, "gone": True}, "unseen": ["gone"]}
+    from types import SimpleNamespace as _It
+    # As Check again calls it: every item in the results, the early look at
+    # handy (not added) among them, though it was added after that look.
+    m.save_state({"handy": False, "voice": False},
+                 [(_It(key="handy"), False, ""), (_It(key="voice"), False, "")], checked=None)
+    after = json.loads(state_file.read_text())
+    m.RECORD_AT_START = None
+    check(after["status"] == {"handy": True, "voice": False} and "gone" not in after["unseen"],
+          "a full look saving last keeps another add's added, takes its own answers, and lets a dropped item go")
+    # (0.18.1 release review) A run that saves twice never takes its own first
+    # save for another run's.
+    state_file.write_text(json.dumps({"status": {"handy": False, "voice": False}, "working": [], "unseen": []}))
+    m.RECORD_AT_START = json.loads(state_file.read_text())
+    m.save_state({"handy": True, "voice": False}, [(_It(key="handy"), True, "")], checked={"handy"})
+    m.save_state({"handy": False, "voice": False}, [(_It(key="handy"), False, "")], checked={"handy"})
+    after = json.loads(state_file.read_text())
+    m.RECORD_AT_START = None
+    check(after["status"].get("handy") is False,
+          "a run saving twice keeps its own latest answer")
+
     print("\n14. The endings that wait for the owner, outside a practice run (every command is a stand-in)")
     home, vault = make_home(tmp / "quiet-real")
     m, rec = load_setup(home, practice=False, name="setup_quiet_real")

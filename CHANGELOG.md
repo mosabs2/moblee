@@ -1,5 +1,75 @@
 # Changelog
 
+## v0.18.1 (4 December 2026)
+
+**Fixes to 0.18.0, and you can see when something is being added.** A careful review of 0.18.0 found thirteen things worth putting right; none of them touched your pages. This release fixes all thirteen, and adds one thing an owner asked for. Update as usual; there is nothing to switch on.
+
+**You can see when something is being added.** An owner added an extra and could not tell that anything was happening, because 0.18.0 said so only in small grey words. Now, while anything is being added in Add more, a strip runs across the top of the window. It says what is being added and what Moblee is doing now (or that it can take several minutes, and that you can keep using your Mac). If something else is waiting for you, it names it. Read to me reads the strip first. Under it is a bar. When you add several things at once, the bar fills as each one finishes and says, for example, "1 of 3 done". When you add one thing, the bar moves without filling, because Moblee can tell when an extra starts and ends but not how far through it is. The item's own row also has a bigger wheel, and "Adding…" in blue.
+
+**Use my wiki, made safer.**
+- **No more second wiki when the search fails.** On a first opening, Moblee looks for a wiki already on your Mac. If that look failed or ran out of time, Moblee took it as "no wiki here" and made a new one beside yours, the very thing Use my wiki is for. Now it says it could not finish looking, with Look again; Choose a folder… and Make a new wiki are still there.
+- **A warning about other sync tools.** Tools such as Syncthing or Dropbox copy a wiki's history between Macs along with its pages, and two Macs saving into one copied history damage it. 0.18.0 caught this only for iCloud Drive and cloud-storage folders. Now, when a wiki this Mac has no record of arrives with its history already inside it, Use my wiki says so and asks you to tick that only Obsidian Sync keeps it in step, or that only this Mac uses it, before Use this wiki can be pressed. It asks rather than refuses, because a wiki you made on this Mac and later moved or renamed looks the same. Obsidian Sync never copies the history, so a wiki kept in step by Obsidian Sync is taken on as before, with no tick.
+- **Add more opens properly after Use my wiki.** Pressing Add more straight after taking a wiki on left "In your wiki" empty until you closed it and opened it again.
+- **No false message after updates.** After a Mac had used Use my wiki, every update your assistant ran ended with "This has to be started by the owner… Nothing was changed", although there was nothing to do. It now says nothing.
+
+**Other fixes.**
+- **With both Claude and ChatGPT,** the small guide's last step closed Moblee before you had opened the second assistant. It now says to press Back to Moblee to open the other one too, and that button takes you back to the screen with its Open button. Once both are open, it says Done as before.
+- **Two extras at once.** If you added a quick extra while a slow one waited (GitHub's sign-in can wait sixteen minutes), the slow one, finishing last, wiped the quick one's "added" from Moblee's record. The extra was still on your Mac, but Moblee showed it as not added until its next check. Each now changes only its own item.
+- **An update never starts over a file still being copied in.** After an update that failed or stopped part-way, Try again could start the update while a file you had just dropped on Moblee was still being copied into your wiki. Try again now waits until the copy has finished, and so does the start of Use my wiki.
+- **"Could not check" is no longer "did not finish".** An extra added in the black window was sometimes shown as "That did not finish" when it had finished and Moblee's last check simply could not see the answer. It now says Moblee could not check, and the row's button is Check again.
+- **Names with a full stop.** A file called "Dr. Jones notes.pdf", or a wiki called "St. Mary Wiki", was cut in two on some screens. Names are no longer cut.
+- **Read to me** now names the “Stop the sign-in” button when the screen shows it, and no longer tells a Hub owner to email the report when the screen offers “Send report to …” instead.
+- **The delete guard** no longer blocks some ordinary commands your assistant runs, and it now refuses to open a huge batch of files at once rather than checking only some of them.
+
+**For maintainers.**
+- **Add more's strip:** `AddMore.AddingStrip` and `addingStrip(running:progress:done:total:waiting:)` give the words (the headline names the round's whole number when it counts; `stripSaid` is what Read to me says first); the sidebar's small "Adding 1 thing" line is gone; `HomeModel.addingRound` holds what started since nothing was being added (a fresh `.running` only, so an add waiting its turn does not restart it) and `AddMore.roundCount` the settled count. `AddingBar` is drawn by Moblee, not `ProgressView(.linear)`, so it lays out the same in the window and in `--snapshot` pictures. The strip's text is line-limited, not `fixedSize`, which measured to an absurd height in pictures and shifted the whole window. New pictures `30b` (with a count) and `30b2` (one item); the walk checks the strip names the item while it is added and has gone after.
+- **The failed look:** `AdoptModel.lookFailed`, set by `answerArrived(_:failed:)` when `existing-wiki.py find` exits non-zero, times out, or answers with something that is not a list (`parseFoundList` returns nil). `Flow.beginAdopt` looks again when the last look failed, and a first run goes on to the name only after a look that really answered. `AdoptChooser` shows `lookFailed` with Look again (main) and Choose a folder… (secondary). New picture `28b2`.
+- **A copied history:** `existing-wiki.py check` sets `history_arrived: true` on a wiki with a `.git` that this Mac has never had on record (`known_here()`, matched with `same_folder()`: the vault-path record, the take-over note's wiki or its old wiki, or the installer's in-progress note); the status is unchanged. `adopt` says `COPIED_HISTORY` and goes on. The app lists `AdoptReport.historyArrived` among the report's lines and holds Use this wiki until `AdoptModel.historyConfirmed` is ticked. The first build refused such a wiki; the release review found it then refused wikis that were the Mac's own (moved, renamed, or on record in another letter case), so it asks instead.
+- **`note-finished`** returns at once, without the owner-start check, when nothing is unfinished, and `update.sh` calls it only while `adopt-pending` says `pending` or `set-aside`.
+- **The record's save:** `moblee-setup.py` keeps the record as it was at the run's start (`RECORD_AT_START`); `save_state` takes a lock on the config folder (`fcntl.flock`, so no lock file is left), re-reads the record, and changes only the items this run looked at; an item another run has saved since this one began keeps what that run saved, even where this run looked at it too (its own look may have come first). Each save becomes the run's new starting point, so a second save in one run is not taken for another run's. When every item on the list was looked at, an item no longer on it is dropped from the status and the unseen list. Still written to a temporary file and moved into place.
+- **The guard:** `scan_file` counts each script file once per command (by real path) towards `MAX_FILES_PER_CALL`, and reads every run of it afresh (`read_script`), since what a script does depends on the folder it runs in; `MAX_READS_PER_CALL` (48) and `MAX_BYTES_PER_CALL` (the six full files the cap always allowed) bound the work, and `MAX_SECONDS` (8, timed from `main()`) refuses a check before it reads another script file, or a file fed to ssh, once it has run that long, since a refusal after the hook's time limit stops nothing. One reading of a single script built to be slow can still take longer than ten seconds (Codex's limit for the hook), as in 0.18.0. A first build that answered a second run from the first reading was broken by the release's attack review (a `cd` between two runs) and never shipped. `_open_for_owner` refuses a pattern the shell and Python's glob read differently: `{a,b}` or `{1..3}`, `**`, `[^…]`, `[[:class:]]`, `|`, a bracket left open, and (from the line as written, with quoted text and comments set aside, `_OPEN_GROUP_RE`) a zsh bracket group: joined after a word (`name.(a|b)`, `*(.)`), joined before one (`(x.comman)d`), or a group of choices (`(a|b)`). Braces with no comma, parentheses after a space and anything quoted stay a plain name. Three attack rounds ran on the guard's changes; zsh's numeric ranges (`t<->`) and a `cd` inside a `( … )` subshell, both let through by 0.18.0 too, are left as other spellings. It walks the rest with `iglob` and refuses past `OPEN_GLOB_CAP` (500). All have refused and allowed cases in `safety/test-guard.py`.
+- **Both assistants:** `HandoverGuide.otherToOpen(chosen:opening:opened:)` and `lastWord`; `begin(…, chosen:)` takes the owner's choice from the hand-off.
+- **Smaller:** `UpdateScreen.mustWaitForCopy` with a held start that runs when `Dropped.shared.inFlight` reaches nought; `LongSentence.firstStop` skips a full stop inside curly or straight quotes; `HomeModel.settleHandedOver(status:terminal:unseen:)` reads the record's `unseen` list and says `terminalCouldNotCheck`, in the waiting colour, with Check again as the row's button; `HomeModel.partsWanted` asks for the parts when the pack settles with Add more open; `AddPanel.yourTurnSpeech(_:stopShown:)`; `ClinicScreen.said(_:saved:keeper:)`. Tidies: `addSilently`'s unused count of tries, `UpdateScreen`'s unused column count, and `Clinic.sendIt` naming the button by `reportTitle`. Guide 14 now says Obsidian Sync alone.
+
+### Tested
+
+- **The app.** 827 logic checks held on the universal build. The off-screen walk held all 41 steps both ways round (524 steps each way, with a real install through the new scripts). Every screen was drawn in light, dark and right to left (177 each), and the changed ones were looked at.
+- **The suites.** None had failures:
+
+  | Suite | Count |
+  |---|---|
+  | delete guard | 854 blocked, 405 allowed, 17 asked |
+  | parts | 145 |
+  | take-over | 200 |
+  | check-up | 408 |
+  | permissions | 338 |
+  | turn-end | 138 |
+  | first-days | 58 |
+  | tutor | 125 |
+  | Hub | 161 |
+  | recall | 68 |
+  | sidebar | 48 |
+  | dictation | 48 |
+  | seed-memory | 93 |
+  | weekly card | 44 |
+  | dashboard | 42 |
+  | catalogue | 44 |
+  | false-missing | 37 |
+  | lint | 34 |
+  | compact-rotate | 13 |
+  | pins | 42 |
+  | build | 232 |
+  | fence | 257 |
+  | install rig | 105 |
+  | update rig | 201 |
+
+  The release hashes are all 43 current.
+- **Reviews.** Four cold reviews (owner data, screens and words, privacy, and an attack on the guard's changes) and two more attack rounds after the fixes. They found a guard change that could be fooled by running one script twice from two folders, a full check that could still wipe another add's result, a refusal of copied histories that also refused wikis that were the owner's own, and wording an owner would trip on. All of it is fixed above, or the promise was narrowed.
+- **Not tested:**
+  - the clean practice Macs, which this release did not rerun;
+  - a real Obsidian Sync between two Macs, or Syncthing or Dropbox;
+  - a real GitHub, Chrome or Handy sign-in, which needs a person.
+
 ## v0.18.0 (2 December 2026)
 
 **A new Moblee app, and a way to use the wiki you already have.** The app has been rebuilt to look and work like a Mac app of today. A second Mac can now take on the wiki that sync brought from your first Mac, where before it quietly made a new one. And a safety fix closes a way a command could slip a step past the delete guard. Update as usual; there is nothing to switch on.

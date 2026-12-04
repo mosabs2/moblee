@@ -375,11 +375,19 @@ final class HomeModel: ObservableObject {
         newerRelease = nil
     }
 
+    /// (0.18.1) Whether the parts must be asked for once the pack is known.
+    static func partsWanted(addMoreOpen: Bool, parts: Parts?) -> Bool { addMoreOpen && parts == nil }
+
     private func packSettled(_ settled: URL?) {
         pack = settled
         pointAtPack()
         checkSafety()      // now that the pack is known, the guard and the skills can be compared too
         guard let pack else { listUnreadable = true; loaded = true; return }
+        // (0.18.1, review part 3 no. 4) Add more opened before this wiki's
+        // pack was known (straight after "Use my wiki", which lets the old
+        // wiki go and reads the new one) asked for its parts too early and
+        // got nothing: ask now.
+        if Self.partsWanted(addMoreOpen: addMoreOpen, parts: parts) { loadParts() }
         let asked = wikiGeneration
         EngineTask.output(of: "/usr/bin/python3",
                           [pack.appendingPathComponent("scripts/moblee-setup.py").path, "--list", "--json"],
@@ -1629,9 +1637,31 @@ final class HomeModel: ObservableObject {
     }
 
     /// How many things are being added this moment, for "Adding 1 thing".
-    var runningCount: Int {
-        (tiles.filter { $0.state == .running }.map(\.id) + chosen.filter { $0.state == .running }.map(\.id))
-            .reduce(into: Set<String>()) { $0.insert($1) }.count
+    var runningCount: Int { runningIDs.count }
+
+    /// (0.18.1) The ids being added this moment, from both lists.
+    var runningIDs: Set<String> {
+        Set(tiles.filter { $0.state == .running }.map(\.id) + chosen.filter { $0.state == .running }.map(\.id))
+    }
+
+    /// (0.18.1) Everything started since nothing was being added, in order.
+    /// Only `setState` writes it in the app; the screen pictures set it to draw
+    /// the count.
+    @Published var addingRound: [String] = []
+
+    /// (0.18.1) The strip across the top of Add more, or nil when nothing is
+    /// being added.
+    var addingStrip: AddMore.AddingStrip? {
+        let ids = runningIDs
+        let all = tiles + chosen
+        let inRound = addingRound.filter { ids.contains($0) }
+        let order = inRound.isEmpty ? ids.sorted() : inRound
+        let titles = order.compactMap { id in all.first { $0.id == id }?.title }
+        let progress = ids.count == 1 ? (all.first { ids.contains($0.id) && !$0.progress.isEmpty }?.progress ?? "") : ""
+        var seenWaiting = Set<String>()
+        let waiting = all.filter { $0.state == .handedOver && seenWaiting.insert($0.id).inserted }.map(\.title)
+        let n = AddMore.roundCount(round: addingRound, running: ids)
+        return AddMore.addingStrip(running: titles, progress: progress, done: n.done, total: n.total, waiting: waiting)
     }
 
     /// (stage 2, adding; review 2's first fault) An item handed to the black
@@ -1651,17 +1681,23 @@ final class HomeModel: ObservableObject {
     /// first seen to be in place. True when one was. Not private, so that the
     /// logic check can hand it a record and a reading without a Terminal.
     @discardableResult
-    func settleHandedOver(status: [String: Bool], terminal: Bool) -> Bool {
+    func settleHandedOver(status: [String: Bool], terminal: Bool, unseen: Set<String> = []) -> Bool {
         var seen: [Tile] = []
-        for i in chosen.indices where settleTerminal(&chosen[i], status: status, terminal: terminal) { seen.append(chosen[i]) }
-        for i in tiles.indices where settleTerminal(&tiles[i], status: status, terminal: terminal) { seen.append(tiles[i]) }
+        for i in chosen.indices where settleTerminal(&chosen[i], status: status, terminal: terminal, unseen: unseen) { seen.append(chosen[i]) }
+        for i in tiles.indices where settleTerminal(&tiles[i], status: status, terminal: terminal, unseen: unseen) { seen.append(tiles[i]) }
         if let first = seen.first { showAdded(first) }
         return !seen.isEmpty
     }
 
+    /// (0.18.1, review part 2 no. 4) The window's work ended and the record's
+    /// last check could not see the answer (Claude not replying in time to
+    /// the Mac apps check, say): that is not "did not finish".
+    static let terminalCouldNotCheck = "Moblee could not check whether it was added. Press \(AddMore.lookAgain) to see."
+    // (0.18.1 words review) Check again is this row's own button.
+
     /// Settles one handed-over Terminal item; true when it has just been seen
     /// to be added.
-    private func settleTerminal(_ t: inout Tile, status: [String: Bool], terminal: Bool) -> Bool {
+    private func settleTerminal(_ t: inout Tile, status: [String: Bool], terminal: Bool, unseen: Set<String>) -> Bool {
         guard t.kind == .item, t.how == .terminal, t.state == .handedOver else { return false }
         if status[t.key] == true {
             t.state = .done
@@ -1669,7 +1705,10 @@ final class HomeModel: ObservableObject {
             return true
         }
         if terminal { terminalSeen.insert(t.id) }
-        else if terminalSeen.remove(t.id) != nil { t.state = .failed; t.note = Self.terminalDidNotFinish }
+        else if terminalSeen.remove(t.id) != nil {
+            t.state = .failed
+            t.note = unseen.contains(t.key) ? Self.terminalCouldNotCheck : Self.terminalDidNotFinish
+        }
         return false
     }
 
@@ -1817,11 +1856,13 @@ final class HomeModel: ObservableObject {
         if terminal != addingInTerminal { addingInTerminal = terminal }
         // Read value by value: one entry that is not a plain yes or no must not
         // make the whole record unreadable and every added tile forget it was added.
-        let status = ((Self.json(home.appendingPathComponent(".config/moblee/setup-state.json"))?["status"]
-                       as? [String: Any]) ?? [:]).compactMapValues { $0 as? Bool }
+        let record = Self.json(home.appendingPathComponent(".config/moblee/setup-state.json"))
+        let status = ((record?["status"] as? [String: Any]) ?? [:]).compactMapValues { $0 as? Bool }
+        // (0.18.1) The items the record's last check could not see.
+        let unseen = Set(((record?["unseen"] as? [Any]) ?? []).compactMap { $0 as? String })
         // (0.14.0) An item chosen on the Add more screen and finished in a
         // Terminal window is seen to be done the same way as a suggested one.
-        var newlyDone = settleHandedOver(status: status, terminal: terminal)
+        var newlyDone = settleHandedOver(status: status, terminal: terminal, unseen: unseen)
         // (stage 3) Something put on the Mac and waiting for the owner elsewhere
         // is finished by what Moblee itself sees (its own check, or the test
         // reaching the phone), not by the record: alerts' record says "set up"
@@ -2003,6 +2044,14 @@ final class HomeModel: ObservableObject {
     }
 
     private func setState(_ id: String, _ s: TileState, note: String = "") {
+        // (0.18.1) The round behind "2 of 4 done": it starts again when
+        // something starts while nothing else is being added.
+        // Only a fresh start counts: an add waiting its turn marks itself
+        // running again every second, and must not start a new round.
+        if s == .running && !runningIDs.contains(id) {
+            if runningIDs.isEmpty { addingRound = [] }
+            if !addingRound.contains(id) { addingRound.append(id) }
+        }
         if let i = tiles.firstIndex(where: { $0.id == id }) {
             withAnimation(.spring(response: 0.4, dampingFraction: 0.75)) {
                 tiles[i].state = s
@@ -2063,7 +2112,7 @@ final class HomeModel: ObservableObject {
         addStage = .before
     }
 
-    private func addSilently(_ tile: Tile, tries: Int = 0) {
+    private func addSilently(_ tile: Tile) {
         guard let pack, !lookingAgain else { return }
         // (security read L1) Never beside the app's own look at something
         // handed over: both write the checklist's record. That look takes a
@@ -2077,7 +2126,7 @@ final class HomeModel: ObservableObject {
             DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
                 MainActor.assumeIsolated {
                     guard let self, self.wikiGeneration == asked else { return }
-                    self.addSilently(tile, tries: tries + 1)
+                    self.addSilently(tile)
                 }
             }
             return

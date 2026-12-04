@@ -35,11 +35,14 @@ The groups:
   settings  Claude's settings: mixed groups, an owner's own hook naming the
             old wiki's script, another wiki's entries and the guard all stay;
             an unparsable file is left exactly as it is.
-  history   A wiki that already has a history keeps it exactly, uncommitted
+  history   (0.18.1) A wiki never on record on this Mac that arrives with a
+            history of its own is not taken on; one this Mac used before, or
+            its installer was making, keeps its history exactly, uncommitted
             work and all.
   refuse    A refusal changes nothing at all in the home folder.
   chatgpt   A wiki laid out for ChatGPT, adopted with each of the three answers.
-  twice     Adopting the same wiki twice is safe.
+  twice     Adopting the same wiki twice is safe; a later update Claude runs
+            says nothing about the finished take-over (0.18.1).
   nested    A folder inside the wiki with a history of its own is left out of
             the wiki's history and untouched.
   started   (0.18.0 review) adopt and note-finished started by Claude, or
@@ -655,6 +658,34 @@ def group_history() -> None:
     with open(wiki / "wiki" / "Garden.md", "a") as fh:
         fh.write("\nwork not yet committed\n")
     head = git(wiki, "rev-parse", "HEAD").strip()
+    # (0.18.1) A wiki this Mac has never had on record, arriving with its
+    # history, may have come by another sync tool (Syncthing, say), or be this
+    # Mac's own, moved: reported for the app to ask about, never refused
+    # (release review, 4 December 2026).
+    c = check(home, wiki)
+    ok(c.get("status") == "ready" and c.get("history_arrived") is True and c.get("icloud") is False,
+       "a wiki never on record here that arrives with its history is ready, and reported as such")
+    spelled = ROOT / "history-spelled" / "home"
+    sw = spelled / "Wiki" / "Sam Wiki"
+    spelled.mkdir(parents=True)
+    shutil.copytree(first_mac(), sw, symlinks=True)
+    (spelled / ".config/moblee").mkdir(parents=True)
+    (spelled / ".config/moblee/vault-path").write_text(str(spelled / "wiki" / "sam wiki") + "\n")
+    ok(check(spelled, sw).get("history_arrived") is False,
+       "a wiki on record under another letter case of its folder is this Mac's own")
+    # The same wiki once used on this Mac (the one a take-over here moved away
+    # from) is this Mac's own, and its history is kept exactly.
+    note = home / ".config/moblee/adopt-pending"
+    note.parent.mkdir(parents=True, exist_ok=True)
+    note.write_text(json.dumps({"wiki": str(home / "Wiki" / "Other"), "old": str(wiki), "state": "finished"}))
+    ok(check(home, wiki).get("status") == "ready", "a wiki this Mac used before is ready, history and all")
+    made = ROOT / "history-made-here" / "home"
+    mw = made / "Wiki" / "Sam Wiki"
+    made.mkdir(parents=True)
+    shutil.copytree(first_mac(), mw, symlinks=True)
+    (made / ".config/moblee").mkdir(parents=True)
+    (made / ".config/moblee/in-progress").write_text(str(mw) + "\n")
+    ok(check(made, mw).get("status") == "ready", "and so is one this Mac's installer was making")
     r = adopt(home, wiki, "claude")
     ok(r.returncode == 0, "adopt over a wiki with history exits 0")
     log = git(wiki, "log", "--format=%H %s").splitlines()
@@ -735,6 +766,13 @@ def group_twice() -> None:
     ok(n2 == n1, f"the second run adds nothing to the history ({n1} then {n2})")
     ok("already has its own history" in r2.stdout, "the second run says the history was left as it is")
     ok(git(wiki, "status", "--porcelain").strip() == "", "nothing is left uncommitted")
+    # (0.18.1) A later update the assistant runs, with the take-over finished:
+    # no false "This has to be started by the owner" at its end.
+    r = subprocess.run(["bash", str(PACK / "scripts" / "update.sh"), str(wiki)], env=dict(env(home), CLAUDECODE="1"),
+                       stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=600, cwd=str(home))
+    (home / "update-by-claude.txt").write_text(r.stdout + r.stderr)
+    ok(r.returncode == 0 and "has to be started by the owner" not in r.stdout + r.stderr,
+       f"a later update run by Claude ends without a word about the take-over (exit {r.returncode})")
 
 
 def group_nested() -> None:
@@ -890,6 +928,19 @@ def group_started() -> None:
                        stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60, cwd=str(home))
     ok(r.returncode == 2 and json.loads(note.read_text()).get("state") == "pending",
        "and so is note-finished, which leaves the note as it was")
+    # (0.18.1) With nothing unfinished, note-finished is silent and does not
+    # look at who started it: every later update on a Mac that once took a
+    # wiki on comes here.
+    for state in ("finished", None):
+        kept = {"wiki": str(wiki), "old": None, "state": "finished"} if state else \
+               {"wiki": str(home / "Wiki" / "Another"), "old": None, "state": "pending"}
+        note.write_text(json.dumps(kept))
+        r = subprocess.run(["/usr/bin/python3", str(ENGINE), "note-finished", "--vault", str(wiki)], env=marked,
+                           stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60, cwd=str(home))
+        ok(r.returncode == 0 and r.stdout.strip() == "" and json.loads(note.read_text()) == kept,
+           "note-finished started by Claude, with " + ("the take-over finished" if state else
+                                                        "only another wiki's unfinished")
+           + ", says nothing and leaves the note as it was")
     c = engine(home, "check", "--vault", str(wiki), "--json")
     ok(c.returncode == 0 and "has to be started" not in c.stdout, "check, which changes nothing, still answers")
 

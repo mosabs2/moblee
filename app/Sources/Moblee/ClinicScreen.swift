@@ -50,7 +50,7 @@ struct ClinicScreen: View {
         case .idle, .running:
             said = said + Speech(takesAFewSeconds)
         case .finished(let done):
-            said = said + Speech(Self.said(done.card, saved: done.savedAs != nil))
+            said = said + Speech(Self.said(done.card, saved: done.savedAs != nil, keeper: sendTo != nil))
             if done.savedAs != nil, let sendTo { said = said + Speech("Under the card: \(Hub.sendTitle(to: sendTo)).") }
         default:
             break
@@ -245,14 +245,17 @@ struct ClinicScreen: View {
     /// Everything on the card, in the order it is drawn, as Read to me reads
     /// it. Worked out here beside the drawing, so the two cannot drift apart,
     /// and static so a check can read it back.
-    static func said(_ card: Clinic.Card, saved: Bool = true) -> String {
+    /// `keeper`: (0.18.1, review part 3 no. 8) the wiki is in a Hub with a
+    /// keeper, so the screen shows "Send report to …" and not the email line,
+    /// and Read to me leaves the email line out too.
+    static func said(_ card: Clinic.Card, saved: Bool = true, keeper: Bool = false) -> String {
         var out = [cardTitle + ". " + card.headline]
         if !card.saving.isEmpty { out.append(card.saving) }
         if !card.hub.isEmpty { out.append(hubSaid(card.hub)) }
         out += rowsShown(card).map { guardNamed($0.line) }
         if let more = andMore(shown: rowsShown(card).count, of: rowsThereAre(card)) { out.append(more) }
         if let first = card.actions.first.map(onThisScreen) { out.append("What to do next. " + first) }
-        if saved && card.state != "healthy" { out.append(Clinic.sendIt) }
+        if saved && card.state != "healthy" && !keeper { out.append(Clinic.sendIt) }
         return out.joined(separator: " ")
     }
 

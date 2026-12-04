@@ -3573,6 +3573,27 @@ def final_check(items: list, only: set | None = None) -> list:
     return results
 
 
+def read_record() -> dict:
+    """The saved record as it is on disk now; damaged or odd is no record."""
+    try:
+        state = json.loads(STATE_FILE.read_text()) if STATE_FILE.exists() else {}
+    except (OSError, ValueError):
+        state = {}
+    return state if isinstance(state, dict) else {}
+
+
+def _item_marks(state: dict) -> dict:
+    """What a record says of each item: (its status, whether it is unseen)."""
+    status = state.get("status") if isinstance(state.get("status"), dict) else {}
+    unseen = state.get("unseen") if isinstance(state.get("unseen"), list) else []
+    keys = {k for k in status if isinstance(k, str)} | {k for k in unseen if isinstance(k, str)}
+    return {k: (status.get(k), k in unseen) for k in keys}
+
+
+# (0.18.1) The record as this run found it when it began, for save_state.
+RECORD_AT_START: dict | None = None
+
+
 def save_state(status: dict, results: list, checked=None, **extra) -> None:
     """The saved record of the last look at each item. `status` holds every
     item, true or false; `unseen` names the ones this script could not see
@@ -3582,25 +3603,70 @@ def save_state(status: dict, results: list, checked=None, **extra) -> None:
     `status` may hold None for an item that could not be seen; `checked` names
     the items really looked at this time (the rest of `status` was carried
     forward from the last record, and says nothing new). A record that is
-    damaged, or is not the shape expected, is started afresh, never a crash."""
+    damaged, or is not the shape expected, is started afresh, never a crash.
+
+    (0.18.1) Another add may have finished while this one ran: GitHub's
+    sign-in can wait sixteen minutes, and a quick add made meanwhile saved its
+    "added". So the record is read afresh here and only the items this run
+    looked at are changed; an item it looked at only at its start, which
+    another run has saved since, is left as that run saved it. The rest is
+    kept exactly as it is on disk."""
+    CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+    lock = None
     try:
-        state = json.loads(STATE_FILE.read_text()) if STATE_FILE.exists() else {}
-    except (OSError, ValueError):
-        state = {}
-    if not isinstance(state, dict):
-        state = {}
+        # One save at a time, from its read to its write: the folder itself is
+        # held, so no file of its own is left behind for it.
+        import fcntl
+        lock = os.open(str(CONFIG_DIR), os.O_RDONLY)
+        fcntl.flock(lock, fcntl.LOCK_EX)
+    except (OSError, ImportError):
+        if lock is not None:
+            os.close(lock)
+        lock = None
+    try:
+        _save_state(status, results, checked, extra)
+    finally:
+        if lock is not None:
+            os.close(lock)
+
+
+def _save_state(status: dict, results: list, checked, extra: dict) -> None:
+    global RECORD_AT_START
+    state = read_record()
     for old in ("chosen",):  # held only the last run's items, under a name that read as the full list
         state.pop(old, None)
-    looked_at = {it.key for it, _, _ in results} | set(status if checked is None else checked)
+    seen_now = {it.key for it, _, _ in results}
+    looked_at = seen_now | set(status if checked is None else checked)
+    theirs: set = set()
+    if RECORD_AT_START is not None:
+        # Saved by another run since this one began: theirs, even where this
+        # run looked at it too, since its own look may have come before that
+        # save (a full Check again while an add was out in a Terminal window;
+        # release review, 4 December 2026).
+        start, now = _item_marks(RECORD_AT_START), _item_marks(state)
+        theirs = {k for k in looked_at if start.get(k) != now.get(k)}
+        looked_at -= theirs
+    # Every item on the list was looked at: one no longer on it goes.
+    full = checked is None or set(status) <= set(checked)
     blind = {it.key for it, ok, _ in results if ok is None} | {k for k in looked_at if status.get(k, False) is None}
     before = state.get("unseen")
     before = {k for k in before if isinstance(k, str)} if isinstance(before, list) else set()
-    state["unseen"] = sorted((before - looked_at) | blind)
-    state["status"] = {k: bool(v) for k, v in status.items()}
+    if full:
+        before = {k for k in before if k in status or k in theirs}
+    state["unseen"] = sorted((before - looked_at) | (blind & looked_at))
+    kept = state.get("status") if isinstance(state.get("status"), dict) else {}
+    merged = {k: bool(v) for k, v in kept.items() if isinstance(k, str)}
+    if full:
+        merged = {k: v for k, v in merged.items() if k in status or k in theirs}
+    merged.update({k: bool(status[k]) for k in looked_at if k in status})
+    state["status"] = merged
     state["working"] = sorted(k for k, v in state["status"].items() if v)
     state.update(extra)
-    CONFIG_DIR.mkdir(parents=True, exist_ok=True)
     text = json.dumps(state, indent=2) + "\n"
+    # This run's own save is the new starting point, so a second save in the
+    # same run never takes the first for another run's.
+    if RECORD_AT_START is not None:
+        RECORD_AT_START = json.loads(text)
     try:
         if STATE_FILE.read_text() == text:
             return            # (security read L1) nothing changed: nothing is written
@@ -3941,7 +4007,7 @@ def main() -> int:
         # pretend home is let through: it reaches nothing of the owner's.
         say(OWNER_REFUSAL)
         return 1
-    global PROGRESS, QUIET, CURRENT
+    global PROGRESS, QUIET, CURRENT, RECORD_AT_START
     PROGRESS = args.progress
     # (stage 3) The app's own runs, with no window: --yes (the owner pressed
     # Add) and --progress (the app reads the lines). Nothing is asked then.
@@ -3957,6 +4023,9 @@ def main() -> int:
     if args.parts:
         print(json.dumps(parts_report(), indent=2))
         return 0
+    # (0.18.1) Kept so that saving at the end can tell an item another add
+    # saved meanwhile from one this run looked at itself.
+    RECORD_AT_START = read_record()
     items = build_items()
     if args.list and args.json:
         has = mac_has()     # (stage 3) read once: how each item is added on this Mac

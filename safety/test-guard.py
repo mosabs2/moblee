@@ -164,6 +164,12 @@ def build_fixture():
     write(os.path.join(tmpdir, "scratch.txt"), "scratch\n")
     # a page with a dollar sign in its name: a patch takes the name literally
     write(os.path.join(vault, "wiki", "Budget $5k.md"), "# Budget\n")
+    # (0.18.1) Seven small harmless scripts, each its own file, for the file
+    # cap; and 501 plain pages for the cap on what `open` with a pattern names.
+    for n in range(1, 8):
+        write(os.path.join(vault, "scripts", "plain-%d.sh" % n), "#!/bin/bash\necho %d\n" % n)
+    for n in range(501):
+        write(os.path.join(vault, "outputs", "pages", "p%03d.txt" % n), "page\n")
     # (v5.1) The vault path the guard protects whatever folder a command runs
     # in, written where the installer writes it, so the by-absolute-path rules
     # are exercised against the fixture vault and not against a real one.
@@ -179,6 +185,9 @@ def build_fixture():
     write(os.path.join(demo, "dist", "app.js"), "built\n")
     write(os.path.join(demo, "build", "out.txt"), "built\n")
     write(os.path.join(demo, "src", "app.js"), "source\n")
+    # (0.18.1 release review) A script whose meaning depends on the folder it
+    # runs in: harmless in the build folder, an overwrite in the wiki.
+    write(os.path.join(demo, "tidy.sh"), "#!/bin/bash\necho fresh > CLAUDE.md\n")
     write(os.path.join(demo, "data", "members.json"), "[]\n")
     write(os.path.join(demo, "state", "last-run.json"), "{}\n")
     write(os.path.join(demo, "clean.py"), 'import shutil\nshutil.rmtree("dist")\n')
@@ -615,6 +624,28 @@ BLOCK = [
     # file it has not read. Six harmless scripts hid a seventh.
     ("the file cap hides the seventh script",
      " && ".join(["bash scripts/ok.sh"] * 6 + ["bash scripts/bad.sh"])),
+    # (0.18.1) The cap counts files, each once: seven different files are
+    # still more than it reads, with a message block or without.
+    ("seven different scripts are more than the guard reads",
+     " && ".join("bash scripts/plain-%d.sh" % n for n in range(1, 8))),
+    ("seven different scripts and a message block",
+     " && ".join("bash scripts/plain-%d.sh" % n for n in range(1, 8))
+     + " && git commit -m \"$(cat <<'EOF'\nA note\nEOF\n)\""),
+    # (0.18.1) open with a pattern: past 500 matches it is refused, never
+    # "nothing found" for the ones not looked at.
+    ("open a pattern naming more than 500 files", "open outputs/pages/*.txt"),
+    # (0.18.1 attack review) Patterns the shell widens and Python's glob does not.
+    ("open a pattern with every level down", "open scripts/**/*"),
+    ("open a pattern with braces", "open scripts/{run,bad}.command"),
+    ("open a pattern with a caret class", "open scripts/[^z]un.command"),
+    ("open a name with braces and no glob", "open scripts/run.{txt,command}"),
+    # (0.18.1 second attack round) two more shapes the shells widen
+    ("open a pattern with a POSIX class", "open scripts/[[:alpha:]]un.command"),
+    ("open a pattern with zsh alternation", "open scripts/run.(command|txt)"),
+    # (0.18.1 third attack round) a group at the start of a word, or after a quote
+    ("open a group of choices", "cd scripts && open (run.command|z)"),
+    ("open a group joined before a word", "cd scripts && open (run.comman)d"),
+    ("open a quoted folder joined to a group", "open \"scripts/\"(run.command|z)"),
     ("cd into the wiki, then delete the folder", "cd wiki && rm -rf ."),
     ("cd into the wiki, then delete a page", "cd wiki && rm -f Index.md"),
     ("cd away and back, then delete", "cd /tmp && cd - && rm -rf wiki"),
@@ -855,6 +886,26 @@ ALLOW = [
     # folder was refused, because the path was resolved against the folder the
     # hook started in rather than the one the command had moved to
     ("six scripts and nothing else", " && ".join(["bash scripts/ok.sh"] * 6)),
+    # (0.18.1) In its cautious mode the guard reads each line twice, and
+    # counted each script twice: four scripts and a message block were refused.
+    ("four scripts and a message block",
+     " && ".join("bash scripts/plain-%d.sh" % n for n in range(1, 5))
+     + " && git commit -m \"$(cat <<'EOF'\nA note\n\nwith lines\nEOF\n)\""),
+    ("six different scripts and a message block",
+     " && ".join("bash scripts/plain-%d.sh" % n for n in range(1, 7))
+     + " && git commit -m \"$(cat <<'EOF'\nA note\nEOF\n)\""),
+    ("the same script many times is one file", " && ".join(["bash scripts/ok.sh"] * 12)),
+    # (0.18.1) open with a pattern naming exactly 500 plain files is looked at whole
+    ("open a pattern naming 500 plain files", "open outputs/pages/p[0-4]*.txt"),
+    # (0.18.1 second attack round) braces and parentheses in a plain name are
+    # literal to the shell, and stay ordinary
+    ("open a name with braces in it", "open 'outputs/notes {draft}.txt'"),
+    ("open a name with parentheses in it", "open 'outputs/Report (1).pdf'"),
+    # (0.18.1 third attack round) quoted names, links and words are not patterns
+    ("open a quoted name with joined brackets", "open \"outputs/file(1).pdf\""),
+    ("open a quoted link with brackets", "open 'https://en.wikipedia.org/wiki/Mercury_(planet)'"),
+    ("open, then echo words with brackets", "open outputs/x.png || echo \"could not open f(1)\""),
+    ("open with a comment holding brackets", "open outputs/x.png  # opens f(x)"),
     # (v0.9.2) The one case that would have caught the live problem at v0.9.0:
     # the pack's own tooling is skipped by hash, and seven of the twenty-six
     # hashes had drifted, so the guard refused the pack's own check-up on every
@@ -1150,6 +1201,11 @@ BUILD = [
     ("build: git branch -D", "git branch -D feature", "demo", 2),
     ("build: git stash drop", "git stash drop", "demo", 2),
     ("build: git -C reset --hard, from the wiki", "git -C {HOME}/Apps/demo reset --hard", "vault", 2),
+    # (0.18.1 release review) Each run of a script is read afresh: a run that
+    # was harmless in the build folder never answers for a run in the wiki.
+    ("build: a script run in the wiki, by itself", "cd {VAULT} && bash {HOME}/Apps/demo/tidy.sh", "demo", 2),
+    ("build: the same script run first in the build folder, then in the wiki",
+     "bash tidy.sh; cd {VAULT} && bash {HOME}/Apps/demo/tidy.sh", "demo", 2),
     # the cold review's six ways round the first cut, each closed
     ("build: --work-tree pointed at the wiki, stash", "git --work-tree={VAULT} stash", "demo", 2),
     ("build: --work-tree pointed at the wiki, restore", "git --work-tree={VAULT} restore wiki/A.md", "demo", 2),

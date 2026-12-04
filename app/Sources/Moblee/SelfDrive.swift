@@ -1360,6 +1360,12 @@ extension Walk {
                 w.flow.homeModel.explaining == nil
                     && (rowState(w, silent) == .adding || rowState(w, silent) == .on)
             },
+            // (0.18.1) The strip across the top names it while it is being added.
+            .check("and the strip at the top names it while it is being added") { w in
+                rowState(w, silent) == .on
+                    || (w.flow.homeModel.addingStrip?.headline.hasPrefix("Adding ") == true
+                        && w.flow.homeModel.addingRound.contains { $0.hasSuffix(":" + silent) })
+            },
             .check("the news brief is added", within: 120) { w in rowState(w, silent) == .on },
             .check("its skill is really in place, in the practice home") { w in
                 FileManager.default.fileExists(atPath: w.flow.home.appendingPathComponent(".claude/skills/news-brief/SKILL.md").path)
@@ -1369,6 +1375,7 @@ extension Walk {
                 return w.says(AddMore.extraWord(.on)) && w.says(AddPanel.restartLine) == restart
             },
             .lacks("nothing is being added now, so the sidebar says nothing of it", "addmore-adding-count"),
+            .lacks("and the strip at the top has gone", "addmore-adding-strip"),
 
             // A skill Claude wrote: always read first.
             .act("the owner goes back to the home screen") { w in _ = w.press("back") },

@@ -69,7 +69,12 @@ struct AddMoreScreen: View {
             sidebar
                 .navigationSplitViewColumnWidth(min: 200, ideal: (250 * min(scale, 1.35)).rounded(), max: 380)
         } detail: {
-            detail(page)
+            // (0.18.1) The strip sits above the page, where the owner is
+            // looking, and stays in sight while the list scrolls under it.
+            VStack(spacing: 0) {
+                addingStripView
+                detail(page)
+            }
                 .navigationTitle(page.title)
                 .toolbar {
                     ToolbarItem(placement: .navigation) { BackButton { close() } }
@@ -77,9 +82,58 @@ struct AddMoreScreen: View {
         }
         .navigationSplitViewStyle(.balanced)
         .toolbar(removing: .sidebarToggle)
-        .preference(key: ScreenSpeechKey.self, value: Self.speech(page) + overview)
+        // (0.18.1 words review) The strip is read first, as it is seen first.
+        .preference(key: ScreenSpeechKey.self,
+                    value: (home.addingStrip.map { Speech(AddMore.stripSaid($0)) } ?? Speech(pieces: []))
+                        + Self.speech(page) + overview)
         .onAppear { if !still { home.loadParts() } }
         .onDisappear { speaker.stop() }
+    }
+
+    // MARK: the strip while something is being added
+
+    /// (0.18.1, from an owner's report of 4 December 2026: he added something
+    /// and could not tell anything was happening.) A tinted strip across the
+    /// top of the page, a wheel and what is being added, the pack's own line
+    /// under it, and a bar: filling, with "2 of 4 done", when several things
+    /// are being added, and moving without filling for one (see
+    /// `AddMore.AddingStrip`).
+    @ViewBuilder private var addingStripView: some View {
+        if let strip = home.addingStrip {
+            VStack(alignment: .leading, spacing: Room.of(8, scale)) {
+                HStack(alignment: .center, spacing: Room.of(12, scale)) {
+                    ProgressView().controlSize(.regular)
+                    VStack(alignment: .leading, spacing: Room.of(2, scale)) {
+                        Text(strip.headline).words(.label).foregroundStyle(ink)
+                            .lineLimit(2)
+                        Text(strip.detail).words(.small).foregroundStyle(inkSoft)
+                            .lineLimit(3)
+                        if !strip.waitingLine.isEmpty {
+                            Text(strip.waitingLine).words(.small).foregroundStyle(Theme.waitingText)
+                                .lineLimit(2)
+                        }
+                    }
+                    .layoutPriority(1)
+                    Spacer(minLength: Room.of(8, scale))
+                    if strip.counts {
+                        Text(strip.countLine).words(.label).foregroundStyle(ink)
+                            .monospacedDigit()
+                            .fixedSize()
+                            .accessibilityIdentifier("addmore-adding-round")
+                    }
+                }
+                AddingBar(fraction: strip.counts ? Double(strip.done) / Double(strip.total) : nil,
+                          moving: !still, scale: scale)
+            }
+            .padding(.horizontal, Room.of(20, scale))
+            .padding(.vertical, Room.of(12, scale))
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Theme.blue.opacity(0.10))
+            .overlay(alignment: .bottom) { Rectangle().fill(Theme.blue.opacity(0.25)).frame(height: 1) }
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("addmore-adding-strip")
+            .transition(.move(edge: .top).combined(with: .opacity))
+        }
     }
 
     // MARK: the sidebar
@@ -102,19 +156,9 @@ struct AddMoreScreen: View {
         }
         // The sidebar is always there: nothing to hide it with.
         .toolbar(removing: .sidebarToggle)
-        .safeAreaInset(edge: .top, spacing: 0) {
-            if let line = AddMore.addingLine(home.runningCount, waiting: (home.tiles + home.chosen).filter { $0.state == .handedOver }.map(\.id).reduce(into: Set<String>()) { $0.insert($1) }.count) {
-                HStack(spacing: Room.of(8, scale)) {
-                    ProgressView().controlSize(.small).tint(inkSoft)
-                    Text(line).words(.body).foregroundStyle(inkSoft)
-                }
-                .frame(maxWidth: .infinity, alignment: .trailing)
-                .padding(.horizontal, Room.of(16, scale))
-                .padding(.vertical, Room.of(6, scale))
-                .accessibilityElement(children: .combine)
-                .accessibilityIdentifier("addmore-adding-count")
-            }
-        }
+        // (0.18.1 words review) The sidebar's small "Adding 1 thing" line has
+        // gone: the strip across the page says the same, and more, and two
+        // counts on one screen read as two different things.
     }
 
     @ViewBuilder private var sidebarSections: some View {
@@ -242,7 +286,8 @@ struct AddMoreScreen: View {
         var row = Row(key: key, title: title, symbol: AddMore.itemSymbol(key),
                       lines: [line ?? AddMore.factsLine(home.itemFacts(key))].filter { !$0.isEmpty },
                       note: AddMore.extraNote(state),
-                      noteIsBad: { if case .failed = state { return true }; return false }(),
+                      // (0.18.1) "Could not check" is not a failure: the waiting colour.
+                      noteIsBad: { if case .failed(let why) = state { return why != HomeModel.terminalCouldNotCheck }; return false }(),
                       opens: home.itemTile(key, why: "") != nil)
         if home.lookingAgain || home.parts == nil {
             // (0.15.2) Until the report is read, an extra offers nothing.
@@ -271,8 +316,12 @@ struct AddMoreScreen: View {
             row.end = .waiting(b)
         default:
             if let words = AddMore.extraButton(state) {
-                row.end = .buttons([ScreenButton(id: AddMore.buttonId(key), title: words, kind: .secondary) {
-                    home.addFromList(key)
+                // (0.18.1) "Could not check" offers Check again on its own row,
+                // where the owner is, rather than a link under the list.
+                let checks = words == AddMore.lookAgain
+                row.end = .buttons([ScreenButton(id: AddMore.buttonId(key), title: words, kind: .secondary,
+                                                 enabled: !checks || home.canLookAgain) {
+                    if checks { home.lookAgain() } else { home.addFromList(key) }
                 }])
             } else {
                 row.end = .word(AddMore.extraWord(state), warn: false)
@@ -537,10 +586,12 @@ struct AddMoreScreen: View {
             // A turning wheel, not a bar: the checklist says when it starts and
             // ends, not how far it has got, so a bar would be a guess. (stage 3)
             // Under it, what the pack says it is doing now, in its own words.
+            // (0.18.1) A full-size wheel and "Adding" in Moblee's blue: the small
+            // grey ones of 0.18.0 were missed by an owner watching the row.
             HStack(alignment: .top, spacing: Room.of(10, scale)) {
-                ProgressView().controlSize(.small)
+                ProgressView().controlSize(.regular)
                 VStack(alignment: stacked ? .leading : .trailing, spacing: Room.of(2, scale)) {
-                    Text(AddMore.extraWord(.adding)).words(.lead).foregroundStyle(.secondary)
+                    Text(AddMore.extraWord(.adding) + "…").words(.label).foregroundStyle(Theme.blue)
                     if !words.isEmpty {
                         Text(words).words(.small).foregroundStyle(.secondary)
                             .multilineTextAlignment(stacked ? .leading : .trailing)
@@ -606,5 +657,42 @@ struct AddMoreScreen: View {
         .words(.body)
         .foregroundStyle(.secondary)
         .padding(.horizontal, Room.of(4, scale))
+    }
+}
+
+/// (0.18.1) The bar under the strip's words, drawn by Moblee rather than the
+/// system's, so it lays out the same in the window and in a screen picture.
+/// With a fraction it fills to it (several things, a real count); without one
+/// a short piece slides along it, which says "working" and claims no amount.
+struct AddingBar: View {
+    let fraction: Double?
+    let moving: Bool
+    let scale: CGFloat
+
+    var body: some View {
+        let height = Room.of(6, scale)
+        GeometryReader { geo in
+            let w = geo.size.width
+            ZStack(alignment: .leading) {
+                Capsule().fill(Theme.blue.opacity(0.18))
+                if let f = fraction {
+                    Capsule().fill(Theme.blue)
+                        .frame(width: max(height, w * min(max(f, 0), 1)))
+                        .animation(.easeOut(duration: 0.4), value: f)
+                } else if moving {
+                    TimelineView(.animation) { tl in
+                        let t = tl.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 1.6) / 1.6
+                        Capsule().fill(Theme.blue)
+                            .frame(width: w * 0.3)
+                            .offset(x: (w * 1.3) * t - w * 0.3)
+                    }
+                } else {
+                    Capsule().fill(Theme.blue).frame(width: w * 0.3).offset(x: w * 0.35)
+                }
+            }
+            .clipShape(Capsule())
+        }
+        .frame(height: height)
+        .accessibilityHidden(true)
     }
 }

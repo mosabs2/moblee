@@ -43,6 +43,9 @@ final class AdoptModel: ObservableObject {
         var hub = false
         var protectedFolder = false
         var icloud = false
+        /// (0.18.1) Refused because it arrived with its history already in
+        /// it, wherever it sits (Syncthing, an older Dropbox folder).
+        var historyArrived = false
         var oldUntouched = false
         /// (F4) A run for this wiki stopped part-way: the screen offers to finish it.
         var unfinished = false
@@ -65,6 +68,7 @@ final class AdoptModel: ObservableObject {
             r.hub = d["hub"] as? Bool ?? false
             r.protectedFolder = d["protected_folder"] as? Bool ?? false
             r.icloud = d["icloud"] as? Bool ?? false
+            r.historyArrived = d["history_arrived"] as? Bool ?? false
             r.oldUntouched = d["old_untouched"] as? Bool ?? false
             r.unfinished = d["unfinished"] as? Bool ?? false
             r.maybeOld = d["maybe_old"] as? Bool ?? false
@@ -95,6 +99,9 @@ final class AdoptModel: ObservableObject {
     /// (F6) The owner's word that no other Mac uses this wiki, or that Moblee
     /// there is already updated. Off until ticked; asked only of an older wiki.
     @Published var otherMacConfirmed = false
+    /// (0.18.1) The owner's word that nothing but Obsidian Sync keeps this
+    /// wiki in step, asked only of a wiki that came with its history.
+    @Published var historyConfirmed = false
     /// The answer to "Which assistant do you use?", always asked here: a
     /// choice on record on this Mac may have been made for another wiki.
     @Published var assistant: Assistant?
@@ -158,7 +165,12 @@ final class AdoptModel: ObservableObject {
         finding = true
         EngineTask.output(of: "/usr/bin/python3", [Self.script(pack)] + Self.findArguments(except: except),
                           home: home, timeout: Self.patience) { [weak self] code, data in
-            self?.answerArrived(code == 0 ? Self.parseFound(data) : [])
+            // (0.18.1, review part 3 no. 7) A look that failed or ran out of
+            // time is not "no wiki here": that made the second wiki "Use my
+            // wiki" exists to prevent, most likely on a big wiki sync had only
+            // just brought to this Mac.
+            if code == 0, let list = Self.parseFoundList(data) { self?.answerArrived(list) }
+            else { self?.answerArrived([], failed: true) }
         }
     }
 
@@ -167,9 +179,9 @@ final class AdoptModel: ObservableObject {
 
     /// The look's answer: kept, and every asker told, in the order they asked.
     /// (Also how the logic check plays a look that is still running.)
-    func answerArrived(_ list: [Found]) {
+    func answerArrived(_ list: [Found], failed: Bool = false) {
         finding = false
-        takeAnswer(list)
+        takeAnswer(list, failed: failed)
         let all = waiting
         waiting = []
         for then in all { then() }
@@ -178,14 +190,32 @@ final class AdoptModel: ObservableObject {
     /// For the logic check only: a look that has started and not answered.
     func pretendLookRunning() { finding = true }
 
+    /// (0.18.1) The last look failed or ran out of time, so `found` says
+    /// nothing about what is on this Mac.
+    @Published private(set) var lookFailed = false
+
     /// What `find` said, kept. (Also how the logic check hands it an answer.)
-    func takeAnswer(_ list: [Found]) {
+    func takeAnswer(_ list: [Found], failed: Bool = false) {
         found = list
+        lookFailed = failed
         answered = true
     }
 
-    static func parseFound(_ data: Data) -> [Found] {
-        guard let list = (try? JSONSerialization.jsonObject(with: data)) as? [[String: Any]] else { return [] }
+    /// Looks again, from the chooser's Look again after a failed look.
+    func lookAgain(home: URL, pack: URL?, except: URL?) {
+        stage = .looking
+        find(home: home, pack: pack, except: except) { [weak self] in
+            guard let self, self.stage == .looking else { return }
+            self.stage = .chooser
+        }
+    }
+
+    static func parseFound(_ data: Data) -> [Found] { parseFoundList(data) ?? [] }
+
+    /// Nil when the engine's answer is not a list at all, which is a failed
+    /// look, not an empty one.
+    static func parseFoundList(_ data: Data) -> [Found]? {
+        guard let list = (try? JSONSerialization.jsonObject(with: data)) as? [[String: Any]] else { return nil }
         return list.compactMap { d in
             guard let path = d["path"] as? String, path.hasPrefix("/") else { return nil }
             return Found(path: path,
@@ -223,6 +253,7 @@ final class AdoptModel: ObservableObject {
         report = r
         stopOld = Self.stopOldByDefault(r)
         otherMacConfirmed = false
+        historyConfirmed = false
         assistant = nil
         stage = .report
     }
@@ -330,6 +361,15 @@ struct AdoptChooser: View {
     static let foundNone = "Moblee did not find a wiki on this Mac."
     static let looking = "Looking for a wiki on this Mac…"
     static let noAnswer = "Moblee could not look at that folder. Press Try again."
+    /// (0.18.1) The look for wikis failed or ran out of time: said, never
+    /// taken as "none here".
+    static let lookFailed = "Moblee could not finish looking for a wiki on this Mac. Press Look again."
+    static let lookAgain = "Look again"
+
+    /// The look failed and found nothing to show.
+    static func failedEmpty(_ m: AdoptModel) -> Bool {
+        m.lookFailed && m.found.filter { !$0.current }.isEmpty
+    }
 
     static func sentence(_ m: AdoptModel) -> String {
         switch m.stage {
@@ -337,6 +377,7 @@ struct AdoptChooser: View {
         case .checking: return "Looking at “\(OwnWords.standingAlone(m.chosen?.lastPathComponent ?? "your wiki"))”…"
         case .noAnswer: return noAnswer
         default:
+            if failedEmpty(m) { return lookFailed }
             let shown = m.found.filter { !$0.current }
             return shown.isEmpty ? foundNone : (shown.count == 1 ? foundOne : foundMany)
         }
@@ -364,6 +405,18 @@ struct AdoptChooser: View {
             ]
         }
         var out = [ScreenButton(id: "quiet", title: model.entry.quietWords, kind: .quiet, closes: true) { flow.adoptBack() }]
+        // (0.18.1) After a failed look, Look again is the filled button and
+        // Choose a folder… the plain one beside it.
+        let failed = !busy && Self.failedEmpty(model)
+        if failed {
+            out.append(ScreenButton(id: "choose-folder", title: AdoptWords.chooseFolder, symbol: "folder",
+                                    kind: .secondary) { chooseFolder() })
+            out.append(ScreenButton(id: "main-button", title: Self.lookAgain, kind: .main) {
+                model.lookAgain(home: flow.home, pack: flow.bundledPack,
+                                except: model.entry == .menu ? flow.homeModel.vault : nil)
+            })
+            return out
+        }
         // (stage 4b, cold review L6) There during the search too, greyed only
         // while one folder is being checked, as before the redesign.
         out.append(ScreenButton(id: cardsShown ? "choose-folder" : "main-button", title: AdoptWords.chooseFolder,
@@ -519,7 +572,14 @@ struct AdoptReport: View {
     /// in iCloud Drive or a cloud-storage folder, which copies it between Macs.
     /// The same words as scripts/existing-wiki.py's SYNCED_HISTORY.
     static let syncedHistory = "This wiki is in iCloud Drive or a cloud-storage folder, which copies its history between Macs, and two Macs saving into one copied history damage it. Use it only on the Mac that made it, or on that Mac move it into the Wiki folder in your home folder."
+    /// (0.18.1) `check`'s "synced-history" with "history_arrived": a wiki this
+    /// Mac never had on record that came with its history already in it. The
+    /// same words as scripts/existing-wiki.py's COPIED_HISTORY.
+    static let historyArrived = "This wiki came with its history. If another sync tool (such as Syncthing or Dropbox) keeps it in step between Macs, two Macs saving into one copied history damage it. Use Obsidian Sync alone, or use the wiki on one Mac only."
     static let tickFirst = "Tick “No other Mac uses it” to go on."
+    /// (0.18.1) The tick asked of a wiki that came with its history.
+    static let historyTitle = "Only Obsidian Sync keeps it in step, or only this Mac uses it"
+    static let tickHistoryFirst = "Tick “Only Obsidian Sync keeps it in step” to go on."
 
     /// (F1, F5) What the not-arrived screen says under its sentence: up to
     /// two of the files that are not here yet, by name, how to bring them, and
@@ -549,8 +609,9 @@ struct AdoptReport: View {
     static let otherMacTitle = "No other Mac uses it, or Moblee there is updated"
 
     /// Whether Use this wiki can be pressed.
-    static func canUse(_ r: AdoptModel.Report, otherMacConfirmed: Bool) -> Bool {
+    static func canUse(_ r: AdoptModel.Report, otherMacConfirmed: Bool, historyConfirmed: Bool = false) -> Bool {
         r.status == "ready" && !r.isCurrent && (!r.olderThanPack || otherMacConfirmed)
+            && (!r.historyArrived || historyConfirmed)
     }
 
     static func sentence(_ r: AdoptModel.Report) -> String {
@@ -581,6 +642,7 @@ struct AdoptReport: View {
             out.append("Moblee will stop using “\(OwnWords.standingAlone(old))”. Nothing in it is deleted.")
         }
         if r.hub { out.append("Your group's Hub folder is left as it is.") }
+        if r.historyArrived { out.append(historyArrived) }
         if r.protectedFolder {
             out.append("It is in a folder macOS protects, so jobs on a schedule cannot read it.")
         }
@@ -605,8 +667,11 @@ struct AdoptReport: View {
                 : ScreenButton(id: "quiet", title: AdoptWords.chooseAnother, kind: .quiet, closes: true) { model.stage = .chooser }
             return [quiet,
                     ScreenButton(id: "main-button", title: r.unfinished ? AdoptWords.finishIt : AdoptWords.useIt,
-                                 kind: .main, enabled: Self.canUse(r, otherMacConfirmed: model.otherMacConfirmed)) {
-                        if Self.canUse(r, otherMacConfirmed: model.otherMacConfirmed) { model.stage = .question }
+                                 kind: .main, enabled: Self.canUse(r, otherMacConfirmed: model.otherMacConfirmed,
+                                                                   historyConfirmed: model.historyConfirmed)) {
+                        if Self.canUse(r, otherMacConfirmed: model.otherMacConfirmed, historyConfirmed: model.historyConfirmed) {
+                            model.stage = .question
+                        }
                     }]
         }
         if r.status == "not-arrived" {
@@ -633,6 +698,10 @@ struct AdoptReport: View {
             if r.olderThanPack {
                 said = said + Speech(Self.otherMacTitle + ": " + (model.otherMacConfirmed ? "on." : "off."))
                 if !model.otherMacConfirmed { said = said + Speech(Self.tickFirst) }
+            }
+            if r.historyArrived {
+                said = said + Speech(Self.historyTitle + ": " + (model.historyConfirmed ? "on." : "off."))
+                if !model.historyConfirmed { said = said + Speech(Self.tickHistoryFirst) }
             }
             if r.oldName != nil { said = said + Speech(Self.stopOldTitle + ": " + (model.stopOld ? "on." : "off.")) }
         } else if r.status == "not-arrived" {
@@ -726,9 +795,13 @@ struct AdoptReport: View {
                     tick(Self.otherMacTitle, id: "other-mac-updated", on: $model.otherMacConfirmed)
                         .padding(.top, Room.of(4, scale))
                 }
+                if r.historyArrived {
+                    tick(Self.historyTitle, id: "history-only-obsidian", on: $model.historyConfirmed)
+                        .padding(.top, Room.of(r.olderThanPack ? 0 : 4, scale))
+                }
                 if r.oldName != nil {
                     tick(Self.stopOldTitle, id: "stop-old-actions", on: $model.stopOld)
-                        .padding(.top, Room.of(r.olderThanPack ? 0 : 4, scale))
+                        .padding(.top, Room.of(r.olderThanPack || r.historyArrived ? 0 : 4, scale))
                 }
             }
             .padding(.horizontal, Room.of(20, scale)).padding(.vertical, Room.of(16, scale))
@@ -739,6 +812,9 @@ struct AdoptReport: View {
             if r.olderThanPack && !model.otherMacConfirmed {
                 Text(Self.tickFirst).words(.small).foregroundStyle(Theme.hintText)
                     .accessibilityIdentifier("adopt-tick-first")
+            } else if r.historyArrived && !model.historyConfirmed {
+                Text(Self.tickHistoryFirst).words(.small).foregroundStyle(Theme.hintText)
+                    .accessibilityIdentifier("adopt-tick-history-first")
             }
         }
     }

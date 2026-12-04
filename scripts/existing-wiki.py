@@ -23,9 +23,11 @@ find    Lists the Moblee wikis on this Mac: the folders in ~/Wiki, and the
 check   Says whether one folder can be taken on: ready, not-arrived (the sync
         has not brought every file yet), not-moblee (Moblee did not make it, so
         it is left alone), newer (a newer Moblee made it), synced-history (it
-        is in iCloud Drive or a cloud-storage folder with its history folder
-        inside it, which those services copy between Macs, so it is not taken
-        on) or unusable.
+        is in iCloud Drive or a cloud-storage folder, which copy its history
+        folder between Macs, so it is not taken on) or unusable. From 0.18.1
+        "history_arrived" is set on a wiki this Mac has never had on record
+        that already has a history, which Obsidian Sync never brings: a
+        warning the app asks the owner about, not a refusal.
 
 adopt   Takes the wiki on. In order, and stopping at the first thing that fails:
           1. check; anything but "ready" refuses and changes nothing;
@@ -477,6 +479,17 @@ SYNCED_HISTORY = ("This wiki is in iCloud Drive or a cloud-storage folder, which
                   "and two Macs saving into one copied history damage it. Use it only on the Mac that made it, "
                   "or on that Mac move it into the Wiki folder in your home folder.")
 
+# (0.18.1) Said of a wiki this Mac has never had on record that came with a
+# history already in it (`check` sets "history_arrived"). Obsidian Sync never
+# brings the history, so another sync tool may be copying it between Macs, and
+# two Macs saving into one copied history damage it. A warning, not a refusal:
+# `adopt` says it and goes on; the app's `AdoptReport.historyArrived` carries
+# the same sentence beside a tick the owner must give.
+COPIED_HISTORY = ("This wiki came with its history. If another sync tool (such as Syncthing or Dropbox) "
+                  "keeps it in step between Macs, two Macs saving into one copied history damage it. "
+                  "Use Obsidian Sync alone, or use the wiki on one Mac only.")
+IN_PROGRESS = CONFIG / "in-progress"
+
 
 def read_pending() -> dict | None:
     """(F4) The note an adopt leaves before it runs the updater: which wiki
@@ -522,6 +535,21 @@ def note_finished(vault: str) -> None:
         write_pending(dict(d, state="finished", finished_by="update"))
 
 
+def known_here(p: Path) -> bool:
+    """(0.18.1) This Mac has had this wiki on record: it is the wiki the record
+    names, the one a take-over's note names (or the wiki that take-over moved
+    away from), or the one the installer's own note says it was making. A
+    history in any of these may well be this Mac's own."""
+    names = [recorded()]
+    d = read_pending()
+    if d:
+        names += [d.get("wiki"), d.get("old")]
+    names.append(read_text(IN_PROGRESS, 10_000).split("\n", 1)[0].strip())
+    # Matched as the rest of this script matches folders: letter case and
+    # accent form aside, or the same folder on disk (release review).
+    return any(isinstance(n, str) and n and same_folder(n, p) for n in names)
+
+
 def check(vault: str, pack_version: str) -> dict:
     p = Path(os.path.expanduser(vault))
     r = real(p)
@@ -539,6 +567,7 @@ def check(vault: str, pack_version: str) -> dict:
         "is_current": rec_real == r, "older_than_pack": False, "hub": False,
         "protected_folder": False, "icloud": False, "old_untouched": False,
         "unfinished": bool(pend), "maybe_old": False, "missing": [], "synced_history": False,
+        "history_arrived": False,
     }
 
     def unusable(why: str) -> dict:
@@ -584,6 +613,16 @@ def check(vault: str, pack_version: str) -> dict:
     if out["synced_history"]:
         out["status"], out["why"] = "synced-history", SYNCED_HISTORY
         return out
+    # (0.18.1) The folders above are not the only things that copy a history:
+    # Syncthing, an older Dropbox folder and iCloud's Desktop and Documents do
+    # it too, wherever the wiki sits. A wiki this Mac has never had on record
+    # that already has a history may have come that way, since Obsidian Sync
+    # never brings one. It may equally be this Mac's own, moved or renamed
+    # since (the release review found three such cases), so it is reported,
+    # not refused: the app asks the owner to tick that nothing else keeps it
+    # in step before Use this wiki can be pressed.
+    if out["has_history"] and not known_here(p):
+        out["history_arrived"] = True
     out["older_than_pack"] = newer(pack_version, out["wiki_version"])
     if rec and rec_real != r and Path(rec).is_dir():
         out["old_untouched"] = untouched(Path(rec))
@@ -882,6 +921,8 @@ def adopt(vault: str, assistant: str, stop_old: bool) -> int:
         say(SENTENCES.get(c["status"], "That wiki cannot be used.") + " Nothing was changed.")
         emit("history", "fail", why=c["status"])
         return 2
+    if c.get("history_arrived"):
+        say(COPIED_HISTORY)       # (0.18.1) said, not refused; the app asked first
     p = Path(os.path.abspath(os.path.expanduser(vault)))
     # (F4) Tried again after a run for this same wiki stopped part-way: the
     # updater had already rewritten the record, so the wiki in use before is
@@ -1002,6 +1043,13 @@ def main(argv=None) -> int:
     n.add_argument("--vault", required=True)
     args = ap.parse_args(argv)
 
+    if args.cmd == "note-finished" and not unfinished_for(Path(os.path.expanduser(args.vault))):
+        # (0.18.1) Every update on a Mac that once took a wiki on comes here,
+        # because the note stays for good. Nothing unfinished means nothing to
+        # do and nothing to say: who started the update is not looked at, so
+        # an update the assistant runs no longer ends with a false "This has
+        # to be started by the owner".
+        return 0
     if args.cmd in ("adopt", "note-finished"):
         # (0.18.0 review) Taking a wiki on, and finishing that, change the
         # Mac's record and Claude's settings: the owner's act, checked as the
