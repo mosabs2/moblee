@@ -130,7 +130,7 @@ One more step, later, inside Claude Code: type `/chrome` and switch it on. If th
 
 ### Alerts on your phone (`alerts`)
 
-**What it connects.** The free ntfy app on your phone, as a private channel of your own. A thing your assistant built then sends one line to your phone when its job finishes or fails. About 3 minutes; nothing is installed on the Mac. Free.
+**What it connects.** The free ntfy app on your phone, as a private channel of your own. A thing your assistant built then sends one line to your phone when its job finishes or fails. Moblee itself also sends one when it pauses a switched-on job because its program changed, or the job fails, at most once a day for the same problem. On a Mac you do not sit at, such as an always-on Mac mini, this is the only way you hear of it. About 3 minutes; nothing is installed on the Mac. Free.
 
 **What you will be asked to do.** Get the ntfy app on your phone, open it, press the + sign to add a channel, and type the code the black window shows you. Then press Return in the window and a test alert arrives.
 

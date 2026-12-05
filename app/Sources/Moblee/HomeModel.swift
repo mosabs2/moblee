@@ -435,6 +435,12 @@ final class HomeModel: ObservableObject {
 
     func stopWatching() { timer?.invalidate(); timer = nil }
 
+    /// (next release) The waiting list read afresh once, as the timer reads
+    /// it, for the end of an update: the home screen stops watching while the
+    /// update screen is up, so without this a finished update would not know
+    /// that a job had been paused, and would offer the films ahead of it.
+    func rereadWaiting() { readRequests() }
+
     func refreshHub() {
         guard let vault else { return }
         let now = Hub.linked(vault: vault)

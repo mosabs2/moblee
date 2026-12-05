@@ -100,12 +100,17 @@ diary() {
   # the wiki's folder as "<wiki>", since a wiki is often named after its owner
   local line="$*"
   if [[ -n "${VAULT_LOCATION:-}" ]]; then
-    line="${line//\/private$VAULT_LOCATION/<wiki>}"
-    line="${line//$VAULT_LOCATION/<wiki>}"
+    line="${line//\/private"$VAULT_LOCATION"/<wiki>}"
+    line="${line//"$VAULT_LOCATION"/<wiki>}"
   fi
-  if [[ -n "${VAULT_NAME:-}" ]]; then line="${line//$VAULT_NAME/<wiki>}"; fi
-  line="${line//\/private$HOME/~}"
-  line="${line//$HOME/~}"
+  # (0.18.2) quoted, so a wiki named "Notes*" or "Sam [Wiki]" is matched as written
+  if [[ -n "${VAULT_NAME:-}" ]]; then line="${line//"$VAULT_NAME"/<wiki>}"; fi
+  # (0.18.2) the "~" is held in a variable: a bare ~ in the replacement is
+  # turned back into the home folder by bash 4 and later (Homebrew's bash,
+  # which `env bash` finds first when it is installed), undoing the line
+  local tilde='~'
+  line="${line//\/private"$HOME"/$tilde}"
+  line="${line//"$HOME"/$tilde}"
   printf '%s  %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$line" >> "$DIARY" 2>/dev/null || true
 }
 emit() {

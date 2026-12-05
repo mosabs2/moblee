@@ -179,7 +179,7 @@ defaults write moblee.practice moblee.textSize -int 0 2>/dev/null
 # (0.17.0 review) A hundred and twenty-one: a switched-on job whose files changed,
 # its tile saying Switch on again with its last refusal, at the usual size and at
 # the biggest.
-# (stage 4c) A hundred and seventy-seven now, 30j gone with its state. (next release) A hundred and fifty-one: "use my existing wiki", which is the
+# (0.18.2) A hundred and seventy-eight, with 15f (an update finished with something waiting for the owner). (stage 4c) A hundred and seventy-seven, 30j gone with its state. (next release) A hundred and fifty-one: "use my existing wiki", which is the
 # chooser (found, none, looking, looking at one, no answer), the report in each
 # of its states (switching from another wiki, a first opening, not arrived, not
 # Moblee's, newer, unusable, already in use), the question with and without its
@@ -188,9 +188,9 @@ defaults write moblee.practice moblee.textSize -int 0 2>/dev/null
 # the welcome screen's two big buttons. Then four more: the not-arrived screen of
 # a wiki that may be from long ago (also at the biggest size), a run that stopped
 # part-way offered again, and an older wiki with its tick about the other Mac given.
-[[ "$(ls "$WORK/screens" 2>/dev/null | grep -c '\.png$')" == "177" ]] && ok "a hundred and seventy-seven screens drawn to picture files ($WORK/screens)" || bad "a hundred and seventy-seven screens drawn (see $WORK/draw.txt)"
+[[ "$(ls "$WORK/screens" 2>/dev/null | grep -c '\.png$')" == "178" ]] && ok "a hundred and seventy-eight screens drawn to picture files ($WORK/screens)" || bad "a hundred and seventy-eight screens drawn (see $WORK/draw.txt)"
 "$BIN" --dark --home "$WORK/home-draw" --snapshot "$WORK/screens-dark" > "$WORK/draw-dark.txt" 2>&1
-[[ "$(ls "$WORK/screens-dark" 2>/dev/null | grep -c '\.png$')" == "177" ]] && ok "and the same hundred and seventy-seven in dark mode ($WORK/screens-dark)" || bad "a hundred and seventy-seven dark screens drawn (see $WORK/draw-dark.txt)"
+[[ "$(ls "$WORK/screens-dark" 2>/dev/null | grep -c '\.png$')" == "178" ]] && ok "and the same hundred and seventy-eight in dark mode ($WORK/screens-dark)" || bad "a hundred and seventy-eight dark screens drawn (see $WORK/draw-dark.txt)"
 # (v0.9.4) The eleven added: how the move ends, in each of its ways (none of
 # which had ever been drawn), how an UPDATE ends, in each of its four ways (only
 # the running state had been drawn), and a skill wearing a Moblee name that no
@@ -280,9 +280,9 @@ fi
 # than a list of its own; a later version puts both appearances and both
 # directions on one page from the same switch.
 "$BIN" --rtl --home "$WORK/home-draw" --snapshot "$WORK/screens-rtl" > "$WORK/draw-rtl.txt" 2>&1
-[[ "$(ls "$WORK/screens-rtl" 2>/dev/null | grep -c '\.png$')" == "177" ]] && ok "and all hundred and seventy-seven again laid out right to left ($WORK/screens-rtl)" || bad "a hundred and seventy-seven mirrored screens drawn (see $WORK/draw-rtl.txt)"
+[[ "$(ls "$WORK/screens-rtl" 2>/dev/null | grep -c '\.png$')" == "178" ]] && ok "and all hundred and seventy-eight again laid out right to left ($WORK/screens-rtl)" || bad "a hundred and seventy-eight mirrored screens drawn (see $WORK/draw-rtl.txt)"
 "$BIN" --rtl --dark --home "$WORK/home-draw" --snapshot "$WORK/screens-rtl-dark" > "$WORK/draw-rtl-dark.txt" 2>&1
-[[ "$(ls "$WORK/screens-rtl-dark" 2>/dev/null | grep -c '\.png$')" == "177" ]] && ok "  and in dark mode too ($WORK/screens-rtl-dark)" || bad "a hundred and seventy-seven mirrored dark screens drawn (see $WORK/draw-rtl-dark.txt)"
+[[ "$(ls "$WORK/screens-rtl-dark" 2>/dev/null | grep -c '\.png$')" == "178" ]] && ok "  and in dark mode too ($WORK/screens-rtl-dark)" || bad "a hundred and seventy-eight mirrored dark screens drawn (see $WORK/draw-rtl-dark.txt)"
 # A switch that drew the same picture twice would pass every count above, so
 # the key screens are required to have really come out different. These are the
 # ones the eye was put on: the welcome picture, the check-up, the name with an

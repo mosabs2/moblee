@@ -110,12 +110,19 @@ mkdir -p "$HOME/.config/moblee"
 diary() {
   local line="$*"
   if [[ -n "${VAULT:-}" ]]; then
-    line="${line//\/private$VAULT/<wiki>}"
-    line="${line//$VAULT/<wiki>}"
-    line="${line//$(basename "$VAULT")/<wiki>}"
+    # (0.18.2) quoted, so a wiki named "Notes*" or "Sam [Wiki]" is matched as written
+    local vault_base
+    vault_base="$(basename "$VAULT")"
+    line="${line//\/private"$VAULT"/<wiki>}"
+    line="${line//"$VAULT"/<wiki>}"
+    line="${line//"$vault_base"/<wiki>}"
   fi
-  line="${line//\/private$HOME/~}"
-  line="${line//$HOME/~}"
+  # (0.18.2) the "~" is held in a variable: a bare ~ in the replacement is
+  # turned back into the home folder by bash 4 and later (Homebrew's bash,
+  # which `env bash` finds first when it is installed), undoing the line
+  local tilde='~'
+  line="${line//\/private"$HOME"/$tilde}"
+  line="${line//"$HOME"/$tilde}"
   printf '%s  %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$line" >> "$DIARY" 2>/dev/null || true
 }
 # (v0.9.2) A step whose work failed used to close saying "done". `ustep` closes

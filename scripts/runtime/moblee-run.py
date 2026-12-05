@@ -44,6 +44,21 @@ commit through unchecked, as it did before when the gate was missing, rather
 than stopping every save. The end-of-reply save and the tour exit 1 on a
 refusal, which Claude shows as one line and does not treat as a reason to stop.
 
+(after 0.18.1) A switched-on job that is paused (its files changed, or Moblee's own)
+or that runs and fails tells the owner without the app being opened: a
+notification on this Mac, and a line on the phone too when the owner has
+chosen alerts (~/.config/moblee/ntfy-topic). One alert per job per problem,
+and again only after a day while the problem lasts; a run that succeeds clears
+it. The note of what was last said is kept outside the wiki, in
+~/.config/moblee/job-alerts/<label>.json. The line names the job's title and
+what to do, and nothing else: no path, no account, nothing the job wrote.
+An alert that cannot be shown or sent never changes the job's own outcome or
+exit code. ~/.config/moblee/job-alerts-off, if present, stops these alerts.
+A practice run (MOBLEE_PRACTICE=1, or a home folder that is not this
+account's own) never shows a notification on this Mac or sends to ntfy.sh: it
+uses only the stand-ins a test names in MOBLEE_PRACTICE_NOTIFIER and
+MOBLEE_PRACTICE_NTFY, and a real run ignores both.
+
 Standard-library Python only; works on the Mac's own Python 3.9.
 """
 from __future__ import annotations
@@ -52,7 +67,11 @@ import datetime
 import hashlib
 import json
 import os
+import signal
+import subprocess
 import sys
+import tempfile
+import time
 from pathlib import Path
 
 HERE = Path(os.path.realpath(__file__)).parent
@@ -162,25 +181,261 @@ def run_hook(target: str, rest: list, soft: bool) -> int:
     return 1   # not reached
 
 
-def record_refusal(app: Path, message: str) -> None:
+def record_refusal(app: Path, message: str, refused: bool = True) -> None:
     """Leave the refusal where the Moblee app reads a job's last run, so the
     tile says it. A record that cannot be written is not a reason to fail."""
     state = app / "state"
     stamp = datetime.datetime.now().isoformat(timespec="seconds")
+    record = {"started": stamp, "finished": stamp, "ok": False, "message": message}
+    if refused:
+        record["refused"] = True
     try:
         if state.is_symlink():
             return
         state.mkdir(parents=True, exist_ok=True)
-        (state / "last-run.json").write_text(json.dumps({
-            "started": stamp, "finished": stamp, "ok": False, "message": message,
-            "refused": True}, indent=2) + "\n", encoding="utf-8")
+        (state / "last-run.json").write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
         with open(state / "job-log.txt", "a", encoding="utf-8") as fh:
             fh.write(f"{stamp.replace('T', ' ')} FAILED {message}\n")
     except OSError:
         pass
 
 
+# --- (after 0.18.1) telling the owner a job is paused or failed -------------
+
+OSASCRIPT = "/usr/bin/osascript"
+NTFY_SERVER = "https://ntfy.sh/"
+ALERT_TITLE = "Moblee"
+# The same problem is said again only after a day. Twenty hours, not
+# twenty-four: a daily job runs again a hair under a day later, and a full
+# day's gap would keep the second night silent half the time.
+ALERT_GAP = 20 * 60 * 60
+READ_CAP = 64 * 1024          # a job's own record is read only this far
+# The notification's words are passed to osascript as arguments, never built
+# into its script, so nothing in a job's title can become AppleScript.
+NOTIFY_SCRIPT = ("on run argv", "display notification (item 2 of argv) with title (item 1 of argv)",
+                 "end run")
+
+
+def config_dir() -> Path:
+    return Path(os.path.expanduser("~")) / ".config" / "moblee"
+
+
+def practice_run() -> bool:
+    """MOBLEE_PRACTICE=1, or a home folder that is not this account's own (a
+    test's pretend home), judged by the disk (device and inode), never by the
+    spelling. A home that cannot be looked at is taken as the real one."""
+    if os.environ.get("MOBLEE_PRACTICE") == "1":
+        return True
+    try:
+        import pwd
+        own = pwd.getpwuid(os.getuid()).pw_dir
+        return not os.path.samestat(os.stat(own), os.stat(os.path.expanduser("~")))
+    except (ImportError, KeyError, OSError):
+        return False
+
+
+def plain_title(text, fallback: str) -> str:
+    """One short line of printable words, for a notification and the phone."""
+    words = " ".join("".join(c if c.isprintable() else " " for c in str(text or "")).split())
+    words = words or fallback
+    return words if len(words) <= 60 else words[:59].rstrip() + "…"
+
+
+def job_title(pin: dict, app: Path, label: str) -> str:
+    """The job's title as recorded when the owner switched it on, else its
+    name. Never read from the wiki at alert time (app.json can have changed
+    since, and whatever it says would go to the phone)."""
+    name = label[len("com.moblee."):] if label.startswith("com.moblee.") else label
+    title = pin.get("title") if isinstance(pin, dict) else None
+    if not (isinstance(title, str) and title.strip()):
+        title = None
+    return plain_title(title, name or "a scheduled job")
+
+
+def label_of(pin: dict, pin_path: str) -> str:
+    label = pin.get("label") if isinstance(pin, dict) else None
+    if not isinstance(label, str):
+        label = Path(pin_path).name
+        label = label[:-len(".json")] if label.endswith(".json") else label
+    label = "".join(c for c in label if c.isalnum() or c in ".-")
+    return label or "unnamed"
+
+
+def alert_on_mac(line: str) -> bool:
+    if practice_run():
+        stand_in = os.environ.get("MOBLEE_PRACTICE_NOTIFIER", "")
+        if not stand_in:
+            return False
+        program = stand_in
+    else:
+        program = OSASCRIPT
+    args = [program]
+    for statement in NOTIFY_SCRIPT:
+        args += ["-e", statement]
+    args += [ALERT_TITLE, line]
+    try:
+        r = subprocess.run(args, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                           stderr=subprocess.DEVNULL, timeout=20)
+    except Exception:  # noqa: BLE001 - an alert never changes the job's outcome
+        return False
+    return r.returncode == 0
+
+
+def ntfy_topic():
+    try:
+        t = (config_dir() / "ntfy-topic").read_text(encoding="utf-8").strip().splitlines()[0].strip()
+    except (OSError, IndexError, UnicodeDecodeError):
+        return None
+    return t if t and len(t) <= 64 and all(c.isalnum() or c in "-_" for c in t) else None
+
+
+def alert_on_phone(line: str):
+    """True when ntfy took the line, False when it could not be sent, None
+    when the owner has not chosen alerts on the phone."""
+    topic = ntfy_topic()
+    if topic is None:
+        return None
+    if practice_run():
+        server = os.environ.get("MOBLEE_PRACTICE_NTFY", "")
+        if not server:
+            return False
+    else:
+        server = NTFY_SERVER
+    try:
+        import urllib.request
+        req = urllib.request.Request(server + topic, data=line.encode("utf-8"), method="POST")
+        req.add_header("Title", ALERT_TITLE)
+        req.add_header("Content-Type", "text/plain; charset=utf-8")
+        with urllib.request.urlopen(req, timeout=15) as r:
+            return 200 <= r.status < 300
+    except Exception:  # noqa: BLE001 - no network is not the job's failure
+        return False
+
+
+def read_plain(p: Path, cap: int = READ_CAP, tail: bool = False) -> bytes:
+    """Up to cap bytes of an ordinary file (the end of it when tail), never
+    through a link and never waiting: a FIFO or a device a job left in its
+    place is not a file, and opening one to read would hang the launcher.
+    Raises OSError for anything that is not a plain file."""
+    import stat
+    fd = os.open(str(p), os.O_RDONLY | os.O_NONBLOCK | getattr(os, "O_NOFOLLOW", 0))
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise OSError("not a plain file")
+        if tail and st.st_size > cap:
+            os.lseek(fd, st.st_size - cap, os.SEEK_SET)
+        return os.read(fd, cap)
+    finally:
+        os.close(fd)
+
+
+def alert_note(label: str) -> Path:
+    return config_dir() / "job-alerts" / f"{label}.json"
+
+
+def write_note(path: Path, record: dict) -> None:
+    """Whole or not at all, and never through a link: not the note, its
+    folder, Moblee's config folder or ~/.config."""
+    for p in (path, path.parent, path.parent.parent, path.parent.parent.parent):
+        if p.is_symlink():
+            return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=str(path.parent), prefix=f".{path.name}.")
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh.write(json.dumps(record, indent=1) + "\n")
+    os.replace(tmp, path)
+
+
+def alert(label: str, problem: str, line: str, phone: bool = True) -> None:
+    """Tell the owner once about this problem: again only when it is a
+    different one, or a day has passed. Never raises."""
+    try:
+        if (config_dir() / "job-alerts-off").exists():
+            return
+        path = alert_note(label)
+        try:
+            was = json.loads(read_plain(path).decode("utf-8"))
+        except Exception:  # noqa: BLE001 - a note that does not read is no note
+            was = {}
+        now = time.time()
+        if isinstance(was, dict) and was.get("problem") == problem:
+            try:
+                if 0 <= now - float(was.get("at", 0)) < ALERT_GAP:
+                    return
+            except (TypeError, ValueError):
+                pass
+        on_mac = alert_on_mac(line)
+        on_phone = alert_on_phone(line) if phone else None
+        if on_mac or on_phone:
+            # only what got through counts: a line nobody saw is tried again next run
+            write_note(path, {"problem": problem, "at": now,
+                              "when": datetime.datetime.now().isoformat(timespec="seconds"),
+                              "mac": on_mac, "phone": on_phone})
+    except Exception:  # noqa: BLE001 - an alert never changes the job's outcome
+        pass
+
+
+def clear_alert(label: str) -> None:
+    """A run that succeeded: the next problem is told at once."""
+    try:
+        path = alert_note(label)
+        if path.exists() and not path.is_symlink():
+            write_note(path, {"problem": None,
+                              "cleared": datetime.datetime.now().isoformat(timespec="seconds")})
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def recorded_failure(app: Path, started: float) -> bool:
+    """The job's own record, written during this run, says it failed."""
+    p = app / "state" / "last-run.json"
+    try:
+        if p.lstat().st_mtime < started:
+            return False
+        rec = json.loads(read_plain(p).decode("utf-8"))
+        return isinstance(rec, dict) and rec.get("ok") is False
+    except Exception:  # noqa: BLE001 - whatever the job wrote, the launcher carries on
+        return False
+
+
+def phone_told_already(app: Path, started: float) -> bool:
+    """The job's own notify.py sent a line to the phone during this run, so
+    the phone is not told twice."""
+    p = app / "state" / "alerts-log.txt"
+    try:
+        if p.lstat().st_mtime < started - 1:
+            return False
+        tail = read_plain(p, 8192, tail=True).decode("utf-8", "replace").splitlines()
+        since = datetime.datetime.fromtimestamp(int(started)).strftime("%Y-%m-%d %H:%M:%S")
+        return any(len(x) > 20 and x[:19] >= since and x[20:].startswith("sent: ") for x in tail)
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def paused_line(title: str) -> str:
+    # the action early: a banner shows about two lines
+    return (f"Moblee paused {title} to be safe, because its program changed. "
+            "To let it run, open Moblee and press Switch on again.")
+
+
+def runtime_line(title: str) -> str:
+    return (f"Moblee did not run {title} because Moblee's own files have changed. "
+            "Open Moblee, press More, then Check my wiki, which says how to put them back.")
+
+
+def failed_line(title: str) -> str:
+    # no tile shows a plain failure, so the line sends the owner to the job's log
+    return f"{title} did not finish its last run. Ask your assistant why: it can read the job's log."
+
+
+def unreadable_line(title: str) -> str:
+    return (f"Moblee did not run {title} because its record of what was switched on is missing. "
+            "Open Moblee and press Switch on again on its tile.")
+
+
 def run_job(pin_path: str) -> int:
+    pin = {}
     try:
         pin = json.loads(Path(pin_path).read_text(encoding="utf-8"))
         app = Path(pin["app"])
@@ -189,15 +444,21 @@ def run_job(pin_path: str) -> int:
         if not (isinstance(argv, list) and argv and all(isinstance(a, str) for a in argv)
                 and isinstance(files, dict)):
             raise ValueError("badly formed")
-    except (OSError, ValueError, KeyError, TypeError):
+    except (OSError, ValueError, KeyError, TypeError, RecursionError):
         say(f"Moblee did not run this job: its record of what was switched on ({pin_path}) "
             "is missing or does not read. Press Switch on again on the job's tile in the Moblee app.")
+        label = label_of(pin, pin_path)
+        name = label[len("com.moblee."):] if label.startswith("com.moblee.") else label
+        alert(label, "unreadable", unreadable_line(plain_title(name, "a scheduled job")))
         return 1
+    label = label_of(pin, pin_path)
+    title = job_title(pin, app, label)
     problems = check_runtime(for_job)
     if problems:
         message = (f"Not run: Moblee's own files outside the wiki have changed ({problems[0]}). {FIX}")
         record_refusal(app, message)
         say(message)
+        alert(label, "runtime: " + problems[0], runtime_line(title))
         return 1
     changed = []
     for name, want in sorted(files.items()):
@@ -215,13 +476,59 @@ def run_job(pin_path: str) -> int:
         message = (f"Not run: {changed[0]} since this job was switched on. {JOB_FIX}")
         record_refusal(app, message)
         say(message)
+        alert(label, "paused: " + changed[0], paused_line(title))
         return 1
     try:
         os.chdir(str(app))
     except OSError:
         pass
-    os.execv(argv[0], argv)
-    return 1   # not reached
+    # (after 0.18.1) The job runs as a child, no longer in this launcher's
+    # place, so that its exit is seen and a failure told. A stop the scheduler
+    # sends this launcher is passed on to the job.
+    started = time.time()
+    try:
+        child = subprocess.Popen(argv)
+    except OSError as exc:
+        message = f"Not run: the job's program could not be started ({exc.strerror or exc})."
+        record_refusal(app, message, refused=False)
+        say(message)
+        alert(label, "failed", failed_line(title))
+        return 1
+
+    # A stop sent to this launcher (Switch off, Switch on again, logging out,
+    # shutting down) is passed on and is not a failure to tell. The job stays
+    # in the launcher's process group, so the scheduler's clean-up still
+    # reaches it; Ctrl-C at a Terminal already reaches the whole group, so
+    # SIGINT is noted and not sent a second time. A job ended by SIGTERM,
+    # SIGHUP or SIGINT, whoever sent it first, is a stop too. SIGKILL is not:
+    # the Mac kills a program that way when memory runs short or its signature
+    # fails, which the owner should hear about, and a scheduler's SIGKILL
+    # after a stop comes once this launcher has had the SIGTERM.
+    stopped = []
+    STOPS = (signal.SIGTERM, signal.SIGHUP, signal.SIGINT)
+
+    def pass_on(signum, _frame):
+        stopped.append(signum)
+        if signum == signal.SIGINT:
+            return
+        try:
+            child.send_signal(signum)
+        except OSError:
+            pass
+
+    for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+        try:
+            signal.signal(s, pass_on)
+        except (OSError, ValueError):
+            pass
+    code = child.wait()
+    if stopped or (code < 0 and -code in STOPS):
+        pass
+    elif code != 0 or recorded_failure(app, started):
+        alert(label, "failed", failed_line(title), phone=not phone_told_already(app, started))
+    else:
+        clear_alert(label)
+    return code if code >= 0 else 128 - code
 
 
 USAGE = ("usage: moblee-run.py [--soft] <wiki>/scripts/<script> [arguments]\n"

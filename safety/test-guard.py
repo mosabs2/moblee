@@ -23,6 +23,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import unicodedata
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 GUARD = os.path.join(HERE, "bash-guard.py")
@@ -2038,6 +2039,95 @@ def main():
 
     for label, cmd in BLOCK:
         check(label, cmd, 2, "block")
+    # (0.18.2) a page named in another letter case: on an ordinary Mac disk
+    # WIKI/Index.md is wiki/Index.md and emptying it must be refused; on a
+    # case-sensitive disk it names no file, and writing it harms nothing
+    probe = os.path.join(vault, "WIKI", "Index.md")
+    case_blind = os.path.exists(probe)
+    # the same, with no wiki on record: the guard finds the wiki from the
+    # folder the command starts in (a home with no vault-path file)
+    bare_home = os.path.join(root, "bare-home")
+    os.makedirs(bare_home, exist_ok=True)
+    env_unrecorded = dict(env, HOME=bare_home)
+    env_unrecorded.pop("MOBLEE_VAULT", None)
+    vault_up = "../" + os.path.basename(vault).upper()
+    for label, cmd in (
+            ("python open w, page in capitals", "python3 -c 'open(\"WIKI/Index.md\",\"w\").close()'"),
+            ("python open w, folder in mixed case", "python3 -c 'open(\"Wiki/index.md\",\"w\").close()'"),
+            ("python open wb, raw string, capitals", "python3 -c \"open(r'WIKI/Index.md','wb')\""),
+            ("python open w+, ./ and capitals", "python3 -c 'open(\"./WIKI/Index.md\", mode=\"w+\")'"),
+            ("python open w, through .. and capitals", "python3 -c 'open(\"outputs/../WIKI/Index.md\",\"w\")'"),
+            ("python open w, CLAUDE.md in small letters", "python3 -c 'open(\"claude.md\",\"w\")'"),
+            ("python open w, the wiki's own folder in capitals",
+             "python3 -c 'open(\"%s/wiki/Index.md\",\"w\")'" % vault_up),
+            ("python open w, exact case (both disks)", "python3 -c 'open(\"wiki/Index.md\",\"w\")'")):
+        exact = "exact case" in label
+        expect = 2 if (case_blind or exact) else 0
+        for where, use in (("on record", None), ("found from the folder", env_unrecorded)):
+            check("%s, wiki %s (%s disk)" % (label, where, "case-blind" if case_blind else "case-sensitive"),
+                  cmd, expect, "block" if expect == 2 else "allow", use_env=use)
+    # (0.18.2, attack round 3) an instruction file that is a link to a file
+    # outside the wiki is the wiki's own: writing the target is refused, with
+    # the wiki on record and found from the folder
+    shared = os.path.join(root, "shared")
+    os.makedirs(shared, exist_ok=True)
+    write(os.path.join(shared, "AGENTS.md"), "# shared AGENTS.md\n")
+    link = os.path.join(vault, "AGENTS.md")
+    if not os.path.lexists(link):
+        os.symlink(os.path.join(shared, "AGENTS.md"), link)
+        for label, cmd in (
+                ("redirect onto the linked AGENTS.md's target", "echo hi > ../shared/AGENTS.md"),
+                ("python open w on the linked AGENTS.md's target",
+                 "python3 -c 'open(\"../shared/AGENTS.md\",\"w\")'")):
+            for where, use in (("on record", None), ("found from the folder", env_unrecorded)):
+                check("%s, wiki %s" % (label, where), cmd, 2, "block", use_env=use)
+        os.unlink(link)
+    # (0.18.2, attack round 3) a folder beside the wiki whose name differs
+    # only in case is another folder on a case-sensitive disk: its pages are
+    # not the wiki's. On an ordinary disk it is the wiki itself.
+    if not case_blind:
+        twin = os.path.join(os.path.dirname(vault), os.path.basename(vault).lower())
+        os.makedirs(os.path.join(twin, "wiki"), exist_ok=True)
+        write(os.path.join(twin, "wiki", "log.md"), "# another folder's log\n")
+        write(os.path.join(twin, "CLAUDE.md"), "# another folder\n")
+        tw = "../" + os.path.basename(twin)
+        for label, cmd in (
+                ("redirect into a same-name-but-case folder beside the wiki",
+                 "echo hi > %s/wiki/log.md" % tw),
+                ("python open w, same-name-but-case folder's CLAUDE.md",
+                 "python3 -c 'open(\"%s/CLAUDE.md\",\"w\")'" % tw)):
+            for where, use in (("on record", None), ("found from the folder", env_unrecorded)):
+                check("%s, wiki %s (case-sensitive disk)" % (label, where), cmd, 0, "allow", use_env=use)
+    # (0.18.2, attack round 4) a page that is a link to a file outside the
+    # wiki is the wiki's page: emptying it through its name is refused
+    outside = os.path.join(root, "outside")
+    os.makedirs(outside, exist_ok=True)
+    write(os.path.join(outside, "target.md"), "# a page kept elsewhere\n")
+    out_link = os.path.join(vault, "wiki", "Out.md")
+    if not os.path.lexists(out_link):
+        os.symlink(os.path.join(outside, "target.md"), out_link)
+        for label, cmd in (
+                ("redirect onto a page that links outside the wiki", "echo x > wiki/Out.md"),
+                ("python open w on a page that links outside the wiki",
+                 "python3 -c 'open(\"wiki/Out.md\",\"w\")'")):
+            for where, use in (("on record", None), ("found from the folder", env_unrecorded)):
+                check("%s, wiki %s" % (label, where), cmd, 2, "block", use_env=use)
+        os.unlink(out_link)
+    # (0.18.2, attack round 4) a wiki whose folder name has an accent, named
+    # by full path with the accent composed the other way: the same files on
+    # either kind of disk, so emptying them is refused
+    v2 = os.path.join(root, unicodedata.normalize("NFC", "Vaulté"))
+    write(os.path.join(v2, "CLAUDE.md"), "# accented wiki\n")
+    write(os.path.join(v2, "wiki", "Index.md"), "# Index\n")
+    v2_other = unicodedata.normalize("NFD", v2)
+    env_v2 = dict(env, MOBLEE_VAULT=v2)
+    for label, cmd in (
+            ("redirect onto the accented wiki's page, accent decomposed",
+             "echo x > '%s/wiki/Index.md'" % v2_other),
+            ("python open w on the accented wiki's CLAUDE.md, accent decomposed",
+             "python3 -c 'open(\"%s/CLAUDE.md\",\"w\")'" % v2_other)):
+        for where, use in (("on record", env_v2), ("found from the folder", env_unrecorded)):
+            check("%s, wiki %s" % (label, where), cmd, 2, "block", where=v2, use_env=use)
     # `rm -rf ~/.cache` (the root itself) blocks in real life; but HOME is
     # pinned to the fixture root here, and when that root was created under
     # /tmp or /var/tmp the cache folder genuinely sits strictly under a

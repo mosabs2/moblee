@@ -209,7 +209,7 @@ KNOWN_SAFE_SHA256 = {
     "1f6251657d9ac39d61f342e2739ceab9268e88fe56a47f2327798454bad05f69": "extras/recall/recall.py",
     "a4294253dcd091c30997668bd55ce359076597de23e4bf341e690168373ea65c": "learning-path/moblee-tip.sh",
     "2ed93d449ff380db30307d1744cf4fa820ee78266a2fa2cb6585450c47ecd931": "safety/install-safety.py",
-    "f61372fb8144a42e79b10b3341e9b0be653b2b4f91462db97a62927b11909b70": "safety/test-guard.py",
+    "9d77f96986ef086b53c84ec3355e01095e1ff6f407023865a54a1521588e88e6": "safety/test-guard.py",
     "8a5524c075c8643ba9606bcf6243bd94523078dd504d76b52f0b629296be5ad0": "scripts/add-habits-page.py",
     "4b2f688c92a7b56fb2fc98c25a922ecf958b77b13659173e0b86cfa336aff211": "scripts/add-identity.py",
     "e0a74cf640a0a76f0bfedade668fe7cf65042e3c790c0c2e4b4ccbc6525b65ab": "scripts/add-reference-pages.py",
@@ -219,9 +219,9 @@ KNOWN_SAFE_SHA256 = {
     "ae5d3e46b97404717a53d890b40e1b11e44fe1df547298387a9e48990af4136d": "scripts/hooks/pre-commit",
     "dcf92ec50172df3066d8fffa5414fc5936402e063cca503e90793a9581273caf": "scripts/install-learning-path.py",
     "e1de2caba0c8e168fe7863790b17f035f8e99a8ca1bcd3391886ee37e09bf26c": "scripts/install-schedule.sh",
-    "02489acc9c4559728a9195ca41621eab26324b2b013818a75f35c6aa181b5660": "scripts/install-skills.sh",
-    "c45d14879163aa0a729a685df5cd4d2109243a81164dfe9d6b8a1951dc28c892": "scripts/install.sh",
-    "cf3f15de8016bc06e3e1db47927ddec5da840e5926b15b928b8001759e3659e2": "scripts/job-switch.py",
+    "a506b0baa790c528a1732861024f194b75e09860627180dbfb515e16e7d12dae": "scripts/install-skills.sh",
+    "22b0044ed3761e88edcc75780d55643df7de54ef609f4d5bc2c08640f136cbf8": "scripts/install.sh",
+    "8a0246d298149712cbfd9de3d81628a78422982109555fa6e8cb3b16fbee72c7": "scripts/job-switch.py",
     "aea04e2f4b23d1fe669649f7b7847fec941de0dfa8ed54a799739c72b8dcdc73": "scripts/lint-v2.py",
     "95e795c54a8f39cb8a3ba3b4c6993ea6072e45731028dc98cd566a733f4edf29": "scripts/log-append.py",
     "11744dc08848eaf9d6cf8c809da8896ae7b56907bfdcc8f1aed7c6e369568c70": "scripts/moblee-doctor.py",
@@ -230,7 +230,7 @@ KNOWN_SAFE_SHA256 = {
     "8d1c998cdd9208de0909e6c4b4d68b5ac667466ce2acb3c1a9ba81fbef3febda": "scripts/seed-memory.py",
     "a9adc180414697c74b671809222155e048cac776dda5dd5f165fdf7d382f2a24": "scripts/test-patch-claude-md.py",
     "3f611bcba48f9416790d74fe1202c56c4acbacf0b724d9bc4668fef8c880643b": "scripts/turn-end-commit.py",
-    "8cfd530f053e35cb4a838386af2f721c187a6142f464587e8f14d6f7f2eb9311": "scripts/update.sh",
+    "866f347caa194760e6f2ebe0ac4b515df748d41745c6a707baf296a4f2b5fb07": "scripts/update.sh",
     "83c917abdf8982e35cdef6570f47a9afe1ae23a8bbcc0a432f2de6dec3b40107": "scripts/vault-gate.py",
     "ebecd70937e2dc3b7f31e15877d0e718df2d4bf532146878c9f832e5a6998414": "scripts/vault-orient-preflight.sh",
     "5506f733bb7c75c57fb3f5cc534696bb5a0180719b7f1d060815bf035acf1eba": "scripts/vault.sh",
@@ -663,9 +663,14 @@ def _under_content(resolved, root):
     for d in CONTENT_DIRS:
         if in_root(resolved, os.path.join(root, d)):
             return True
+    # (0.18.2) both spellings of each side, as in_root does for the folders: a
+    # wiki recorded as /var/... is reached as /private/var/... once a link is
+    # followed, and its CLAUDE.md must still count
+    ps = {_fold(os.path.normpath(resolved)), _fold(_real(resolved))}
     for f in CONTENT_FILES:
-        if _fold(os.path.normpath(resolved)) == _fold(os.path.join(root, f)):
-            return True
+        for r in (root, _real(root)):
+            if _fold(os.path.join(r, f)) in ps:
+                return True
     return False
 
 
@@ -1102,17 +1107,73 @@ def _known_vault_content(resolved):
     k = known_root_of(resolved)
     if not k:
         return None
+    # (0.18.2, attack round 4) a page that is a link to a file elsewhere, or a
+    # wiki/ folder that is a link: the command names it through the wiki's
+    # own folder, so it is the wiki's page and emptying it is refused
+    if _lexically_content(resolved, k) and os.path.isfile(resolved):
+        return True
     try:
         # (v5.2) both in real-path form: a link into the wiki from elsewhere
         # resolved to the root but not to the page, so `> link/Page.md` read
         # as a new file
         rel = os.path.relpath(_real(resolved), _real(k))
+        folded = False
+        if rel.startswith(".."):
+            # (0.18.2) the root named in another letter case or accent form
+            # (../MYVAULT/wiki/Index.md): known_root_of matched it folded, so
+            # the page's place in it is taken folded too, and counts only when
+            # the disk says it is the same file (on a case-sensitive disk
+            # ../myvault is another folder)
+            rel = os.path.relpath(_fold(_real(resolved)), _fold(_real(k)))
+            folded = True
     except ValueError:
         return False
     if rel.startswith(".."):
         return False
     cand = os.path.normpath(os.path.join(k, rel))
+    if folded:
+        cand = _respelled(resolved, k, rel)
+        if not cand:
+            return False
     return bool(os.path.isfile(cand) and _under_content(cand, k))
+
+
+def _same_file(a, b):
+    """True when the disk says a and b are one file (device and inode)."""
+    try:
+        return os.path.samefile(a, b)
+    except (OSError, ValueError):
+        return False
+
+
+def _respelled(resolved, root, rel):
+    """(0.18.2, attack round 4) The file a folded match names, spelled with
+    the command's own letters: rel came from folded paths, so it is in small
+    letters, and on a case-sensitive disk wiki/index.md is no file. Its last
+    parts are taken from the path as the command gave it (folding changes no
+    slash, so the count is the same) and joined to the root. The path counts
+    only when the disk says it is the command's file."""
+    n = len([p for p in rel.split("/") if p and p != "."])
+    parts = [p for p in _real(resolved).split("/") if p]
+    if not n or len(parts) < n:
+        return None
+    cand = os.path.join(_real(root), *parts[-n:])
+    return cand if _same_file(cand, resolved) else None
+
+
+def _lexically_content(resolved, root):
+    """True when the path, as written and before any link is followed, runs
+    through one of the root's content folders or is one of its instruction
+    files, in exact spelling."""
+    lex = os.path.normpath(resolved)
+    for r in {os.path.normpath(root), _real(root)}:
+        for d in CONTENT_DIRS:
+            if lex.startswith(os.path.join(r, d) + "/"):
+                return True
+        for f in CONTENT_FILES:
+            if lex == os.path.join(r, f):
+                return True
+    return False
 
 
 def is_content_path(path_raw):
@@ -1140,6 +1201,22 @@ def is_content_path(path_raw):
         for f in CONTENT_FILES:
             if os.path.realpath(resolved) == os.path.realpath(os.path.join(vault, f)):
                 return True
+        # (0.18.2, attack round 4) a page that is a link to a file elsewhere
+        if _lexically_content(resolved, vault):
+            return True
+        # (0.18.2) another letter case or accent form: on a Mac's disk
+        # clippings/Note.md and claude.md in small letters are the same files
+        # as Clippings/Note.md and CLAUDE.md, which the exact comparison above
+        # read as new ones. The folded spelling counts only when the disk says
+        # it is the same file, since on a case-sensitive disk it is not.
+        if _under_content(resolved, vault) or _under_content(_real(resolved), _real(vault)):
+            try:
+                rel = os.path.relpath(_fold(_real(resolved)), _fold(_real(vault)))
+            except ValueError:
+                return False
+            if rel.startswith(".."):
+                return False
+            return _respelled(resolved, vault, rel) is not None
         return False
     # (v5.1) A path that resolved but is in no known or local vault is not
     # content: the name fallback below is only for a path the guard could not
@@ -1858,7 +1935,12 @@ PY_OPEN_W_CALL_RE = re.compile(
 def drop_safe_open_w(body):
     def rep(m):
         target = m.group(2)
-        if UNRESOLVABLE_RE.search(target) or is_content_path(target) or is_protected(target):
+        # (0.18.2) a page is looked for under both spellings: as written (a
+        # case-sensitive disk has only that one) and in small letters (an
+        # ordinary Mac disk reaches wiki/Index.md through WIKI/Index.md too,
+        # which the exact-case comparison below would read as a new file)
+        if (UNRESOLVABLE_RE.search(target) or is_content_path(target)
+                or is_content_path(target.lower()) or is_protected(target)):
             return m.group(0)
         return " "
     return PY_OPEN_W_CALL_RE.sub(rep, body)
@@ -2124,12 +2206,15 @@ def keyword_hit(body, lang=None, is_file=False, assigns=None):
     raw_body = body
     if lang in ("python", "unknown"):
         body = drop_throwaway_py_calls(body, assigns)
+        # (0.18.2) judged on the body as written: the target is looked up on
+        # the disk, and on a case-sensitive volume the lowercased spelling of
+        # wiki/Index.md names no file, so the truncation read as harmless
+        if not is_file:
+            body = drop_safe_open_w(body)
     low = body.lower()
     if lang in ("python", "unknown"):
         if _ATOMIC_WRITE_RE.search(low):
             low = low.replace("os.replace(", " ").replace("os.rename(", " ")
-        if not is_file:
-            low = drop_safe_open_w(low)
     for k in spec["del"]:
         if _kw_present(k, low):
             return k

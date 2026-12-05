@@ -712,6 +712,16 @@ enum Snapshots {
             f.install.items[4].state = .failed
             f.install.phase = .failed(why: "skills")
         }, "15e-update-failed", to: folder)
+        // (next release, owner's report 5 December 2026) A finished update
+        // with a job paused at home: the home screen's words under the
+        // sentence, Show me as the main button, and the films quiet.
+        draw(updateScene { f in
+            f.install.phase = .finished
+            var paused = HomeModel.Tile(kind: .job, key: "tides", title: "Tide Times", why: HomeModel.jobChangedLine,
+                                        detail: "It does not run until then", how: .silent, paid: false)
+            paused.again = true; paused.fromPin = true
+            f.homeModel.tiles = [paused]
+        }, "15f-update-finished-needs-you", to: folder)
 
         // (stage 2, adding) The black window's three steps, once one at a time
         // (v0.9.4), are the Your turn panel's three numbered lines now (A-07);

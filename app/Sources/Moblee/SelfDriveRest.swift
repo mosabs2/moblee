@@ -487,7 +487,13 @@ enum RestWalk {
             .check("the update is drawn in the rebuilt screens' window") { w in
                 RootContent.rebuilt(flow: w.flow, home: w.flow.homeModel)
             },
-            .has("Done is the main button", "main-button", label: "Done"),
+            // (next release) Show me in its place when a card waits at home,
+            // with the films then a quiet link under the list (same id).
+            .check("Done is the main button, or Show me when something waits at home", within: 5) { w in
+                let waits = UpdateScreen.needsYou(w.flow.homeModel, phase: w.flow.install.phase, purpose: .update)
+                return w.label(of: "main-button") == UpdateScreen.mainTitle(needsYou: waits)
+                    && (waits == nil || shows(w, waits!))
+            },
             .has("with the films beside it", UpdateScreen.filmsId, label: Films.offerTitle),
             .has("and Add more", UpdateScreen.addMoreId, label: AddMore.wayIn),
             .lacks("and no quiet button", "quiet"),

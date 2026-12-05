@@ -1,5 +1,65 @@
 # Changelog
 
+## v0.18.2 (5 December 2026)
+
+**A job that stops now tells you.** An owner who runs Moblee on an always-on Mac found that a scheduled job had quietly not run for three nights: Moblee had paused it, correctly, because its program had changed, but said so only on the job's tile, which nobody opens on a Mac that sits in a cupboard. The same owner tested the delete guard and the installer closely and found two smaller faults, both fixed here. Update as usual; there is nothing to switch on.
+
+**When a job is paused or fails, you are told.** A switched-on job that Moblee pauses (because its program, or Moblee's own files, changed since you switched it on), or that runs and does not finish, now shows a notification on your Mac. If you have set up Alerts on your phone, the phone gets the same line. It names the job and says what to do, for example: "Moblee paused Morning Notes to be safe, because its program changed. To let it run, open Moblee and press Switch on again." You are told once, and again a day later if the problem is still there; once the job runs properly, the next problem is told straight away. Only the job's name is sent, never anything from your wiki. If your Mac is one you do not sit at, add Alerts on your phone in Add more, since a notification on a Mac nobody looks at helps nobody. To turn these alerts off, ask your assistant to turn off Moblee's job alerts.
+
+**After an update, what needs you comes first.** When something was waiting for you (a paused job, for example), the finished update screen offered the films first, and the tile that needed you appeared only after Done. Now the screen says that something is waiting, under "Your wiki is up to date.", and its main button, Show me, takes you to it. The films are still there, as a smaller link. With nothing waiting, the screen is as before.
+
+**Two safety fixes.**
+- **A wiki on a case-sensitive drive.** Most Macs' disks ignore letter case. On an external drive formatted to respect it, the delete guard could let a one-line Python command empty a wiki page, because it looked the page's name up in small letters and found no such file. It now looks the name up as written.
+- **Your home folder's name in the install diary.** The diary writes your home folder as "~", so it carries no account name. On a Mac where a newer bash (from Homebrew, for example) comes first, and the installer was started from Terminal, the "~" turned back into the full folder name. It now stays "~". The app always used the Mac's own bash and was not affected.
+
+**For maintainers.**
+- **Job alerts:** `moblee-run.py --job` runs the job as a child process instead of `execv`, passes SIGTERM, SIGINT and SIGHUP on, and returns its exit code (128 + n for a signal). `alert()` sends a refusal (`paused: <first change>`, `runtime: <first problem>`, `unreadable`) or a failure (non-zero exit, or `state/last-run.json` written during the run with `ok: false`) to `osascript` (`display notification`, with the words as `argv`, never built into the script) and, when `~/.config/moblee/ntfy-topic` holds a valid code, one POST to ntfy.sh. Only a line that got through is noted, in `~/.config/moblee/job-alerts/<label>.json` (never written when the note, its folder, `~/.config/moblee` or `~/.config` is a link); the same problem is not said again for 20 hours (a daily job comes round a hair under 24), and a success clears the note. A stop is not told as a failure: a SIGTERM, SIGHUP or SIGINT sent to the launcher (the first two passed on to the job; SIGINT is not, since a Terminal's Ctrl-C already reached the whole group), or a job ended by SIGTERM, SIGHUP or SIGINT whoever sent it first. A job ended by SIGKILL alone is told, since that is how the Mac stops a program when memory runs short or its signature fails. The job's own `last-run.json` and `alerts-log.txt`, and the alert note, are read by `read_plain` (at most 64 KB, a plain file only, opened without following a link or waiting, so a FIFO left in their place cannot hang the launcher), and nothing they hold can stop it. The phone is not told twice when the job's own `notify.py` already reached it during the run. An alert that fails never changes the job's outcome or exit code. `job-switch.py` records the job's title in the pin; an older pin is named by its label, never by `app.json` read at alert time. `job-switch.py` and the pin reader also treat a JSON file nested too deep to read as unreadable (in 0.18.1 it stopped them with a RecursionError). Practice runs (`MOBLEE_PRACTICE=1`, or a home folder that is not the account's own) reach only `MOBLEE_PRACTICE_NOTIFIER` and `MOBLEE_PRACTICE_NTFY`. New suite `tools/test-job-alerts.py`.
+- **The update screen:** `HomeModel.rereadWaiting()` is called as an update finishes; when the home screen's main card would be something to add, switch on or mark done, `UpdateScreen` shows the home screen's waiting words in the waiting colour, Show me becomes the main button (it goes home), and the films move to the quiet link. Read to me follows the same order. New picture `15f`; the walk's update step accepts Done or Show me by the same rule.
+- **The guard:** `keyword_hit` runs `drop_safe_open_w` on the body as written and lowercases afterwards, and `drop_safe_open_w` keeps an `open(…, "w")` whose target is a page under either spelling, as written or in small letters. The first build looked only as written, and the release review found that this let `open("WIKI/Index.md","w")` through on an ordinary disk in a wiki with no recorded path, where 0.18.1 refused it. `safety/test-guard.py` now has wrongly-cased cases whose expectation follows the disk under `GUARD_TEST_FIXTURE_DIR`; run it once on a case-sensitive volume (`hdiutil create -fs "Case-sensitive APFS"`) as well. The second attack round found two older faults of the same kind, also in 0.18.1, both fixed: `is_content_path` compared a wiki found from the command's folder (none on record) by exact case, so `clippings/Note.md` or `claude.md` in small letters read as new files; and `_known_vault_content` took a page's place in the recorded wiki with a case-exact `relpath`, so `../MYVAULT/wiki/Index.md` read as outside it. Both now try the folded spelling after the exact one, and a folded match counts only when `os.path.samefile` says it is the same file, so on a case-sensitive disk a folder beside the wiki whose name differs only in case stays a different folder (the third attack round found the first build of this refused writes there, and dropped the old check on an instruction file that is a link out of the wiki; both are tested). The fourth round found two more: a page that is a link to a file outside the wiki read as outside it, and a folded match was tried in small letters, so on a case-sensitive disk a wiki folder named with its accent composed the other way missed its own `wiki/Index.md`. A path written through a content folder now counts as the wiki's whatever it links to, and a folded match takes its last parts from the path as the command gave it. The guard suite run under the Mac's usual temporary folder found one more: an instruction file was compared against one spelling of the wiki's root only, so a wiki recorded as `/var/...` and reached through `/private/var/...` lost its `CLAUDE.md`; both spellings are now compared, as they already were for folders. Run the suite once with the Mac's own `TMPDIR` as well as with one under `~/Library/Caches`. Each has refused and allowed cases, with the wiki on record and found from the folder.
+- **The diary:** `diary()` in `install.sh` and `update.sh`, and the backup line in `install-skills.sh`, hold the `~` in a variable and quote `$HOME` in the pattern. Bash 4 and later expand a bare `~` in a `${var//pat/rep}` replacement, and bash 3.2 keeps a `\~` with its backslash, so the variable is the form that reads the same in both. The wiki's own name and folder are quoted in the same patterns, so a wiki named with `*` or `[ ]` is hidden as written.
+
+### Tested
+
+- **The app.** 832 logic checks held. The off-screen walk held every step both ways round (524 steps each way, plain and mirrored in dark mode). Every screen was drawn in light, dark and right to left (178 each, with the new picture of a finished update that needs the owner), and the changed ones were looked at.
+- **The suites.** None had failures:
+
+  | Suite | Count |
+  |---|---|
+  | delete guard, ordinary disk | 882 blocked, 405 allowed, 17 asked |
+  | delete guard, case-sensitive disk | 868 blocked, 423 allowed, 17 asked |
+  | job alerts | 36 |
+  | parts | 145 |
+  | take-over | 200 |
+  | check-up | 408 |
+  | permissions | 338 |
+  | turn-end | 138 |
+  | first-days | 58 |
+  | tutor | 125 |
+  | Hub | 161 |
+  | recall | 68 |
+  | sidebar | 48 |
+  | dictation | 48 |
+  | seed-memory | 93 |
+  | weekly card | 44 |
+  | dashboard | 42 |
+  | catalogue | 44 |
+  | false-missing | 37 |
+  | lint | 34 |
+  | compact-rotate | 13 |
+  | pins | 42 |
+  | build | 232 |
+  | fence | 257 |
+  | install rig | 105 |
+  | update rig | 201 |
+
+  The release hashes are all 43 current.
+- **Reviews.** Three cold reviews (owner data, screens and words, privacy) and five attack rounds on the guard and the job alerts. They found the first guard fix let a page named in capitals through on an ordinary disk; older case-exact comparisons, from 0.18.1, in two places; a fold that then reached too far on a case-sensitive disk; a job killed outright being taken for a stop; a page that links outside the wiki read as outside it; and alert wording an owner would not know how to act on. All of it is fixed above. The fifth round broke nothing. The guard still stops an assistant's mistakes, not a program set on getting round it: another letter case spelt through a `wiki/` folder that is itself a link is let through, as it was in 0.18.1.
+- **Not tested:**
+  - a real notification on a Mac and a real message to a phone (both are tested with stand-ins);
+  - the diary under bash 4 or later, since macOS ships bash 3.2 (the fix follows the bash manual);
+  - the clean practice Macs, which this release did not rerun;
+  - a real GitHub, Chrome or Handy sign-in, which needs a person.
+
 ## v0.18.1 (4 December 2026)
 
 **Fixes to 0.18.0, and you can see when something is being added.** A careful review of 0.18.0 found thirteen things worth putting right; none of them touched your pages. This release fixes all thirteen, and adds one thing an owner asked for. Update as usual; there is nothing to switch on.

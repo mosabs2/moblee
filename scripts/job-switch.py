@@ -256,7 +256,7 @@ def pin_changes(pin_path: Path) -> list:
         files = pin["files"]
         if not isinstance(files, dict):
             raise ValueError
-    except (OSError, ValueError, KeyError, TypeError):
+    except (OSError, ValueError, KeyError, TypeError, RecursionError):
         return ["Moblee's record of what was switched on is missing or does not read"]
     changed = []
     for rel, want in sorted(files.items()):
@@ -355,17 +355,23 @@ def act(vault: Path, name: str, mode: str, dry_run: bool) -> tuple:
     manifest = {}
     try:
         manifest = json.loads((app / "app.json").read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         pass
-    title = str(manifest.get("title") or name) if isinstance(manifest, dict) else name
+    title = manifest.get("title") if isinstance(manifest, dict) else None
+    title = title if isinstance(title, str) and title.strip() else name   # (0.18.2) a string, or the name
     job = manifest.get("job") if isinstance(manifest, dict) else None
     thinking = bool(isinstance(job, dict) and job.get("thinking"))
     installed = AGENTS / plist.name
     last = {}
     try:
-        last = json.loads((app / "state" / "last-run.json").read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+        # (0.18.2) a plain file only: a FIFO left in its place would hang the read
+        rec = app / "state" / "last-run.json"
+        if rec.is_file() and not rec.is_symlink():
+            last = json.loads(rec.read_text(encoding="utf-8"))
+    except (OSError, ValueError, RecursionError):   # (0.18.2) a record nested too deep is no record
         pass
+    if not isinstance(last, dict):
+        last = {}
     status = {
         "ok": True, "title": title, "name": name, "label": label,
         "file": plist.exists(), "in_place": installed.exists(), "loaded": loaded(label),
@@ -448,6 +454,8 @@ def act(vault: Path, name: str, mode: str, dry_run: bool) -> tuple:
         try:
             pin = write_pin(label, {
                 "label": label, "app": str(app), "argv": list(args), "files": files,
+                # (after 0.18.1) the name an alert gives the job, as it was when switched on
+                "title": title,
                 "pinned_at": datetime.datetime.now().astimezone().isoformat(timespec="seconds"),
             })
             spec["ProgramArguments"] = [LAUNCH_PYTHON, str(launcher), "--job", str(pin)]

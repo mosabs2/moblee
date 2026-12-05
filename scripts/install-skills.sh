@@ -319,7 +319,8 @@ install_into() {
     fi
   done
   if [[ $KEPT -eq 1 ]]; then
-    echo "Previous copies kept at ${BACKUP_DIR/#$HOME/~}"
+    local_tilde='~'   # (0.18.2) a bare ~ here becomes the home folder again in bash 4 and later
+    echo "Previous copies kept at ${BACKUP_DIR/#"$HOME"/$local_tilde}"
   fi
 
   # ----- report ---------------------------------------------------------------

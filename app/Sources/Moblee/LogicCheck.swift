@@ -1876,6 +1876,41 @@ enum LogicCheck {
         // for a dropped file still being copied in.
         check("an update or take-over waits while a dropped file is still being copied in, and only then",
               UpdateScreen.mustWaitForCopy(dropsInFlight: 1) && !UpdateScreen.mustWaitForCopy(dropsInFlight: 0))
+        // (next release, owner's report 5 December 2026) A finished update
+        // with a job paused at home says so first and goes there; the films
+        // go quiet. With nothing waiting it is as it was.
+        do {
+            let waitingHome = HomeModel()
+            var paused = HomeModel.Tile(kind: .job, key: "tides", title: "Tide Times",
+                                        why: HomeModel.jobChangedLine, detail: "", how: .silent, paid: false)
+            paused.again = true; paused.fromPin = true
+            waitingHome.tiles = [paused]
+            let said = UpdateScreen.needsYou(waitingHome, phase: .finished, purpose: .update)
+            check("a finished update with a job waiting at home says the home screen's words, and leads to it ahead of the films",
+                  said == "One thing needs you." && said == HomeScreen.sentence(waitingHome)
+                      && UpdateScreen.mainTitle(needsYou: said) == UpdateScreen.showMeTitle
+                      && UpdateScreen.filmsPlace(phase: .finished, purpose: .update, needsYou: said) == .quiet)
+            check("and says it only once the update has finished, never while it runs or on an adopt",
+                  UpdateScreen.needsYou(waitingHome, phase: .running, purpose: .update) == nil
+                      && UpdateScreen.needsYou(waitingHome, phase: .needsCommit, purpose: .update) == nil
+                      && UpdateScreen.needsYou(waitingHome, phase: .finished, purpose: .adopt) == nil)
+            let quietHome = HomeModel()
+            let none = UpdateScreen.needsYou(quietHome, phase: .finished, purpose: .update)
+            check("with nothing waiting, a finished update is unchanged: Done, and the films as a button",
+                  none == nil && UpdateScreen.mainTitle(needsYou: none) == "Done"
+                      && UpdateScreen.filmsPlace(phase: .finished, purpose: .update, needsYou: none) == .button
+                      && UpdateScreen.filmsPlace(phase: .needsCommit, purpose: .update, needsYou: none) == .quiet
+                      && UpdateScreen.filmsPlace(phase: .running, purpose: .update, needsYou: none) == .none
+                      && UpdateScreen.filmsPlace(phase: .finished, purpose: .adopt, needsYou: none) == .none)
+            var added = paused; added.state = .done
+            quietHome.tiles = [added]
+            check("and a card already dealt with does not count as waiting",
+                  UpdateScreen.needsYou(quietHome, phase: .finished, purpose: .update) == nil)
+            var cannot = paused; cannot.state = .blocked
+            quietHome.tiles = [cannot]
+            check("nor does one that cannot be added, which asks nothing of the owner",
+                  UpdateScreen.needsYou(quietHome, phase: .finished, purpose: .update) == nil)
+        }
         check("the rest's buttons say what they do, in the rename table's words",
               Clinic.reportTitle == "Show the report" && Hub.sendTitle(to: "Kim") == "Send report to Kim"
                   && AdoptWords.useIt == "Use this wiki" && AdoptWords.finishIt == "Finish setting up"

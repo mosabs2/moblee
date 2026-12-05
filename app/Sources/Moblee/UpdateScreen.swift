@@ -255,8 +255,40 @@ struct UpdateScreen: View {
     private var offersAddMore: Bool { install.phase == .finished && !showingFilms && !install.trustNeeded }
 
     /// (v0.13.0) Every owner who updates is offered the two films, as a new
-    /// owner is at the end of the install.
-    private var offersFilms: Bool { done && purpose == .update && !showingFilms }
+    /// owner is at the end of the install: see `filmsPlace`, below.
+    /// (next release) Where the films are offered on a finished update. An owner
+    /// whose home screen had a job paused behind the update met the films
+    /// first and the card only after Done (owner's report, 5 December 2026).
+    /// So when something waits, the films go quiet under the list, as they do
+    /// on a save that did not happen, and the main button goes to what waits.
+    enum FilmsPlace: Equatable { case none, button, quiet }
+    static func filmsPlace(phase: InstallRun.Phase, purpose: Purpose, needsYou: String?) -> FilmsPlace {
+        guard purpose == .update, phase == .finished || phase == .needsCommit else { return .none }
+        return (phase == .needsCommit || needsYou != nil) ? .quiet : .button
+    }
+
+    /// What the home screen has waiting for the owner, in the home screen's
+    /// own words ("One thing needs you."), said under a finished update's
+    /// sentence. Only when a card's own button would be the home screen's
+    /// main one (a thing to add or switch on, or one to say is done): a list
+    /// of things that cannot be added asks nothing of the owner here.
+    static func needsYou(_ home: HomeModel, phase: InstallRun.Phase, purpose: Purpose) -> String? {
+        guard purpose == .update, phase == .finished, HomeScreen.showsTiles(home) else { return nil }
+        let shown = HomeScreen.shown(from: home.tiles)
+        guard HomeScreen.mainTile(shown) != nil || HomeScreen.doneMainTile(shown) != nil else { return nil }
+        return HomeScreen.sentence(home)
+    }
+    static let showMeTitle = "Show me"
+    static let needsYouId = "update-needs-you"
+
+    /// The main button on a finished update: Done, or Show me, which goes to
+    /// the home screen where the waiting card is.
+    static func mainTitle(needsYou: String?) -> String { needsYou == nil ? "Done" : showMeTitle }
+
+    private var needsYou: String? { Self.needsYou(home, phase: install.phase, purpose: purpose) }
+    private var filmsPlace: FilmsPlace {
+        showingFilms ? .none : Self.filmsPlace(phase: install.phase, purpose: purpose, needsYou: needsYou)
+    }
 
     /// Along the foot, in reading order: the quiet way out, the side trips, and
     /// the main button at the end. Nothing while the run is still going.
@@ -278,7 +310,8 @@ struct UpdateScreen: View {
         var out: [ScreenButton] = []
         // (stage 4c, screens M5) On a save that did not happen, the films are
         // a quiet link above, so the two buttons that matter sit in one row.
-        if offersFilms && install.phase != .needsCommit {
+        // (next release) So too when something waits for the owner at home.
+        if filmsPlace == .button {
             out.append(ScreenButton(id: Self.filmsId, title: Films.offerTitle, symbol: "play.rectangle",
                                     kind: .secondary) {
                 withAnimation(.easeInOut(duration: 0.25)) { showingFilms = true }
@@ -310,7 +343,9 @@ struct UpdateScreen: View {
                                             flow: flow, home: home)
             })
         }
-        out.append(ScreenButton(id: "main-button", title: "Done", kind: .main) { backHome() })
+        // (next release) With something waiting at home, the main button
+        // says so and goes there: the same way home as Done.
+        out.append(ScreenButton(id: "main-button", title: Self.mainTitle(needsYou: needsYou), kind: .main) { backHome() })
         return out
     }
 
@@ -323,6 +358,7 @@ struct UpdateScreen: View {
         } else {
             let after = adoptAfterwords
             if !after.isEmpty { said = said + Speech(after.joined(separator: " ")) }
+            if let needsYou { said = said + Speech(needsYou) }
             if !unfinished.isEmpty {
                 said = said + Speech(Self.doneCount(install) + " Not finished: "
                                      + unfinished.map(\.label).joined(separator: ", ") + ".")
@@ -333,7 +369,7 @@ struct UpdateScreen: View {
                 let under = (!unfinished.isEmpty && purpose == .update) ? "\(Self.detailsTitle), and Try again" : Self.detailsTitle
                 said = said + Speech("Under them: \(under).")
             }
-            if offersFilms && install.phase == .needsCommit { said = said + Speech("And \(Films.offerTitle).") }
+            if filmsPlace == .quiet { said = said + Speech("And \(Films.offerTitle).") }
         }
         let names = buttons.map(\.title)
         if !names.isEmpty {
@@ -363,7 +399,7 @@ struct UpdateScreen: View {
 
     var body: some View {
         MacScreen(headline: LongSentence.split(sentence).headline, lead: LongSentence.split(sentence).lead,
-                  subline: afterwordsLine, speech: speech, buttons: buttons, growsWindow: true) {
+                  subline: needsYouLine ?? afterwordsLine, speech: speech, buttons: buttons, growsWindow: true) {
             if showingFilms {
                 FilmsPanel(chosen: $filmChosen)
             } else {
@@ -400,7 +436,8 @@ struct UpdateScreen: View {
                     }
                     // (stage 4c, screens M5) The films, quiet, where the save
                     // did not happen and the buttons hold only what matters.
-                    if offersFilms && install.phase == .needsCommit {
+                    // (next release) And where something waits at home.
+                    if filmsPlace == .quiet {
                         MobleeButton(title: Films.offerTitle, symbol: "play.rectangle", kind: .quiet, id: Self.filmsId) {
                             withAnimation(.easeInOut(duration: 0.25)) { showingFilms = true }
                         }
@@ -457,6 +494,12 @@ struct UpdateScreen: View {
             guard !still, install.phase == .idle else { return }
             start()
         }
+        .onChange(of: install.phase) { _, now in
+            // (next release) The waiting list read again as the update ends,
+            // so a job waiting for the owner is said here, ahead of the films.
+            guard !still, now == .finished, purpose == .update else { return }
+            home.rereadWaiting()
+        }
         .onChange(of: dropped.inFlight) { _, now in
             guard now == 0, waitingForCopy else { return }
             waitingForCopy = false
@@ -464,6 +507,19 @@ struct UpdateScreen: View {
         }
     }
 
+
+    /// (next release) What waits for the owner at home, said under a finished
+    /// update's sentence in the colour of a thing waiting.
+    private var needsYouLine: AnyView? {
+        guard let needsYou, !showingFilms else { return nil }
+        return AnyView(
+            Text(needsYou)
+                .words(.body)
+                .foregroundStyle(Theme.waitingText)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier(Self.needsYouId))
+    }
 
     /// (next release) Said once, when a wiki has been taken on: the wiki used
     /// before is still there, and any jobs still named after it.
