@@ -434,7 +434,7 @@ fi
 # (incoming, diff) from the wiki as python3 scripts/hub-safety.py, the form the
 # allow rules name; bringing saves in and accepting rules still ask. The
 # updater's own repair step below still runs the Moblee folder's copy.
-for tool in lint-v2.py vault-gate.py vault-orient-preflight.sh log-append.py weekly-card.py turn-end-commit.py compact-rotate.py first-days.py tutor.py hub-safety.py catalogue-page.py mail-list-unread.applescript mail-tidy.applescript; do
+for tool in lint-v2.py vault-gate.py vault-orient-preflight.sh log-append.py weekly-card.py turn-end-commit.py history-copy.py compact-rotate.py first-days.py tutor.py hub-safety.py catalogue-page.py mail-list-unread.applescript mail-tidy.applescript; do
   if [[ -f "$SCRIPT_DIR/$tool" ]]; then
     if [[ -f "$VAULT/scripts/$tool" ]] && ! cmp -s "$SCRIPT_DIR/$tool" "$VAULT/scripts/$tool"; then
       keep_copy "$VAULT/scripts/$tool"
@@ -1326,6 +1326,24 @@ if [[ -d "$VAULT/.git" ]]; then
     fi
   )
 fi
+# (0.18.3) The copy of the wiki's history outside the wiki
+# (~/Library/Application Support/Moblee/history/): the first one for a wiki
+# updated to 0.18.3, brought up to date for any other. Every later commit
+# refreshes it. It never stops the update: one that cannot be made now is made
+# at the next save, and the check-up says so meanwhile (F77).
+# Judged by the script's last line, not its exit: one that was skipped, or
+# found another refresh running, exits 0 having made no copy.
+if [[ -f "$SCRIPT_DIR/history-copy.py" && -d "$VAULT/.git" ]]; then
+  HISTORY_SAID="$(python3 "$SCRIPT_DIR/history-copy.py" --vault "$VAULT" 2>/dev/null | tail -n 1)" || true
+  case "$HISTORY_SAID" in
+    "@@moblee-history copied"|"@@moblee-history unchanged")
+      echo "   a copy of the wiki's history is kept outside the wiki, refreshed after every save"
+      diary "history copy: brought up to date outside the wiki" ;;
+    *)
+      echo "   no copy of the wiki's history was made outside the wiki this time; the next save makes it (the update itself is fine)"
+      diary "history copy: NOT made this time (${HISTORY_SAID#@@moblee-history }); the next save makes it" ;;
+  esac
+fi
 
 # (v0.9.1) Read the note the subshell may have left, and tell the truth about it
 # everywhere the owner or their assistant might look: the step state the app
@@ -1420,6 +1438,42 @@ if [[ -d "$BACKUP" ]] && [[ -n "$(ls -A "$BACKUP" 2>/dev/null)" ]]; then
   echo "  $BACKUP"
 fi
 echo ""
+# ----- (0.18.3) things built for the phone before the phone link had a key ----
+# A thing's own server is copied into apps/<name>/ when it is built, and an
+# update never changes a thing's files, so one built for the phone before
+# 0.18.3 still answers anyone on the network the phone uses, once a phone
+# route is chosen (only then does it listen beyond the Mac). It is named here,
+# and the assistant gives it the new server and its key on the owner's word
+# (the build skill, step 10). Nothing is changed by this.
+OLD_REACH=()
+for _manifest in "$VAULT"/apps/*/app.json; do
+  [[ -f "$_manifest" && -f "$HOME/.config/moblee/reach.json" ]] || continue
+  _thing="${_manifest%/app.json}"
+  if grep -Eq '"reach"[[:space:]]*:[[:space:]]*true' "$_manifest" \
+     && [[ -f "$_thing/server.py" ]] && ! grep -q 'REACH_KEY_FILE' "$_thing/server.py"; then
+    # The thing's own title from its app.json; the folder's name if it has none.
+    _title="$(python3 -c 'import json, sys
+m = json.load(open(sys.argv[1], encoding="utf-8"))
+print(str(m.get("title") or "").strip() if isinstance(m, dict) else "")' "$_manifest" 2>/dev/null || true)"
+    OLD_REACH+=("${_title:-${_thing##*/}}")
+  fi
+done
+if [[ ${#OLD_REACH[@]} -gt 0 ]]; then
+  _reach_names=""
+  for _n in "${OLD_REACH[@]}"; do _reach_names="${_reach_names:+$_reach_names, }$_n"; done
+  echo "One thing worth knowing about what you open from your phone."
+  echo ""
+  echo "  Built to open from your phone before this version: $_reach_names."
+  echo "  Until given a key, each opens for anything on the network your phone uses"
+  echo "  to reach this Mac. On Tailscale that is only your own devices; on a home"
+  echo "  network or a router's remote access it is everyone on it. From this"
+  echo "  version a phone link carries a key. Nothing has been changed yet."
+  echo "  Ask $ASSISTANT_LABEL: \"give my phone things their key\". You are then given"
+  echo "  the address of each one's phone page, to open on this Mac for the new link."
+  echo "  Your old bookmark stops working until you open the new link once on the phone."
+  echo ""
+  diary "$(things ${#OLD_REACH[@]}) built for the phone still had the server from before the phone key; the owner was told"
+fi
 # ----- the wiki is somewhere macOS will not let jobs read (v0.9.1) ------------
 # The installer warns about this while the location can still be typed again.
 # An owner already in one of these folders never sees that warning, because

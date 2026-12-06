@@ -372,9 +372,19 @@ def main() -> int:
         if a.reach:
             job_lines += (
                 f"\n## From your phone\n\n"
-                f"While this Mac is awake, {a.title} also opens from your phone, at an address your assistant will "
-                f"tell you, which ends in :{a.port}, over the route you chose in Moblee's item \"Reach your things "
-                f"from your phone\". When the Mac is asleep or shut, it is not "
+                f"While this Mac is awake, {a.title} also opens from your phone, over the route you chose in "
+                f"Moblee's item \"Reach your things from your phone\". It opens only with its phone link: a link "
+                f"with a long key at the end, made for this thing alone. To get it, say \"give me the phone link "
+                f"for {a.title}\": the assistant starts it and gives you the address of its phone page, which you "
+                f"open in a browser on this Mac. The assistant never sees the key itself. That page shows the link, "
+                f"a Copy button and the steps to put it on your phone. Open the link once on your phone and add it "
+                f"to your Home Screen or bookmarks; the phone's browser then keeps the key. Anything that asks "
+                f"without the key is refused. If your phone shows \"Not allowed.\", ask the assistant for the phone "
+                f"link again. Keep the link to yourself, as you would a door key. The key is kept on this Mac in "
+                f"Moblee's own folder, never in your wiki, never in its history, never sent in an alert. If the "
+                f"link has gone somewhere it should not, ask the assistant for a new key; the old link then stops "
+                f"working. Your old bookmark stops working until you open the new link once on the phone. "
+                f"When the Mac is asleep or shut, it is not "
                 f"reachable; a page that must always be reachable goes on the web instead (the assistant can offer that).\n"
             )
     subs["__OPEN_LINES__"] = open_lines

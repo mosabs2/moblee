@@ -609,6 +609,10 @@ MOBLEE_SCRIPTS = {
     "install-learning-path.py", "install-runtime.py", "job-switch.py", "moblee-doctor.py", "moblee-setup.py",
     "patch-claude-md.py", "seed-memory.py", "stamp-starter-dates.py", "test-patch-claude-md.py",
     "turn-end-commit.py", "tutor.py", "vault-gate.py", "existing-wiki.py", "owner-start.py",
+    # (0.18.3) the copy of the wiki's history outside the wiki: its --restore
+    # moves .git aside, and the refresh already runs outside Claude, from the
+    # post-commit hook, so an unattended run never needs it
+    "history-copy.py",
 }
 
 

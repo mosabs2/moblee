@@ -89,6 +89,9 @@ struct ClinicScreen: View {
         // picture file draws whatever state it was asked for and runs nothing.
         .onAppear {
             guard !still, clinic.state == .idle else { return }
+            // (0.18.3) A Not now for the history's card lasts until the next
+            // check-up: this one.
+            home.historySetAside = false
             clinic.begin(home: flow.home, vault: home.vault, pack: pack,
                          wikiVersion: home.wikiVersion, packVersion: home.packVersion)
         }

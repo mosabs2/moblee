@@ -34,6 +34,16 @@ groups:
              switched on before 0.17.0 as it stands.
              The Mac's scheduler is a stand-in on the PATH, so nothing is loaded
              into the real one.
+  phone key  (0.18.3) On the phone route every request needs the thing's key:
+             without it, or with a wrong one, a plain 403 for the page, the
+             data, saves and everything else, whatever Host it claims; ?k=
+             sets the cookie and sends the browser on without the key in the
+             address; the cookie or the header then works; this Mac's own
+             address is unchanged; the key file is 0600, kept, never written
+             over and never served, however it is spelt. Run in-process with
+             the phone listener on the loopback, then for real on this Mac's
+             network address when it has one (skipped with a note when not).
+             The cases are in tools/test-reach.py, which also runs alone.
 """
 from __future__ import annotations
 
@@ -600,6 +610,13 @@ def test_reach_think_preview(root: Path, vault: Path) -> None:
     (app / "app.json").write_text(json.dumps(m_no, indent=2) + "\n")
 
 
+def test_reach_key(root: Path, vault: Path) -> None:
+    """(0.18.3) The phone key. The cases live in tools/test-reach.py, which
+    holds nothing that deletes so it can also be run alone where the delete
+    guard reads every script; here they count with the rest."""
+    load(PKG / "tools" / "test-reach.py", "test_reach").run(check, root, vault)
+
+
 def test_think_job(root: Path, vault: Path) -> None:
     print("think-job")
     app = vault / "apps" / "morning"
@@ -702,6 +719,29 @@ def test_think_job(root: Path, vault: Path) -> None:
     (stray / "prompt.md").write_text("hello\n")
     r = subprocess.run([PY, str(PARTS / "think-job.py"), "--app", str(stray)], env=env_probe, capture_output=True, text=True, timeout=60)
     check(r.returncode == 1 and not (stray / "state").exists(), "a folder that is not apps/<name>/ in a wiki is not run in it, and nothing is written there")
+    # (0.18.3) the finished and failed alerts name the file from the wiki down:
+    # the whole path named the Mac's account, and ntfy.sh carries the line
+    alerts = app / "state" / "alerts-log.txt"
+    (app / "fence.json").write_text(json.dumps(dict(fence, allowed_tools=["Read"], battery_floor=0, alert=True,
+                                                    minutes=20)))
+    fake.write_text("#!/bin/bash\necho 'wrote wiki/Daily Notes/today morning.md'\n")
+    before = alerts.read_text() if alerts.exists() else ""
+    r = subprocess.run(job, env=env, capture_output=True, text=True, timeout=120)
+    said = (alerts.read_text() if alerts.exists() else "")[len(before):]
+    home_folder = str(root / "think-home")
+    check(r.returncode == 0 and "finished; the answer is at apps/morning/state/last-answer.md" in said,
+          f"the finished alert names the answer from the wiki down ({said.strip()[-120:]})")
+    check(said and "/Users/" not in said and home_folder not in said and str(vault) not in said
+          and os.path.realpath(str(vault)) not in said and os.path.expanduser("~") not in said,
+          "and carries no /Users/, no home folder and no whole path to the wiki")
+    fake.write_text("#!/bin/bash\necho boom >&2\nexit 1\n")
+    before = alerts.read_text()
+    r = subprocess.run(job, env=env, capture_output=True, text=True, timeout=120)
+    said = alerts.read_text()[len(before):]
+    check(r.returncode == 1 and "did not finish; see apps/morning/state/job-log.txt" in said
+          and "/Users/" not in said and str(vault) not in said,
+          f"a failed run's alert names the log the same way ({said.strip()[-120:]})")
+    (app / "fence.json").write_text(json.dumps(fence3))
 
 
 def test_notify(root: Path, vault: Path) -> None:
@@ -736,6 +776,18 @@ def test_notify(root: Path, vault: Path) -> None:
         check(r.returncode == 0 and seen and seen[0][0] == "/moblee-testtopic" and seen[0][1] == "Demo"
               and seen[0][2] == "finished: x.json", "with alerts chosen, one flattened line goes to the topic, with its title")
         check("sent: Demo" in (app / "state" / "alerts-log.txt").read_text(), "and the send is recorded")
+        # (0.18.3) a whole path handed to notify.py by a job of the owner's own
+        # goes out from the wiki down, the home folder as ~, any account folder too
+        line = (f"done: {app / 'state' / 'last-answer.md'}; kept {home / 'notes.txt'}; "
+                f"also {os.path.realpath(str(app))}/data/x.json and /Users/someone/y.txt")
+        r = subprocess.run([PY, str(app / "notify.py"), "Demo", line], env=env, capture_output=True, text=True,
+                           timeout=30)
+        body = seen[-1][2] if seen else ""
+        check(r.returncode == 0 and body == ("done: apps/demo-thing/state/last-answer.md; kept ~/notes.txt; "
+                                             "also apps/demo-thing/data/x.json and ~/y.txt"),
+              f"a whole path in an alert is sent from the wiki down, with no home folder or account ({body})")
+        logged = (app / "state" / "alerts-log.txt").read_text().splitlines()[-1]
+        check(str(home) not in logged and "/Users/" not in logged, "and the line kept in the log matches it")
         (home / ".config" / "moblee" / "ntfy-topic").write_text("bad topic!\n")
         before = len(seen)
         r = subprocess.run([PY, str(app / "notify.py"), "Demo", "x"], env=env, capture_output=True, text=True, timeout=30)
@@ -1181,6 +1233,7 @@ def main() -> int:
         test_doctor(vault, root)
         test_keychain()
         test_reach_think_preview(root, vault)
+        test_reach_key(root, vault)
         test_think_job(root, vault)
         test_notify(root, vault)
         test_publish_share_sweep(root, vault)

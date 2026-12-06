@@ -144,6 +144,17 @@ One more step, later, inside Claude Code: type `/chrome` and switch it on. If th
 
 **What Claude will and will never do.** Only a thing built for the phone opens there, and only while this Mac is awake; when the Mac is asleep or shut, nothing is reachable, and a page that must always be reachable goes on the web instead (`12-building-things.md`).
 
+**The phone link and its key (from 0.18.3).** Each thing built for the phone has a key of its own, and its phone link carries it: a link with a long key at the end. You find it on the Mac, never in a chat. Ask Claude "give me the phone link for" and the thing's name: Claude starts it and gives you the address of its phone page, which you open in a browser on this Mac and which opens on this Mac only. Claude never sees the key. The page shows the link, a Copy button and these steps:
+
+1. On the Mac, press Copy.
+2. On the iPhone, open Safari, tap the address bar, then tap Paste and Go. This needs Handoff switched on on both, signed in to the same Apple account.
+3. If Paste is not offered, press Share on the Mac's page and choose AirDrop and your iPhone, or type the link into the phone.
+4. Add the page to your Home Screen or bookmarks on the phone; the phone's browser keeps the key from then on.
+
+On the phone route, the thing answers only a request that carries the key; anything else gets a short refusal, "Not allowed.", and nothing more. If your phone shows "Not allowed.", ask Claude for the phone link again. That matters most on the second route: on a home network or through a router's remote access, everything on that network can reach the Mac's address (a guest's phone, a television, any gadget that has been tampered with), and without the key any of them could read and change what the thing keeps. The key protects the thing's page, its data and its saving; it does not hide that this Mac is there, and it is only as private as the link, so keep the link to yourself as you would a door key. The key is kept on this Mac in Moblee's own folder, never in your wiki, never in its history, never sent in an alert, and never shared with the Hub. If a link has gone somewhere it should not, ask Claude for a new key; the old link stops working. Your old bookmark stops working until you open the new link once on the phone. Tailscale remains the recommended route: there, only your own devices can reach the Mac at all, and the key is a second lock behind that. On this Mac itself, nothing changes: a thing opened here needs no key.
+
+**A thing built for the phone before 0.18.3** keeps its own copy of the older server, because an update never changes the files of something built for you; it opens for anything on the network your phone uses. The update names any such thing at its end, the Reach item names it when you choose a route, and the check-up shows it. Say "give my phone things their key" to Claude, which brings each one up to date and gives you the address of its phone page on this Mac, where the new link is. Your old bookmark stops working until you open the new link once on the phone.
+
 ### Jobs that ask Claude while you are away (`thinking`)
 
 **What it connects.** A long-lived sign-in that lets a scheduled job ask Claude to think with nobody at the screen: a morning page, a weekly tidy. About 4 minutes; nothing is installed. Free, though each such run uses a little of your Claude allowance, and the job's page says so.

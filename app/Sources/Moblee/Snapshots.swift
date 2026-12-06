@@ -660,6 +660,15 @@ enum Snapshots {
             f.homeModel.wikiVersion = "0.7.0"; f.homeModel.newerRelease = "0.9.3"
         }, "11b-home-update-newer-release-hidden", to: folder)
         draw(homeScene { $0.homeModel.needsRepair = true }, "12-home-repair", to: folder)
+        // (0.18.3) The wiki's history cannot be read and Moblee kept a copy:
+        // Put back, with no Not now; and after a Put back that did not work,
+        // a way forward and a Not now.
+        draw(homeScene { f in
+            f.homeModel.historyLost = true; f.homeModel.needsRepair = true
+        }, "12d-home-repair-history", to: folder)
+        draw(homeScene { f in
+            f.homeModel.historyLost = true; f.homeModel.needsRepair = true; f.homeModel.repairFailed = true
+        }, "12e-home-repair-history-failed", to: folder)
         // (v0.9.4) A skill wearing a Moblee name that no Moblee left here: named,
         // with what to do, in place of a Repair that could never succeed.
         draw(homeScene { $0.homeModel.foreignSkills = ["companion"] }, "12c-home-skill-not-moblees", to: folder)

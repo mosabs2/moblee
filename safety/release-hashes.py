@@ -48,6 +48,11 @@ FILES = [
     # assistant's Stop hook, and it stages, commits and rewrites its own record
     # file, which the guard reads as clobbering.
     "scripts/turn-end-commit.py",
+    # (0.18.3) The copy of the wiki's history outside the wiki. Its --restore
+    # moves a damaged .git aside (os.rename) and rewrites its own record, which
+    # the guard reads as clobbering; the assistant runs it from the wiki when
+    # the owner asks for the history back.
+    "scripts/history-copy.py",
     "scripts/vault-orient-preflight.sh",
     "scripts/patch-claude-md.py",
     "scripts/moblee-setup.py",

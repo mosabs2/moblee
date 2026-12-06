@@ -14,7 +14,9 @@ or from the shell:
 Rules it keeps. It sends only when the owner has chosen alerts in the Moblee
 app, which leaves a topic in ~/.config/moblee/ntfy-topic; without that file it
 writes the line to state/alerts-log.txt and sends nothing. It names a file's
-path and never attaches the file. It never raises: a job must finish its own
+path and never attaches the file; (0.18.3) a whole path is written from the
+wiki down, and the home folder as ~, so the line never names the Mac's
+account. It never raises: a job must finish its own
 work whether or not the phone can be reached, and every attempt is recorded
 in state/alerts-log.txt with whether it got through. Nothing but the title and
 the one line leaves the Mac.
@@ -23,6 +25,7 @@ from __future__ import annotations
 
 import datetime
 import os
+import re
 import sys
 import urllib.request
 from pathlib import Path
@@ -50,10 +53,29 @@ def _record(line: str) -> None:
         pass
 
 
+def _from_the_wiki(line: str) -> str:
+    """(0.18.3) A whole path in the line, written from the wiki down instead
+    (apps/<name>/state/...), and the home folder as ~: a whole path names the
+    Mac's account (/Users/<account>/...), and ntfy.sh carries the line to
+    anyone who has the topic."""
+    # the wiki as this file was started by (a /var path, say) and as the disk has it (/private/var)
+    for here in (Path(os.path.abspath(__file__)).parent, HERE):
+        if here.parent.name == "apps":
+            for spelling in sorted({str(here.parent.parent), os.path.realpath(str(here.parent.parent))},
+                                   key=len, reverse=True):
+                line = line.replace(spelling + "/", "")
+    for spelling in sorted({os.path.expanduser("~"), os.path.realpath(os.path.expanduser("~"))},
+                           key=len, reverse=True):
+        if spelling and spelling != "/":
+            line = re.sub(re.escape(spelling) + r"(?![\w.-])", "~", line)
+    # any other account's folder, which names that account
+    return re.sub(r"/(?:System/Volumes/Data/)?Users/[^/\s]+", "~", line)
+
+
 def notify(title: str, line: str, timeout: float = 10.0) -> bool:
     """Send one line. Returns True if the phone service accepted it."""
-    title = " ".join(str(title).split())[:80]
-    line = " ".join(str(line).split())[:500]
+    title = " ".join(_from_the_wiki(str(title)).split())[:80]
+    line = " ".join(_from_the_wiki(str(line)).split())[:500]
     t = topic()
     if not t:
         _record(f"not sent (no alerts chosen in Moblee): {title}: {line}")

@@ -484,8 +484,16 @@ struct HomeScreen: View {
 
     /// The repair's sentence, in each of its states.
     static func repairSentence(_ home: HomeModel, repairing: Bool) -> String {
-        if home.repairFailed { return "That did not work. Tell \(home.assistant.talksTo): run a check-up." }
+        if home.repairFailed {
+            // (0.18.3) A history that could not be put back: a way forward,
+            // with Not now beside it, never a dead end.
+            if home.historyCard { return "That did not work. Ask \(home.assistant.talksTo) to look at it." }
+            return "That did not work. Tell \(home.assistant.talksTo): run a check-up."
+        }
         if repairing { return "Putting it right…" }
+        // (0.18.3) Before the guard: without its history a wiki cannot be put
+        // back the way it was on any earlier day, and the copy is waiting.
+        if home.historyCard { return historySentence }
         if home.safetyOff { return "The safety guard is off. Put it back on." }
         if home.guardStale { return "The safety guard is an older one. Bring it up to date." }
         return "One of Moblee's skills is missing. Put it back."
@@ -495,15 +503,23 @@ struct HomeScreen: View {
     /// Add more said "Put back": one word for one thing.
     static let repairTitle = "Put back"
 
+    /// (0.18.3) The card for a wiki whose history cannot be read, said the
+    /// same way on the screen and by Read to me.
+    static let historySentence = "Your wiki's earlier versions cannot be read. Moblee kept a copy. Press Put back."
+
     private var repairPrompt: some View {
         let sentence = Self.repairSentence(home, repairing: repairing)
         // A guard that is OFF is never waved through. Copies that merely differ
         // can be: an owner who changed theirs on purpose, or a repair that
         // cannot finish, must not be shut out of their cards.
-        let canPutOff = !home.safetyOff && !repairing
+        // (0.18.3) Nor is a wiki whose history is missing, until a Put back
+        // for it has been tried and did not work: then Not now puts the card
+        // away until the next check-up.
+        let canPutOff = !home.safetyOff && (!home.historyCard || home.repairFailed) && !repairing
         var buttons: [ScreenButton] = []
         if canPutOff {
             buttons.append(ScreenButton(id: "quiet", title: Self.notNow, kind: .quiet, closes: !home.guardStale) {
+                if home.historyCard { home.historySetAside = true }
                 home.repairFailed = false; home.repairSetAside = true
             })
         }
@@ -529,7 +545,8 @@ struct HomeScreen: View {
             buttons: buttons
         ) {
             VStack(spacing: Room.of(16, scale)) {
-                ScreenSymbol(symbol: home.safetyOff || home.guardStale ? "lock.shield" : "graduationcap",
+                ScreenSymbol(symbol: home.historyCard ? "clock.arrow.circlepath"
+                                : (home.safetyOff || home.guardStale ? "lock.shield" : "graduationcap"),
                              colour: home.repairFailed ? Theme.badText : Theme.waitingText)
                 if repairing { ProgressView().controlSize(.regular) }
             }

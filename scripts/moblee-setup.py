@@ -1638,6 +1638,9 @@ def install_reach():
         REACH_FILE.write_text(json.dumps({"route": "named", "address": addr,
                                           "recorded": datetime.date.today().isoformat()}, indent=2) + "\n", encoding="utf-8")
         say(f"  Recorded: your phone reaches this Mac at {addr}. Things made to open from your phone will open there while this Mac is awake.")
+        say("  Each one opens only with its own phone link, which carries a key; anything else on")
+        say("  that network is refused.")
+        say_keyless_phone_things()
         return True
     if choice != "1":
         say("  Nothing was changed.")
@@ -1662,7 +1665,37 @@ def install_reach():
                                       "recorded": datetime.date.today().isoformat()}, indent=2) + "\n", encoding="utf-8")
     say(f"  Recorded: this Mac is {ip} on your Tailscale network. Put Tailscale on your phone too, signed in to")
     say("  the same account, and things made to open from your phone will open there while this Mac is awake.")
+    say_keyless_phone_things()
     return True
+
+
+def keyless_phone_things(vault: Path | None) -> list:
+    """(0.18.3) The titles of things in the wiki's apps/ built to open from the
+    phone whose own server is from before the phone key, so would answer
+    anything on the network the phone uses once a route is chosen."""
+    found = []
+    apps = vault / "apps" if vault else None
+    if not apps or not apps.is_dir():
+        return found
+    for manifest in sorted(apps.glob("*/app.json")):
+        try:
+            m = json.loads(manifest.read_text(encoding="utf-8"))
+            server = (manifest.parent / "server.py").read_text(encoding="utf-8", errors="replace")
+        except (OSError, ValueError):
+            continue
+        if isinstance(m, dict) and m.get("reach") is True and "REACH_KEY_FILE" not in server:
+            found.append(str(m.get("title") or manifest.parent.name))
+    return found
+
+
+def say_keyless_phone_things() -> None:
+    old = keyless_phone_things(vault_path())
+    if old:
+        say("")
+        say(f"  Built to open from your phone before 0.18.3: {', '.join(old)}.")
+        say("  Until given a key, each opens for anything on the network your phone uses to reach")
+        say("  this Mac. Ask your assistant: \"give my phone things their key\". Your old bookmark")
+        say("  stops working until you open the new link once on the phone.")
 
 
 def claude_engine() -> str | None:

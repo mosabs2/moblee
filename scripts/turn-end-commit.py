@@ -43,6 +43,12 @@ WHAT IT DOES
     wiki at a time, and a run waits for a git command another conversation is
     running to finish.
 
+    (0.18.3) Once the record is written, the copy of the wiki's history kept
+    outside the wiki (scripts/history-copy.py) is brought up to date, started
+    detached and not waited for, with no time limit, so the first copy of a
+    large wiki can finish. A copy that cannot be started is noted in the log
+    and changes nothing about the save.
+
 WHAT IT LEAVES ALONE, AND WHY
     This hook saves a wiki's pages. It does not save work that is the owner's
     own, and it does not touch a snapshot somebody made deliberately.
@@ -693,7 +699,41 @@ def main() -> int:
         f"| {record['title'][:60]}")
     if "--now" in args:
         print(json.dumps(record, indent=1, ensure_ascii=False))
+        sys.stdout.flush()
+    refresh_history_copy(find_vault())
     return 0
+
+
+def refresh_history_copy(vault: Path) -> None:
+    """(0.18.3) Bring the copy of the wiki's history kept outside the wiki up
+    to date (scripts/history-copy.py). git's post-commit hook does this after
+    every commit already; this is the second way, for a wiki whose git is not
+    pointed at Moblee's hooks. It is started after the record is written,
+    detached in a session of its own and not waited for, with no time limit
+    (a time limit here once stopped the first copy of a large wiki part-way at
+    every save, so it began again from nothing each time). Nothing it does or
+    fails to do changes this run's record or its exit: the save matters more
+    than the copy of it. The copy script keeps one refresh at a time itself.
+
+    From Moblee's runtime folder it goes through the launcher beside this
+    file, which checks the copy script against its list before running it;
+    run by hand from the wiki, the wiki's own copy beside this one runs."""
+    here = Path(__file__).resolve().parent
+    script = here / "history-copy.py"
+    launcher = here / "moblee-run.py"
+    if not script.is_file():
+        return
+    if launcher.is_file():
+        cmd = [sys.executable, str(launcher), str(vault / "scripts" / "history-copy.py"),
+               "--after-commit"]
+    else:
+        cmd = [sys.executable, str(script), "--after-commit"]
+    try:
+        subprocess.Popen(cmd, env=dict(os.environ, MOBLEE_VAULT=str(vault)),
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL, start_new_session=True, close_fds=True)
+    except Exception as e:   # noqa: BLE001 - never a reason for the save to fail
+        log(f"history copy: not started ({type(e).__name__}); the next save tries again")
 
 
 if __name__ == "__main__":

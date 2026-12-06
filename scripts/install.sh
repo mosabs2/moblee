@@ -511,7 +511,7 @@ mkdir -p "$VAULT_LOCATION/scripts"
 # (0.17.0) hub-safety.py, so the assistant runs the Hub's read-only checks
 # (incoming, diff) from the wiki as python3 scripts/hub-safety.py, the form the
 # allow rules name; bringing saves in and accepting rules still ask.
-for tool in lint-v2.py vault-gate.py vault-orient-preflight.sh log-append.py weekly-card.py turn-end-commit.py compact-rotate.py first-days.py tutor.py hub-safety.py catalogue-page.py mail-list-unread.applescript mail-tidy.applescript; do
+for tool in lint-v2.py vault-gate.py vault-orient-preflight.sh log-append.py weekly-card.py turn-end-commit.py history-copy.py compact-rotate.py first-days.py tutor.py hub-safety.py catalogue-page.py mail-list-unread.applescript mail-tidy.applescript; do
   if [[ -f "$SCRIPT_DIR/$tool" ]]; then
     cp "$SCRIPT_DIR/$tool" "$VAULT_LOCATION/scripts/$tool"
   fi
@@ -810,6 +810,23 @@ step_start finish
     fi
   fi
 )
+# (0.18.3) The first copy of the wiki's history outside the wiki
+# (~/Library/Application Support/Moblee/history/), which every later commit
+# refreshes. It never stops the install: one that cannot be made now is made
+# at the next save, and the check-up says so meanwhile (F77).
+# Judged by the script's last line, not its exit: one that was skipped, or
+# found another refresh running, exits 0 having made no copy.
+if [[ -f "$SCRIPT_DIR/history-copy.py" && -d "$VAULT_LOCATION/.git" ]]; then
+  HISTORY_SAID="$(python3 "$SCRIPT_DIR/history-copy.py" --vault "$VAULT_LOCATION" 2>/dev/null | tail -n 1)" || true
+  case "$HISTORY_SAID" in
+    "@@moblee-history copied"|"@@moblee-history unchanged")
+      echo "A copy of the wiki's history is kept outside the wiki, and refreshed after every save."
+      diary "history copy: the first copy made outside the wiki" ;;
+    *)
+      echo "No copy of the wiki's history has been made outside the wiki yet; the next save makes it. (The install itself is fine.)"
+      diary "history copy: NOT made yet (${HISTORY_SAID#@@moblee-history }); the next save makes it" ;;
+  esac
+fi
 # (v0.9.1) Read whatever the subshells left, and tell the truth about it in all
 # three places the owner or their assistant might look: the step state the app
 # shows, the diary the check-up reads, and the screen.

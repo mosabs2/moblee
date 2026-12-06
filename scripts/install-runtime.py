@@ -22,6 +22,7 @@ the assistant may change a file without asking. It now runs from
     first-days.py        the first-week tour
     tutor.py             the tutor's weekly tip
     vault-gate.py        the commit gate
+    history-copy.py      (0.18.3) the copy of the wiki's history outside the wiki
     hooks/               git's pre-commit and post-commit hooks
     claude-mods/         Claude's own additions (the band above the prompt)
 
@@ -72,6 +73,9 @@ FILES = (
     ("first-days.py", "scripts/first-days.py", False),
     ("tutor.py", "scripts/tutor.py", False),
     ("vault-gate.py", "scripts/vault-gate.py", False),
+    # (0.18.3) the copy of the wiki's history outside the wiki, refreshed by
+    # the post-commit hook and the end-of-reply save
+    ("history-copy.py", "scripts/history-copy.py", False),
 )
 MODS_FROM = "mods"
 MODS_TO = "claude-mods"

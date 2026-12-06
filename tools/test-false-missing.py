@@ -117,9 +117,9 @@ def main() -> int:
     folder.mkdir(parents=True)
     saved = {n: getattr(m, n) for n in ("hub_folder", "hub_remote", "hub_manifest", "hub_me", "hub_git", "gh_tool", "gh_full_name", "gh_signed_in")}
     m.hub_folder = lambda: folder
-    m.hub_remote = lambda f: "https://github.com/mmamas40501/moblee-hub.git"
+    m.hub_remote = lambda f: "https://github.com/example-user/moblee-hub.git"
     m.hub_manifest = lambda f: {"name": "Moblee Hub", "address": https, "version": "1.4.0"}
-    m.hub_me = lambda f: "ahmed"
+    m.hub_me = lambda f: "owner1"
     m.hub_git = lambda args, timeout=30: (0, "")
     m.gh_tool = lambda: "gh"
     m.gh_signed_in = lambda gh: True

@@ -24,6 +24,9 @@ How the hooks call it:
     moblee-run.py <wiki>/scripts/first-days.py          the first-week tour (SessionStart)
     moblee-run.py <wiki>/scripts/tutor.py               the tutor's weekly tip (SessionStart)
     moblee-run.py --soft <wiki>/scripts/vault-gate.py   the commit gate (git pre-commit)
+    moblee-run.py <wiki>/scripts/history-copy.py --after-commit
+                                  (0.18.3) the copy of the wiki's history outside
+                                  the wiki (git post-commit, detached)
 
 The path names which wiki and which script, in the same words a hook used
 before 0.17.0, so that everything that reads the hook entries still knows which
@@ -83,6 +86,8 @@ RUNNABLE = {
     "first-days.py": "first-week tour",
     "tutor.py": "tutor's weekly tip",
     "vault-gate.py": "commit gate",
+    # (0.18.3) run detached by the post-commit hook, and by the end-of-reply save
+    "history-copy.py": "copy of the wiki's history",
 }
 FIX = "Press Check my wiki in the Moblee app, which says how to put them back."
 JOB_FIX = ("Look at what changed. If you want the change, press Switch on again on the job's tile "

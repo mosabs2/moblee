@@ -580,7 +580,10 @@ def check_vault(f: Findings, vault: Path | None, pack: Path | None) -> None:
         return
     f.add(OK, f"The wiki is at {vault}.")
     if not (vault / ".git").exists():
-        f.add(PROBLEM, "The wiki has no history (it is not under git), so nothing can be brought back.", "F04")
+        # (0.18.3) Where a copy of the history is kept outside the wiki, F77
+        # (check_history) says so and how to bring it back, instead of this.
+        if not history_copy_kept(vault):
+            f.add(PROBLEM, "The wiki has no history (it is not under git), so nothing can be brought back.", "F04")
     else:
         code, out = run(["git", "-C", str(vault), "config", "core.hooksPath"])
         # (0.17.0) Moblee's runtime folder outside the wiki is where an update
@@ -668,6 +671,172 @@ BAD_PORTS = {
 }
 
 
+# (0.18.3) A job that has not run yet is not a fault until a time it was due
+# has passed. The margin after that time is one of the job's own intervals, and
+# never less than this many hours: a laptop asleep at the hour runs the job at
+# the next wake, so a laptop shut overnight is not a stopped job.
+JOB_GRACE_HOURS = 12
+
+
+def _local_naive(when: datetime.datetime) -> datetime.datetime:
+    """A time as this Mac's own clock reads it, without a zone, so that it can be
+    set beside datetime.now()."""
+    return when.astimezone().replace(tzinfo=None) if when.tzinfo is not None else when
+
+
+def job_switched_on(name: str):
+    """(0.18.3) Whether a thing's job is switched on on this Mac, and since when.
+
+    Switching on (scripts/job-switch.py --on) puts com.moblee.<name>.plist in
+    ~/Library/LaunchAgents; switching off renames it with ".off". So the copy in
+    place is the answer to "is it on". The time comes from the pin the switch
+    writes beside it (its "pinned_at", from 0.17.0), which the copy in place
+    names; a copy from before the pin, or a pin that does not read, falls back
+    to the copy's own modification time. Returns (installed plist as read, or
+    None, switched-on time or None); (None, None) when it is not switched on."""
+    installed = AGENTS / f"com.moblee.{name}.plist"
+    try:
+        if installed.is_symlink() or not installed.is_file():
+            return None, None
+        spec = plistlib.loads(installed.read_bytes())
+    except Exception:  # noqa: BLE001 - a copy that does not read is still a copy in place
+        spec = None
+    if not isinstance(spec, dict):
+        spec = None
+    since = None
+    args = (spec or {}).get("ProgramArguments") or []
+    if (isinstance(args, list) and len(args) >= 4 and str(args[1]).endswith("/moblee-run.py")
+            and args[2] == "--job"):
+        try:
+            pin_path = Path(str(args[3]))
+            if pin_path.is_file() and not pin_path.is_symlink():
+                pin = json.loads(pin_path.read_text(encoding="utf-8"))
+                if isinstance(pin, dict) and pin.get("pinned_at"):
+                    since = _local_naive(datetime.datetime.fromisoformat(str(pin["pinned_at"])))
+        except (OSError, ValueError, TypeError, RecursionError):
+            since = None
+    if since is None:
+        try:
+            since = datetime.datetime.fromtimestamp(installed.stat().st_mtime)
+        except OSError:
+            since = None
+    return spec if spec is not None else {}, since
+
+
+def _next_calendar(spec, after: datetime.datetime):
+    """The first time after `after` that one launchd calendar entry (or a list
+    of them) falls due, read as the Mac's scheduler reads it: a key left out is
+    any value, and Weekday 0 and 7 are both Sunday. None when nothing falls due
+    within a year or the entry does not read."""
+    entries = spec if isinstance(spec, list) else [spec]
+    best = None
+    for s in entries:
+        if not isinstance(s, dict) or not all(isinstance(v, int) for v in s.values()):
+            continue
+        hours = [s["Hour"]] if "Hour" in s else list(range(24))
+        minutes = [s["Minute"]] if "Minute" in s else list(range(60))
+        for d in range(0, 367):
+            day = after.date() + datetime.timedelta(days=d)
+            if "Weekday" in s and (day.weekday() + 1) % 7 != s["Weekday"] % 7:
+                continue
+            if "Day" in s and day.day != s["Day"]:
+                continue
+            if "Month" in s and day.month != s["Month"]:
+                continue
+            hit = next((datetime.datetime.combine(day, datetime.time(h, m))
+                        for h in hours for m in minutes
+                        if 0 <= h < 24 and 0 <= m < 60
+                        and datetime.datetime.combine(day, datetime.time(h, m)) > after), None)
+            if hit is not None:
+                best = hit if best is None or hit < best else best
+                break
+    return best
+
+
+def job_first_due(spec: dict, job: dict, since: datetime.datetime):
+    """(0.18.3) When a job switched on at `since` first falls due: from the copy
+    in LaunchAgents, which is what the Mac's scheduler really runs, else from
+    app.json's hour, minute and weekday as the build skill wrote them into it,
+    else one interval (every_hours) after it was switched on."""
+    cal = spec.get("StartCalendarInterval") if isinstance(spec, dict) else None
+    if cal:
+        return _next_calendar(cal, since)
+    interval = spec.get("StartInterval") if isinstance(spec, dict) else None
+    if isinstance(interval, int) and interval > 0:
+        return since + datetime.timedelta(seconds=interval)
+    if isinstance(job, dict) and isinstance(job.get("hour"), int):
+        entry = {"Hour": job["hour"], "Minute": job.get("minute") if isinstance(job.get("minute"), int) else 0}
+        if isinstance(job.get("weekday"), int):
+            entry["Weekday"] = job["weekday"]
+        return _next_calendar(entry, since)
+    every = job.get("every_hours") if isinstance(job, dict) else None
+    try:
+        return since + datetime.timedelta(hours=float(every or 24))
+    except (TypeError, ValueError):
+        return since + datetime.timedelta(hours=24)
+
+
+def plain_when(when: datetime.datetime, now: datetime.datetime) -> str:
+    """`today at 09:30`, `tomorrow at 09:30`, `Saturday 09:30`, and with the date
+    when it is further off than a week either way."""
+    days = (when.date() - now.date()).days
+    clock = when.strftime("%H:%M")
+    if days == 0:
+        return f"today at {clock}"
+    if days == 1:
+        return f"tomorrow at {clock}"
+    if days == -1:
+        return f"yesterday at {clock}"
+    if -6 <= days <= 6:
+        return f"{'last ' if days < 0 else ''}{when.strftime('%A')} {clock}"
+    return f"{when.strftime('%A')} {when.day} {when.strftime('%B')} {clock}"
+
+
+def job_not_run_yet(f: Findings, title: str, name: str, job, now: datetime.datetime | None = None) -> None:
+    """(0.18.3) The finding for a job with no last-run record. Until 0.18.2 this
+    was always LOOK, so a weekly job switched on the day before made the card
+    say "This wiki needs attention" on a wiki with nothing wrong with it. Now it
+    is a fault only once a time it was due has passed, with the margin above,
+    and no run has been recorded."""
+    now = now or datetime.datetime.now()
+    spec, since = job_switched_on(name)
+    if spec is None:
+        # Not switched on: the owner's choice, said plainly, and not a fault.
+        f.add(OK, f"{title}'s job is not switched on, so it has not run on this Mac. If it was meant to be "
+                  f"switched on, the assistant can ask Moblee to show a Switch on tile (the README also has "
+                  f"the two lines); if not, nothing is wrong.", "F53",
+              sendable="One thing's scheduled job is not switched on, which may be the owner's choice.")
+        return
+    if since is None:
+        f.add(LOOK, f"{title}'s job is switched on but has never run on this Mac, and when it was switched on "
+                    f"cannot be read. A laptop asleep at the hour runs it at the next wake.", "F53",
+              sendable="One thing's scheduled job is switched on and has never run on this Mac.")
+        return
+    first = job_first_due(spec, job if isinstance(job, dict) else {}, since)
+    every = job.get("every_hours") if isinstance(job, dict) else None
+    try:
+        every_h = float(every or 24)
+    except (TypeError, ValueError):
+        every_h = 24.0
+    grace = datetime.timedelta(hours=max(every_h, JOB_GRACE_HOURS))
+    if first is None:
+        f.add(LOOK, f"{title}'s job is switched on but has never run on this Mac, and when it is due cannot be "
+                    f"read from its scheduler file.", "F53",
+              sendable="One thing's scheduled job is switched on and has never run on this Mac.")
+    elif now < first:
+        f.add(OK, f"{title}'s job is switched on and has not run yet: first run {plain_when(first, now)}.",
+              sendable="One thing's scheduled job is switched on and not yet due.")
+    elif now < first + grace:
+        f.add(OK, f"{title}'s job is switched on and was first due {plain_when(first, now)}. A laptop asleep "
+                  f"at the hour runs it at the next wake.",
+              sendable="One thing's scheduled job is switched on and has just fallen due.")
+    else:
+        f.add(LOOK, f"{title}'s job was switched on {since.strftime('%-d %B %Y')} and was first due "
+                    f"{plain_when(first, now)}, but it has not run on this Mac. It may not be loaded, or the "
+                    f"Mac may have been off since.", "F53",
+              sendable="One thing's scheduled job is switched on but has not run since it was due.")
+
+
 def check_apps(f: Findings, vault: Path | None) -> None:
     """(v0.11.0) The things built beside the wiki by the build skill: one folder
     each under apps/, with an app.json the skill's scaffold wrote. What is read
@@ -731,15 +900,24 @@ def check_apps(f: Findings, vault: Path | None) -> None:
                         f"outside the wiki, at ~/Apps/{name}/, with a pointer here. Ask the assistant to move it "
                         f"out; nothing is deleted.", "F51",
                   sendable="One thing in apps/ has an install folder inside the wiki.")
+        # (0.18.3) Built for the phone, a phone route chosen, and its own server
+        # from before the phone key: it answers anything on that network.
+        if m.get("reach") is True and (CONFIG / "reach.json").is_file() and (app / "server.py").is_file():
+            try:
+                keyless = "REACH_KEY_FILE" not in (app / "server.py").read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                keyless = False
+            if keyless:
+                f.add(LOOK, f"{title} opens from your phone without a key: it was built before 0.18.3, so anything "
+                            f"on the network your phone uses can open it and change what it keeps. Say \"give my "
+                            f"phone things their key\" to the assistant.", "F78",
+                      sendable="One thing built for the phone opens there without a key (built before 0.18.3).")
         job = m.get("job")
         if job:
             every = float(job.get("every_hours") or 24) if isinstance(job, dict) else 24.0
             last = app / "state" / "last-run.json"
             if not last.exists():
-                f.add(LOOK, f"{title}'s job has never run on this Mac. If it was meant to be switched on, the "
-                            f"assistant can ask Moblee to show a Switch on tile (the README also has the two lines); "
-                            f"if not, nothing is wrong. A laptop asleep at the hour runs it at the next wake.", "F53",
-                      sendable="One thing's scheduled job has never run on this Mac.")
+                job_not_run_yet(f, title, name, job)
             else:
                 try:
                     run_ = json.loads(last.read_text())
@@ -815,6 +993,155 @@ def check_backup(f: Findings, vault: Path | None) -> None:
               sendable="Time Machine has nowhere to copy to.")
     else:
         f.add(OK, "Time Machine has somewhere to copy to.")
+
+
+# (0.18.3) The copy of the wiki's history kept outside the wiki, in
+# ~/Library/Application Support/Moblee/history/, refreshed after every save by
+# scripts/history-copy.py. A copy more than this many days behind the wiki's
+# last save is a LOOK, and a history wound back or begun again in the wiki is
+# said for this many days after.
+HISTORY_BEHIND_DAYS = 3
+HISTORY_KEPT_DAYS = 30
+HISTORY_ROUTE = ("To bring it back, open the Moblee app and press Put back, or ask your assistant to "
+                 "\"bring back my wiki's history\". No page is changed by it.")
+_HISTORY_COPY = None
+
+
+def history_copy_module():
+    """scripts/history-copy.py beside this file, for its read-only status().
+    None when it cannot be loaded, and F77 is then left out."""
+    global _HISTORY_COPY
+    if _HISTORY_COPY is None:
+        try:
+            import importlib.util
+            spec = importlib.util.spec_from_file_location(
+                "moblee_history_copy_doctor", Path(__file__).resolve().parent / "history-copy.py")
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            _HISTORY_COPY = mod
+        except Exception:
+            return None
+    return _HISTORY_COPY
+
+
+def history_copy_kept(vault: Path) -> bool:
+    """Whether a copy of this wiki's history, holding at least one save, is
+    kept outside the wiki."""
+    mod = history_copy_module()
+    if mod is None:
+        return False
+    try:
+        folder = mod.choose_copy(vault, None)
+        return bool(folder and mod.refs_of(folder / "copy.git"))
+    except Exception:
+        return False
+
+
+def age_words(epoch) -> str:
+    try:
+        secs = max(0, int(time.time()) - int(epoch))
+    except (TypeError, ValueError):
+        return "at an unknown time"
+    if secs < 3600:
+        return "within the last hour"
+    if secs < 86400:
+        return f"{things(secs // 3600, 'hour', 'hours')} ago"
+    return f"{things(secs // 86400, 'day', 'days')} ago"
+
+
+def check_history(f: Findings, vault: Path | None) -> None:
+    """(0.18.3) F77: the copy of the wiki's history outside the wiki. OK when
+    it is there and keeps up; LOOK when there is none or it has fallen behind,
+    or when the wiki's history was wound back or begun again; PROBLEM, with the
+    way back, when the wiki's own history is gone or damaged and a copy is
+    there to bring it back from. Reads only; the copy's folder path is never
+    printed, since it carries the wiki folder's name."""
+    if vault is None:
+        return
+    mod = history_copy_module()
+    if mod is None:
+        return
+    try:
+        st = mod.status(vault)
+    except Exception:
+        f.add(UNSEEN, "Whether a copy of the wiki's history is kept outside the wiki could not be read from here.")
+        return
+    health = st.get("health")
+    if health == "unknown":
+        # git itself will not run, so nothing is known of the history: never
+        # called damaged, and Put back is not offered for it.
+        why = st.get("why")
+        if why == "owner":
+            f.add(PROBLEM, "git will not read the wiki's folder, because the folder belongs to another account "
+                           "on this Mac, so nothing can be saved and whether the wiki's history is safe cannot be "
+                           "told. Your pages are not touched by this. Do not move or delete the .git folder. Ask "
+                           "your assistant to look at it.", "F77",
+                  sendable="git will not read the wiki's folder (another account owns it).")
+        else:
+            f.add(PROBLEM, "git is not working on this Mac (this usually follows a macOS update, which takes away "
+                           "its command line tools), so nothing can be saved and whether the wiki's history is "
+                           "safe cannot be told. Your pages are not touched by this. To put it right: open "
+                           "Terminal (in Applications, then Utilities), type xcode-select --install and press "
+                           "Return, then press Install in the window that opens. When it has finished, run the "
+                           "check-up again.", "F77",
+                  sendable="git is not working on this Mac; its command line tools need installing again.")
+        return
+    if health != "healthy":
+        if not st.get("exists"):
+            if health == "damaged":
+                f.add(PROBLEM, "The wiki's history (the hidden .git folder inside it) does not read properly, "
+                               "and no copy of it is kept outside the wiki to bring it back from. Your pages are "
+                               "not touched by this. Do not move or delete the .git folder. Ask your assistant "
+                               "to look at it.", "F77")
+            return
+        what = {"missing": "is missing", "empty": "has been emptied (it holds no saves)",
+                "damaged": "does not read properly"}.get(health, "cannot be read")
+        f.add(PROBLEM, f"The wiki's history (the hidden .git folder inside it) {what}, but Moblee keeps a copy "
+                       f"of it outside the wiki, brought up to date {age_words(st.get('copied_epoch'))}, holding "
+                       f"{things(int(st.get('saves') or 0), 'save', 'saves')}. Your pages are not touched by this. "
+                       + HISTORY_ROUTE, "F77",
+              sendable=f"The wiki's history {what}; a copy outside the wiki can bring it back.")
+        return
+    if not st.get("exists"):
+        f.add(LOOK, "No copy of the wiki's history is kept outside the wiki yet, so if its hidden .git folder were "
+                    "lost, every earlier version of every page would go with it. Moblee makes one after every "
+                    "save; the next save, or the next update, makes the first.", "F77",
+              sendable="No copy of the wiki's history is kept outside the wiki yet.")
+        return
+    if st.get("damaged"):
+        f.add(LOOK, "The copy of the wiki's history kept outside the wiki does not read properly. The wiki's own "
+                    "history is fine; the next save refreshes the copy, and if this stays, ask your assistant "
+                    "to look at it.", "F77")
+        return
+    wiki_t, copy_t = st.get("wiki_tip_epoch"), st.get("tip_epoch")
+    behind = 0
+    if st.get("wiki_tip") and st.get("wiki_tip") != st.get("tip") and isinstance(wiki_t, int):
+        behind = (wiki_t - copy_t) // 86400 if isinstance(copy_t, int) else HISTORY_BEHIND_DAYS + 1
+    if behind > HISTORY_BEHIND_DAYS:
+        why = " The last try did not work." if st.get("last_error") else ""
+        f.add(LOOK, f"The copy of the wiki's history kept outside the wiki is {things(behind, 'day', 'days')} behind "
+                    f"the wiki's last save; it was last brought up to date {age_words(st.get('copied_epoch'))}.{why} "
+                    "The next save tries again; if this stays, ask your assistant to run "
+                    "python3 scripts/history-copy.py and say what it prints.", "F77",
+              sendable=f"The copy of the wiki's history is {behind} days behind.")
+    else:
+        f.add(OK, f"A copy of the wiki's history is kept outside the wiki, brought up to date "
+                  f"{age_words(st.get('copied_epoch'))}.")
+    recent = []
+    for k in st.get("kept") or []:
+        try:
+            when = datetime.datetime.fromisoformat(str(k.get("at")))
+            if (datetime.datetime.now(when.tzinfo) - when).days <= HISTORY_KEPT_DAYS:
+                recent.append(when)
+        except (TypeError, ValueError, AttributeError):
+            continue
+    if recent:
+        last = max(recent)
+        f.add(LOOK, f"On {last.strftime('%-d %B %Y')} the wiki's history was wound back or begun again. The copy "
+                    "outside the wiki kept the earlier history. If that was not meant, ask your assistant to "
+                    "\"bring back my wiki's history\": the earlier history comes back as a branch of its own, "
+                    "and nothing else is changed.", "F77",
+              sendable="The wiki's history was wound back or begun again recently; the copy kept the earlier one.")
 
 
 CLAUDE_JSON = HOME / ".claude.json"
@@ -4223,6 +4550,7 @@ def main() -> int:
     check_jobs(f)
     check_apps(f, vault)
     check_backup(f, vault)
+    check_history(f, vault)   # (0.18.3) the copy of the wiki's history outside the wiki, F77
     check_recall(f, vault)
     check_dictation(f)   # (0.17.0) the dictation extra, when Handy is on this Mac
     check_hub(f, vault)

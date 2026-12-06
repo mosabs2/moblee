@@ -232,6 +232,11 @@ def mac_side(home: Path) -> set:
                     continue
                 if rel.startswith(".claude/projects/"):
                     rel = ".claude/projects/<wiki>/" + rel.split("/", 3)[-1]
+                # (0.18.3) the copy of the wiki's history: its folder is named
+                # from the wiki's path and its files are the wiki's own saves,
+                # so only that there is one is compared
+                if rel.startswith("Library/Application Support/Moblee/history/"):
+                    rel = "Library/Application Support/Moblee/history/<wiki>/"
                 out.add(rel)
     return out
 

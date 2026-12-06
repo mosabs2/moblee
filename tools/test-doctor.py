@@ -65,6 +65,11 @@ The groups:
             typed out, with a stub agent on PATH that forks a child of its own,
             so that the killing of the whole process group is really run and not
             merely assumed.
+  jobs      (0.18.3) A built thing's job that has not run yet: fine while it
+            is switched on and not yet due (with its first run in plain
+            words), F53 once a due time and the margin for a sleeping laptop
+            have passed, and never a fault when it is not switched on; weekly,
+            daily and hourly schedules read as the Mac's scheduler reads them.
 
 Everything is built under $TMPDIR. Nothing is deleted, here or anywhere: the
 practice wikis are left where they are (a few kilobytes) and named at the end.
@@ -2873,6 +2878,143 @@ def test_outside(doctor, work):
         doctor.HOME, doctor.CONFIG, doctor.SETTINGS, doctor.AGENTS = saved
 
 
+def test_job_first_run(doctor, work):
+    """(0.18.3) F53 for a job with no last-run record: a fault only once a time
+    it was due has passed (with the sleeping-laptop margin) and it has not run.
+    A tester's Mac, the day after the 0.18.2 update, read "Your wiki needs
+    attention" for a weekly job switched on the day before and first due on
+    the Saturday."""
+    root = work / "jobs-first-run"
+    agents = root / "LaunchAgents"
+    pins = root / "job-pins"
+    agents.mkdir(parents=True, exist_ok=True)
+    pins.mkdir(parents=True, exist_ok=True)
+    vault = root / "wiki"
+
+    def thing(name, job):
+        app = vault / "apps" / name
+        (app / "state").mkdir(parents=True, exist_ok=True)
+        (app / "README.md").write_text("# readme\n")
+        (app / "app.json").write_text(json.dumps({"name": name, "title": name.title(), "job": job}))
+        return app
+
+    def switch_on(name, schedule, since=None, pinned=True):
+        label = f"com.moblee.{name}"
+        spec = {"Label": label, **schedule}
+        if pinned:
+            pin = pins / f"{label}.json"
+            pin.write_text(json.dumps({"label": label, "pinned_at": since.astimezone().isoformat(timespec="seconds")}))
+            spec["ProgramArguments"] = ["/usr/bin/python3", "/x/runtime/0.18.3/moblee-run.py", "--job", str(pin)]
+        else:
+            spec["ProgramArguments"] = ["/usr/bin/python3", str(vault / "apps" / name / "job.py")]
+        path = agents / f"{label}.plist"
+        path.write_bytes(plistlib.dumps(spec))
+        if not pinned and since is not None:
+            os.utime(path, (since.timestamp(), since.timestamp()))
+        return path
+
+    def rows_for(name, job, now=None):
+        f = doctor.Findings()
+        doctor.job_not_run_yet(f, name.title(), name, job, now)
+        return f.rows
+
+    saved = doctor.AGENTS
+    doctor.AGENTS = agents
+    try:
+        weekly = {"every_hours": 168, "label": "com.moblee.weekly", "hour": 9, "minute": 30, "weekday": 6}
+        sat = {"StartCalendarInterval": {"Weekday": 6, "Hour": 9, "Minute": 30}}
+        thing("weekly", weekly)
+        # the tester's case: switched on Tuesday evening, looked at Wednesday, due Saturday 09:30
+        switch_on("weekly", sat, datetime.datetime(2026, 12, 1, 18, 0))
+        r = rows_for("weekly", weekly, datetime.datetime(2026, 12, 2, 10, 0))
+        check("jobs", "switched on and not yet due: fine, with the first run in plain words",
+              len(r) == 1 and r[0]["level"] == doctor.OK and "first run Saturday 09:30" in r[0]["text"],
+              str(r)[:160])
+        check("jobs", "and it does not make the card say the wiki needs attention",
+              doctor.card_facts(r)[0] == "healthy", doctor.card_facts(r)[0])
+        check("jobs", "the sendable wording carries no name",
+              "Weekly" not in r[0].get("sendable", "Weekly"), str(r)[:160])
+        r = rows_for("weekly", weekly, datetime.datetime(2026, 12, 4, 10, 0))
+        check("jobs", "the day before, the first run is tomorrow",
+              r[0]["level"] == doctor.OK and "first run tomorrow at 09:30" in r[0]["text"], str(r)[:160])
+        # just past its time, inside the margin for a sleeping laptop: still fine
+        r = rows_for("weekly", weekly, datetime.datetime(2026, 12, 6, 8, 0))
+        check("jobs", "just past its first time: fine, and says a sleeping laptop runs it at the next wake",
+              r[0]["level"] == doctor.OK and "was first due yesterday at 09:30" in r[0]["text"]
+              and "next wake" in r[0]["text"], str(r)[:160])
+        # a week after the first due time with no run: F53
+        r = rows_for("weekly", weekly, datetime.datetime(2026, 12, 13, 10, 0))
+        check("jobs", "switched on and overdue: F53, LOOK, saying when it was due",
+              r[0]["level"] == doctor.LOOK and r[0]["guide"] == "F53" and "has not run" in r[0]["text"]
+              and "1 December 2026" in r[0]["text"] and "Saturday 5 December 09:30" in r[0]["text"], str(r)[:200])
+        check("jobs", "and that one does count on the card",
+              doctor.card_facts(r)[0] == "unwell", doctor.card_facts(r)[0])
+        # the same through check_apps, at the real time: switched on a month ago
+        switch_on("weekly", sat, datetime.datetime.now() - datetime.timedelta(days=30))
+        f = doctor.Findings()
+        doctor.check_apps(f, vault)
+        f53 = [x for x in f.rows if x.get("guide") == "F53"]
+        check("jobs", "check_apps raises F53 for a job switched on a month ago that never ran",
+              len(f53) == 1 and f53[0]["level"] == doctor.LOOK, str(f.rows)[:200])
+        switch_on("weekly", sat, datetime.datetime.now() - datetime.timedelta(minutes=5))
+        f = doctor.Findings()
+        doctor.check_apps(f, vault)
+        check("jobs", "and not for one switched on five minutes ago",
+              not [x for x in f.rows if x["level"] != doctor.OK]
+              and any("first run" in x["text"] for x in f.rows), str(f.rows)[:200])
+
+        # never switched on: today's wording, at OK, so the card stays healthy
+        daily = {"every_hours": 24, "label": "com.moblee.daily", "hour": 7, "minute": 0, "weekday": None}
+        thing("daily", daily)
+        r = rows_for("daily", daily, datetime.datetime(2026, 12, 2, 10, 0))
+        check("jobs", "never switched on: says so, and that nothing is wrong if that was meant",
+              len(r) == 1 and r[0]["level"] == doctor.OK and "not switched on" in r[0]["text"]
+              and "nothing is wrong" in r[0]["text"], str(r)[:160])
+        check("jobs", "and it does not count as needing attention", doctor.card_facts(r)[0] == "healthy")
+        (agents / "com.moblee.daily.plist.off").write_bytes(plistlib.dumps({"Label": "com.moblee.daily"}))
+        r = rows_for("daily", daily, datetime.datetime(2026, 12, 2, 10, 0))
+        check("jobs", "a copy set aside with .off by Switch off is still off",
+              r[0]["level"] == doctor.OK and "not switched on" in r[0]["text"], str(r)[:160])
+        # switched on before 0.17.0 (no pin): the copy's own time stands in
+        switch_on("daily", {"StartCalendarInterval": {"Hour": 7, "Minute": 0}},
+                  datetime.datetime.now() - datetime.timedelta(days=3), pinned=False)
+        r = rows_for("daily", daily)
+        check("jobs", "a copy with no pin: its file time is when it was switched on, and three days is overdue",
+              r[0]["level"] == doctor.LOOK and r[0]["guide"] == "F53", str(r)[:160])
+
+        # an hourly job, by StartInterval and by a calendar entry with the minute only
+        hourly = {"every_hours": 1, "label": "com.moblee.hourly"}
+        thing("hourly", hourly)
+        switch_on("hourly", {"StartInterval": 3600}, datetime.datetime(2026, 12, 2, 9, 50))
+        r = rows_for("hourly", hourly, datetime.datetime(2026, 12, 2, 10, 0))
+        check("jobs", "an hourly job switched on ten minutes ago: first run today at 10:50",
+              r[0]["level"] == doctor.OK and "first run today at 10:50" in r[0]["text"], str(r)[:160])
+        r = rows_for("hourly", hourly, datetime.datetime(2026, 12, 2, 20, 0))
+        check("jobs", "an hourly job a few hours past its time is inside the overnight margin",
+              r[0]["level"] == doctor.OK and "was first due" in r[0]["text"], str(r)[:160])
+        r = rows_for("hourly", hourly, datetime.datetime(2026, 12, 4, 10, 0))
+        check("jobs", "an hourly job two days past its time with no run: F53",
+              r[0]["level"] == doctor.LOOK and r[0]["guide"] == "F53", str(r)[:160])
+        switch_on("hourly", {"StartCalendarInterval": {"Minute": 15}}, datetime.datetime(2026, 12, 2, 9, 50))
+        r = rows_for("hourly", hourly, datetime.datetime(2026, 12, 2, 10, 0))
+        check("jobs", "an hourly calendar entry (the minute only) is read as the scheduler reads it",
+              r[0]["level"] == doctor.OK and "first run today at 10:15" in r[0]["text"], str(r)[:160])
+        # a Sunday written as 7, and a list of entries: the earliest stands
+        nxt = doctor._next_calendar([{"Weekday": 7, "Hour": 8, "Minute": 0}, {"Weekday": 4, "Hour": 8, "Minute": 0}],
+                                    datetime.datetime(2026, 12, 2, 10, 0))
+        check("jobs", "Weekday 7 is Sunday and the earliest of several entries is taken",
+              nxt == datetime.datetime(2026, 12, 3, 8, 0), str(nxt))
+        nxt = doctor._next_calendar({"Weekday": 7, "Hour": 8, "Minute": 0}, datetime.datetime(2026, 12, 2, 10, 0))
+        check("jobs", "and Sunday the 6th is the next Sunday", nxt == datetime.datetime(2026, 12, 6, 8, 0), str(nxt))
+        # a copy in place that does not read falls back to app.json's own hour
+        (agents / "com.moblee.daily.plist").write_text("not a plist")
+        r = rows_for("daily", daily, datetime.datetime.now())
+        check("jobs", "a copy in place that does not read is still on, and app.json's hour gives the time",
+              r[0]["level"] == doctor.OK and "first run" in r[0]["text"] and "07:00" in r[0]["text"], str(r)[:160])
+    finally:
+        doctor.AGENTS = saved
+
+
 def main():
     work = Path(tempfile.mkdtemp(prefix="moblee-doctor-test-",
                                  dir=os.environ.get("TMPDIR") or None))
@@ -2903,6 +3045,7 @@ def main():
     test_mods(doctor, work)
     test_outside(doctor, work)
     test_timeout(doctor, work)
+    test_job_first_run(doctor, work)
 
     width = max(len(r[2]) for r in ROWS)
     print("%-4s %-9s %-*s %s" % ("", "group", width, "case", "note"))

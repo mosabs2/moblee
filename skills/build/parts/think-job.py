@@ -318,6 +318,17 @@ def guard_settings() -> dict:
         {"matcher": "*", "hooks": [{"type": "command", "command": command, "timeout": 20}]}]}}
 
 
+def from_wiki(path: Path, vault: Path) -> str:
+    """(0.18.3) A file's path from the wiki down (apps/<name>/state/...), for an
+    alert. The whole path named the Mac's account (/Users/<account>/...), and an
+    alert goes to the phone through ntfy.sh, where anyone with the topic can
+    read it."""
+    try:
+        return path.relative_to(vault).as_posix()
+    except ValueError:
+        return f"apps/{path.parent.parent.name}/{path.parent.name}/{path.name}"
+
+
 def notify(app: Path, title: str, line: str) -> None:
     """Through the thing's own notify.py if it has one; silent otherwise."""
     script = app / "notify.py"
@@ -440,12 +451,12 @@ def main() -> int:
     except subprocess.TimeoutExpired:
         record(state, started, False, f"stopped at the {fence['minutes']}-minute limit")
         if fence["alert"]:
-            notify(app, title, f"did not finish: stopped at the {fence['minutes']}-minute limit; see {state / 'job-log.txt'}")
+            notify(app, title, f"did not finish: stopped at the {fence['minutes']}-minute limit; see {from_wiki(state / 'job-log.txt', vault)}")
         return 1
     except OSError as exc:
         record(state, started, False, f"Claude could not be started ({exc})")
         if fence["alert"]:
-            notify(app, title, f"did not run: Claude could not be started; see {state / 'job-log.txt'}")
+            notify(app, title, f"did not run: Claude could not be started; see {from_wiki(state / 'job-log.txt', vault)}")
         return 1
     state.mkdir(parents=True, exist_ok=True)
     (state / "last-answer.md").write_text(
@@ -454,13 +465,14 @@ def main() -> int:
         tail = (r.stderr.strip().splitlines() or ["no reason given"])[-1][:200]
         record(state, started, False, f"Claude ended with an error: {tail}")
         if fence["alert"]:
-            notify(app, title, f"did not finish; see {state / 'job-log.txt'}")
+            notify(app, title, f"did not finish; see {from_wiki(state / 'job-log.txt', vault)}")
         return 1
     first = (r.stdout.strip().splitlines() or ["finished"])[0][:160]
     record(state, started, True, first)
     if fence["alert"]:
-        # (after 0.17.0) the path only: what Claude wrote stays on the Mac
-        notify(app, title, f"finished; the answer is at {state / 'last-answer.md'}")
+        # (after 0.17.0) the path only: what Claude wrote stays on the Mac.
+        # (0.18.3) and the path from the wiki down: the whole one named the account
+        notify(app, title, f"finished; the answer is at {from_wiki(state / 'last-answer.md', vault)}")
     print(first)
     return 0
 

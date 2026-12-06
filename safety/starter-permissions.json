@@ -40,6 +40,7 @@
     "Bash(python3 scripts/lint-v2.py:*)",
     "Bash(python3 scripts/compact-rotate.py:*)",
     "Bash(python3 scripts/turn-end-commit.py:*)",
+    "Bash(python3 scripts/history-copy.py:*)",
     "Bash(python3 scripts/patch-claude-md.py:*)",
     "Bash(python3 scripts/wiki-galaxy/build.py:*)",
     "Bash(python3 \"__VAULT__/scripts/wiki-galaxy/build.py\":*)",

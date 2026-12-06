@@ -1332,6 +1332,58 @@ enum LogicCheck {
                   && !HomeModel.repairEnding(stepDidNotFinish: true, stillWrong: false, reason: "nothing")
                       .contains("still wrong"))
 
+        // --- the wiki's history, brought back from the copy outside it (0.18.3) ---
+        // The app does not judge a lost history itself: it asks the pack's
+        // history-copy.py --health and reads its one line, so the card and the
+        // restore share one definition. Only a wiki whose folder and wiki/ are
+        // there, with some copy kept on this Mac, is worth asking about: a
+        // wiki on a disk that is not plugged in has not lost its history.
+        do {
+            let fm = FileManager.default
+            let place = home.appendingPathComponent("history-practice", isDirectory: true)
+            let wiki = place.appendingPathComponent("Practice Wiki", isDirectory: true)
+            try? fm.createDirectory(at: wiki.appendingPathComponent("wiki"), withIntermediateDirectories: true)
+            func worth(_ v: URL) -> Bool { HomeModel.historyWorthAsking(home: home, vault: v) }
+            check("no copy kept on this Mac: the script is not even asked", !worth(wiki))
+            let copy = HomeModel.historyRoot(home: home).appendingPathComponent("practice-wiki-0123456789",
+                                                                               isDirectory: true)
+            try? fm.createDirectory(at: copy.appendingPathComponent("copy.git"), withIntermediateDirectories: true)
+            try? "ref: refs/heads/main\n".write(to: copy.appendingPathComponent("copy.git/HEAD"),
+                                                 atomically: true, encoding: .utf8)
+            check("with a copy kept, a wiki that is there is asked about", worth(wiki))
+            check("a wiki folder that is not there (a disk not plugged in) is never asked about",
+                  !worth(place.appendingPathComponent("Unplugged Wiki", isDirectory: true)))
+            let noWiki = place.appendingPathComponent("Folder Without Wiki", isDirectory: true)
+            try? fm.createDirectory(at: noWiki, withIntermediateDirectories: true)
+            check("nor is a folder with no wiki/ in it", !worth(noWiki))
+            let said = "The copy is up to date.\n@@moblee-history health=missing copy=yes lost=yes\n"
+            check("the script's line is read: missing, with a copy, is lost",
+                  HomeModel.historyLost(said: said)
+                      && HomeModel.historyReading(said: said)?.health == "missing")
+            check("a detached history that reads properly is not lost, whatever its branches",
+                  !HomeModel.historyLost(said: "@@moblee-history health=healthy copy=yes lost=no"))
+            check("git not running is not lost: no card, the check-up says how to mend git",
+                  !HomeModel.historyLost(said: "@@moblee-history health=unknown copy=no lost=no why=tools"))
+            check("a wiki folder not there is not lost",
+                  !HomeModel.historyLost(said: "@@moblee-history health=absent copy=no lost=no"))
+            check("nothing printed, or anything else printed, is not lost",
+                  !HomeModel.historyLost(said: "") && !HomeModel.historyLost(said: "Traceback (most recent call last)"))
+            let other = HomeModel()
+            other.historyLost = true
+            check("a wiki whose history is lost is offered Put back for that first, in the card's words",
+                  HomeScreen.repairSentence(other, repairing: false) == HomeScreen.historySentence
+                      && HomeScreen.historySentence == "Your wiki's earlier versions cannot be read. Moblee kept a copy. Press Put back."
+                      && other.repairReason.hasPrefix("the wiki's history is missing"))
+            check("and the diary's reason names no wiki and no path",
+                  !other.repairReason.contains("/") && !other.repairReason.contains("Practice"))
+            other.repairFailed = true
+            check("a Put back for it that did not work gives a way forward",
+                  HomeScreen.repairSentence(other, repairing: false).hasSuffix("to look at it."))
+            other.historySetAside = true
+            check("and Not now puts the card away", !other.historyCard
+                      && HomeScreen.repairSentence(other, repairing: false) != HomeScreen.historySentence)
+        }
+
         // --- dropping something on Moblee (v0.9.5) ---
         //
         // The whole of it, without a window: what lands in the wiki's inbox,

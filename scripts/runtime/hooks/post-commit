@@ -5,6 +5,12 @@
 # gate, and is wired the same way (git core.hooksPath). It runs after every
 # successful commit and must never make a commit fail, so it always exits 0.
 #
+# (0.18.3) After every commit, the copy of the wiki's history kept outside the
+# wiki (~/Library/Application Support/Moblee/history/) is brought up to date,
+# detached, so the commit never waits on it and never fails because of it. It
+# goes through the launcher, which checks the copy script against its list
+# before it runs it.
+#
 # When the owner has chosen memory search, the index is rebuilt in the
 # background after a commit that touched wiki/ or memory/, detached, so the
 # commit never waits on it and never fails because of it. Without memory
@@ -12,12 +18,16 @@
 # files match their list.
 HERE=$(cd "$(dirname "$0")/.." && pwd -P) || exit 0
 root="$(git rev-parse --show-toplevel 2>/dev/null)" || exit 0
-[ -x "$root/scripts/recall/rebuild-index.sh" ] || exit 0
 PY=""
 for cand in /usr/bin/python3 "$(command -v python3 2>/dev/null)"; do
   if [ -n "$cand" ] && [ -x "$cand" ]; then PY="$cand"; break; fi
 done
 [ -n "$PY" ] || exit 0
+if [ -f "$HERE/moblee-run.py" ]; then
+  (MOBLEE_VAULT="$root" nohup "$PY" "$HERE/moblee-run.py" "$root/scripts/history-copy.py" \
+     --after-commit </dev/null >/dev/null 2>&1 &)
+fi
+[ -x "$root/scripts/recall/rebuild-index.sh" ] || exit 0
 "$PY" "$HERE/moblee-run.py" --check >/dev/null 2>&1 || exit 0
 # quotepath off, so a page named in Arabic or with an accent is seen; -m and
 # --root, so a merge and the very first commit are read too

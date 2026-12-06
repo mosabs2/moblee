@@ -287,6 +287,9 @@ final class HomeModel: ObservableObject {
         explaining = nil
         addStage = .before
         terminalSeen = []
+        repairOther = false
+        historyLost = false
+        historySetAside = false
         needsRepair = false
         repairFailed = false
         safetyOff = false
@@ -503,7 +506,105 @@ final class HomeModel: ObservableObject {
         // put right, and one it cannot: see `surveySkills`.
         let skills = versionsLevel ? surveySkills() : (put: false, foreign: [])
         if foreignSkills != skills.foreign { foreignSkills = skills.foreign }
-        needsRepair = safetyOff || guardStale || (skills.put && !repairSetAside)
+        repairOther = safetyOff || guardStale || (skills.put && !repairSetAside)
+        needsRepair = historyCard || repairOther
+        askHistory()
+    }
+
+    /// (0.18.3) The wiki's history (its hidden .git folder) is missing or
+    /// damaged, and Moblee keeps a copy of it outside the wiki to bring it
+    /// back from (`scripts/history-copy.py`). Put back then restores it first,
+    /// before anything else it does. The app does not judge this itself: the
+    /// script says (`--health`), so the screen and the restore can never
+    /// disagree about what counts as lost.
+    @Published var historyLost = false
+
+    /// (0.18.3) Not now, after a Put back for the history did not work: the
+    /// card stays away until the next check-up (Check my wiki) or the next
+    /// opening of the app. Before a Put back has been tried there is no Not
+    /// now for it, as there is none for a guard that is off.
+    @Published var historySetAside = false {
+        didSet { if historySetAside != oldValue { settleHistory(historyLost) } }
+    }
+
+    /// Whether the home screen shows the card for the history.
+    var historyCard: Bool { historyLost && !historySetAside }
+
+    /// What else the card is for, as `checkSafety` last found it, so that the
+    /// history's answer, which comes later, can be added to it.
+    private var repairOther = false
+    private var historyAsked = 0
+
+    /// (0.18.3) Where Moblee keeps the copies of wikis' histories.
+    nonisolated static func historyRoot(home: URL) -> URL {
+        home.appendingPathComponent("Library/Application Support/Moblee/history", isDirectory: true)
+    }
+
+    /// (0.18.3) Whether the script is worth asking at all: only when the
+    /// wiki's folder and its wiki/ folder are there (a wiki on a disk that is
+    /// not plugged in is not a wiki that lost its history) and some copy of a
+    /// history is kept on this Mac. Read from the files, and cheap.
+    nonisolated static func historyWorthAsking(home: URL, vault: URL) -> Bool {
+        let fm = FileManager.default
+        var isDir: ObjCBool = false
+        guard fm.fileExists(atPath: vault.path, isDirectory: &isDir), isDir.boolValue,
+              fm.fileExists(atPath: vault.appendingPathComponent("wiki").path, isDirectory: &isDir),
+              isDir.boolValue else { return false }
+        let root = historyRoot(home: home)
+        guard let names = try? fm.contentsOfDirectory(atPath: root.path) else { return false }
+        return names.contains { fm.fileExists(atPath: root.appendingPathComponent($0).appendingPathComponent("copy.git/HEAD").path) }
+    }
+
+    /// (0.18.3) What `history-copy.py --health` said, from its one line:
+    /// `@@moblee-history health=<h> copy=<yes|no> lost=<yes|no>`. Nil when no
+    /// such line was printed, which counts as not lost.
+    nonisolated static func historyReading(said: String) -> (health: String, copy: Bool, lost: Bool)? {
+        for line in said.split(whereSeparator: \.isNewline).reversed() {
+            let words = line.split(separator: " ").map(String.init)
+            guard words.first == "@@moblee-history" else { continue }
+            var pairs: [String: String] = [:]
+            for word in words.dropFirst() {
+                let kv = word.split(separator: "=", maxSplits: 1).map(String.init)
+                if kv.count == 2 { pairs[kv[0]] = kv[1] }
+            }
+            guard let health = pairs["health"], let copy = pairs["copy"], let lost = pairs["lost"] else { continue }
+            return (health, copy == "yes", lost == "yes")
+        }
+        return nil
+    }
+
+    nonisolated static func historyLost(said: String) -> Bool { historyReading(said: said)?.lost ?? false }
+
+    /// (0.18.3) Ask the pack's `history-copy.py --health` whether the wiki's
+    /// history is lost, in the background, and show the card by its answer.
+    /// Only the answer to the newest question counts: one asked before a
+    /// Put back and answered after it says nothing about the history now.
+    func askHistory() {
+        historyAsked += 1
+        guard let vault, let pack else { settleHistory(false); return }
+        let script = pack.appendingPathComponent("scripts/history-copy.py")
+        guard Self.historyWorthAsking(home: home, vault: vault),
+              FileManager.default.fileExists(atPath: script.path) else { settleHistory(false); return }
+        let asked = historyAsked
+        EngineTask.output(of: "/usr/bin/python3", [script.path, "--health", "--vault", vault.path],
+                          home: home, timeout: 120) { [weak self] _, data in
+            guard let self, self.historyAsked == asked, self.vault == vault else { return }
+            self.settleHistory(Self.historyLost(said: String(data: data, encoding: .utf8) ?? ""))
+        }
+    }
+
+    /// (0.18.3) A Put back for the history has ended: the script checked the
+    /// history it brought back before saying so, so its exit is the answer
+    /// until the next question to it is answered.
+    func historyPutBack(succeeded: Bool) {
+        historyAsked += 1
+        if succeeded { settleHistory(false) }
+    }
+
+    private func settleHistory(_ lost: Bool) {
+        if lost != historyLost { historyLost = lost }
+        let wanted = historyCard || repairOther
+        if wanted != needsRepair { needsRepair = wanted }
     }
 
     /// (0.16.0) What one assistant's files say about the guard. A settings file
@@ -2365,6 +2466,7 @@ final class HomeModel: ObservableObject {
     /// is told is safe to send when they need help, so it must not name a
     /// fault that was looked for and not found.
     var repairReason: String {
+        if historyCard { return "the wiki's history is missing and a copy of it is kept outside the wiki" }
         if safetyOff { return "the delete guard is off" }
         if guardStale { return "the delete guard is an older copy than this Moblee's" }
         if needsRepair { return "one of Moblee's skills is not this Moblee's copy" }
@@ -2431,6 +2533,39 @@ final class HomeModel: ObservableObject {
         // checked would either not mend what was found or stop on a word it
         // does not know, every time, with no way past.
         let who = assistant.rawValue
+        // (0.18.3) The wiki's history first, when it is gone and a copy is kept
+        // outside the wiki: brought back from the copy by the pack's own script,
+        // which changes no page, refuses while the history reads properly, and
+        // moves a damaged one aside rather than deleting it. Then the rest of
+        // the repair as before, which also points git at Moblee's hooks again.
+        let restorer = pack.appendingPathComponent("scripts/history-copy.py")
+        if historyCard && FileManager.default.fileExists(atPath: restorer.path) {
+            EngineTask.output(of: "/usr/bin/python3",
+                              [restorer.path, "--restore", "--vault", vault.path],
+                              home: home) { [weak self] code0, data0 in
+                guard let self else { AppDelegate.repairing = false; return }
+                note("repair: the wiki's history: " + (code0 == 0 ? "brought back from the copy outside the wiki"
+                                                       : "NOT brought back (exit \(code0))"))
+                noteOutput(data0)
+                // The restore checks the history it brought back before it
+                // says so: its exit is the answer, and the check at the end
+                // of the repair is judged by it.
+                self.historyPutBack(succeeded: code0 == 0)
+                self.repairSafetyAndSkills(pack: pack, vault: vault, who: who, earlier: code0,
+                                           note: note, noteOutput: noteOutput, then: then)
+            }
+            return
+        }
+        repairSafetyAndSkills(pack: pack, vault: vault, who: who, earlier: 0,
+                              note: note, noteOutput: noteOutput, then: then)
+    }
+
+    /// The safety layer and Moblee's skills, the two steps every repair runs.
+    /// `earlier` is the exit of a step run before them (the history's), so a
+    /// step that did not finish there is not forgotten at the end.
+    private func repairSafetyAndSkills(pack: URL, vault: URL, who: String, earlier: Int32,
+                                       note: @escaping (String) -> Void, noteOutput: @escaping (Data) -> Void,
+                                       then: @escaping @MainActor () -> Void) {
         // The safety layer first, then Moblee's own skills (whatever was sitting
         // under one of their names is moved to the backups folder, never deleted).
         EngineTask.output(of: "/usr/bin/python3",
@@ -2463,7 +2598,7 @@ final class HomeModel: ObservableObject {
                 // afterwards still find nothing wrong — a step that was already
                 // done, say — and the line then named a fault that had just
                 // been looked for and not found.
-                let stepDidNotFinish = code != 0 || code2 != 0
+                let stepDidNotFinish = earlier != 0 || code != 0 || code2 != 0
                 self.repairFailed = stepDidNotFinish || self.needsRepair
                 note(Self.repairEnding(stepDidNotFinish: stepDidNotFinish,
                                        stillWrong: self.needsRepair, reason: self.repairReason))
