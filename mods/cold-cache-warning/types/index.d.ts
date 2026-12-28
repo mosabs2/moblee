@@ -4,9 +4,11 @@
  * others, and why. Null when it has no record for that reply.
  */
 export type CommitNote = {
-  state: 'committed' | 'clean' | 'blocked' | 'busy' | 'error'
+  state: 'committed' | 'clean' | 'held' | 'blocked' | 'busy' | 'error'
   ownLeft: number
   otherLeft: number
+  /** (1.1.2) Pages held back and folders with a history of their own: not saved yet. */
+  held: number
   reason: string
 }
 

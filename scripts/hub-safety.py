@@ -547,8 +547,8 @@ def repair(hub: Path, login: str | None = None, say=print) -> list[str]:
         done.append("left alone a send check in the hub folder that is not Moblee's. Moblee's check for "
                     "private words is not in place (field guide F70)")
     elif got == "no-source":
-        done.append("could not put the check for private words in place from here. A Moblee update, or "
-                    "Repair in the Moblee app, puts it there (field guide F70)")
+        done.append("could not put the check for private words in place from here. The next Moblee "
+                    "update puts it there (field guide F70)")
     if accepted() is None:
         record_rules(hub)
         done.append("recorded the Hub's rules as they are now. If anyone changes them, you are shown the "

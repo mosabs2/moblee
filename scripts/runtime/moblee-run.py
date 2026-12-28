@@ -41,6 +41,11 @@ unless that is set already (the check-up's proof sets it to a practice wiki).
     moblee-run.py --job <pin file>   run a switched-on job, after checking this
                                      launcher and the files that were pinned when
                                      it was switched on
+    moblee-run.py --tell weekly-check failed|ok
+                                     (0.18.4) the weekly check, which runs on a
+                                     schedule of its own, says how it ended: a
+                                     failure is told as a job's is, and a check
+                                     that finished clears it; always exit 0
 
 --soft makes a refusal exit 0: a commit gate that cannot be checked lets the
 commit through unchecked, as it did before when the gate was missing, rather
@@ -536,9 +541,24 @@ def run_job(pin_path: str) -> int:
     return code if code >= 0 else 128 - code
 
 
+# (0.18.4) What may be told from outside a job run: a fixed name, with its
+# label and the words the owner sees, so a caller never supplies either.
+TELLABLE = {"weekly-check": ("com.moblee.weekly-lint", "Your wiki's Saturday check")}
+
+
+def tell(name: str, how: str) -> int:
+    label, title = TELLABLE[name]
+    if how == "ok":
+        clear_alert(label)
+    else:
+        alert(label, "failed", failed_line(title))
+    return 0
+
+
 USAGE = ("usage: moblee-run.py [--soft] <wiki>/scripts/<script> [arguments]\n"
          "       moblee-run.py --check\n"
-         "       moblee-run.py --job <pin file>")
+         "       moblee-run.py --job <pin file>\n"
+         "       moblee-run.py --tell weekly-check failed|ok")
 
 
 def main() -> int:
@@ -565,6 +585,11 @@ def main() -> int:
             say(USAGE)
             return 2
         return run_job(args[1])
+    if args[0] == "--tell":
+        if len(args) != 3 or args[1] not in TELLABLE or args[2] not in ("failed", "ok"):
+            say(USAGE)
+            return 2
+        return tell(args[1], args[2])
     soft = False
     if args[0] == "--soft":
         soft = True

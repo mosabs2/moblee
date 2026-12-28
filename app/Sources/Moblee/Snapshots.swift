@@ -341,6 +341,8 @@ enum Snapshots {
             for i in 0..<3 { f.install.items[i].state = .done }
             f.install.items[3].state = .failed
         }, "06-build-failed", to: folder)
+        // (0.18.4) The wiki is on a newer Moblee: nothing was started.
+        draw(scene(.build) { $0.install.phase = .failed(why: "wiki-newer") }, "06h-build-wiki-newer", to: folder)
         draw(scene(.handoff) { f in
             f.ownerName = "Sam"
             f.install.vaultPath = "/Users/sam/Wiki/Sam Wiki"
@@ -511,6 +513,15 @@ enum Snapshots {
                 f.homeModel.explaining = f.homeModel.chosen[i]; f.homeModel.addStage = .added
             }
         }, "26i-add-added", to: folder)
+        // (0.18.4) The Hub just joined, with the line about the member's sticker.
+        draw(addMoreScene { f in
+            f.homeModel.addMoreSection = .group("Connect your life")
+            if var t = f.homeModel.itemTile("hub", why: "") {
+                t.state = .done
+                t.addedNote = "\(AddPanel.shortTitle(t)) is ready. \(Hub.stickerWords)"
+                f.homeModel.explaining = t; f.homeModel.addStage = .added
+            }
+        }, "26l-add-added-hub-sticker", to: folder)
         // A-05 over Add more, opened by the row's own Add.
         draw(addMoreScene { f in
             readAndMake(f)
@@ -721,7 +732,13 @@ enum Snapshots {
             f.install.items[4].state = .failed
             f.install.phase = .failed(why: "skills")
         }, "15e-update-failed", to: folder)
-        // (next release, owner's report 5 December 2026) A finished update
+        // (0.18.4) The wiki is on a newer Moblee: nothing was started.
+        draw(homeScene { f in
+            f.mode = .update
+            f.install.items = InstallRun.updateItems()
+            f.install.phase = .failed(why: "wiki-newer")
+        }, "15g-update-wiki-newer", to: folder)
+        // A finished update
         // with a job paused at home: the home screen's words under the
         // sentence, Show me as the main button, and the films quiet.
         draw(updateScene { f in
@@ -868,7 +885,7 @@ enum Snapshots {
             wrongTotal: 4,
             unchecked: [.init(code: "F36", line: "Whether the guard is trusted cannot be seen from here.")],
             uncheckedTotal: 1,
-            actions: ["Open the Moblee app: it offers Repair, or the update, when it can help."])
+            actions: ["Open the Moblee app: it offers Put back, or the update, when it can help."])
         draw(clinicScene(.running), "24a-clinic-running", to: folder)
         draw(clinicScene(.finished(.init(card: healthyCard,
                                          savedAs: "clinic-report-sam-checkup-2026-09-24.md"))),
@@ -979,6 +996,18 @@ enum Snapshots {
         jobAgain.again = true
         jobAgain.fromPin = true
         draw(homeScene { $0.homeModel.tiles = [jobAgain] }, "27l-home-job-switch-on-again", to: folder)
+        // (0.18.4) A job to switch on for the first time, with the line about
+        // the Mac's own notice; and that line on the weekly check's Before.
+        var jobNew = HomeModel.Tile(kind: .job, key: "tides", title: "Switch on Tide Times",
+                                    why: "You asked for the tides each morning.",
+                                    detail: "Runs on its own while this Mac is awake; a missed hour runs at the next wake",
+                                    how: .silent, paid: false)
+        jobNew.notice = HomeModel.jobNotice
+        draw(homeScene { $0.homeModel.tiles = [jobNew] }, "27m-home-job-switch-on", to: folder)
+        draw(addMoreScene { f in
+            f.homeModel.addMoreSection = .group("Looking after the wiki")
+            if let t = f.homeModel.itemTile("weekly", why: "") { f.homeModel.explaining = t; f.homeModel.addStage = .before }
+        }, "27n-explain-weekly-check", to: folder)
 
         // (next release) A wiki already on this Mac: the chooser, the report in
         // each of its states, the question, and the run. Made up, as every

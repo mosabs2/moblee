@@ -14,6 +14,7 @@ WHERE THE COPY IS
         copy.git/      the copy itself: a bare git repository
         state.json     when it was last refreshed, and to which save
         config.saved   the wiki's own git settings, as they were at that time
+        exclude.saved  the wiki's own list of folders git leaves alone (0.18.4)
         log.txt        one line per refresh
 
     <id> is taken from the wiki's folder path as it is spelt on the disk, so
@@ -32,6 +33,12 @@ HOW IT IS KEPT
     recorded in state.json, and only then does the copy follow the wiki.
     Nothing in the copy is ever pruned or garbage-collected away, and a branch
     deleted in the wiki stays in the copy.
+
+    (0.18.4) Before anything is fetched, the free space is compared with the
+    size of what is new and a margin. Where there is too little, nothing is
+    fetched and the reason is recorded: a fetch that fills the disk stops
+    part-way, and since nothing here is ever thrown away, what it had written
+    would stay.
 
 WHEN IT RUNS
     After every commit, from git's post-commit hook in Moblee's runtime folder
@@ -98,6 +105,11 @@ RESTORING_PREFIX = ".git-restoring-"
 EXCLUDE_LINES = ("/" + SET_ASIDE_PREFIX + "*", "/" + RESTORING_PREFIX + "*")
 GIT_TIMEOUT = 600          # the long commands (fetch, clone), run by hand or by an installer
 DETACHED = False           # --after-commit: no time limit on the long commands
+# (0.18.4) Left free on the disk after a fetch, whatever its size.
+SPACE_MARGIN = 500_000_000
+# A part-made file git has not written to for this long belongs to a fetch that
+# was interrupted, and not to one still running.
+LEFTOVER_SECONDS = 3600
 LOG_MAX_BYTES = 200_000
 LOG_KEEP_LINES = 1000
 # The copy's own settings: nothing in it is ever thrown away by git itself.
@@ -205,9 +217,12 @@ def find_vault(explicit: str | None) -> Path | None:
         return here.parent
     rec = Path.home() / ".config" / "moblee" / "vault-path"
     try:
-        p = Path(rec.read_text(encoding="utf-8").strip()).expanduser()
+        said = rec.read_text(encoding="utf-8")
     except OSError:
         return None
+    p = Path(said.rstrip("\r\n")).expanduser()   # a folder's name can end in a space
+    if not p.is_dir():
+        p = Path(said.strip()).expanduser()
     return p.resolve() if str(p) else None
 
 
@@ -222,6 +237,8 @@ def tidy(text: str, vault: Path | None = None) -> str:
     no copy folder name in them, since what this prints reaches a chat and
     the diary."""
     text = " ".join(str(text or "").split())
+    # A copy's own folder first: its name is made from the wiki's.
+    text = re.sub(re.escape(str(history_root())) + r"/[A-Za-z0-9-]+", "the copy's folder", text)
     swaps = [(str(history_root()), "the copy's folder")]
     if vault is not None:
         swaps.append((str(vault), "the wiki"))
@@ -329,7 +346,9 @@ def read_history(vault: Path) -> tuple:
     if top.returncode != 0:
         trouble = trouble_in(top.stderr) or {124: "stuck", 127: "missing"}.get(top.returncode, "")
         return ("unknown", trouble) if trouble else ("damaged", "")
-    if not same_folder(top.stdout.strip(), vault):
+    # git ends the line with a newline, and only that comes off: a folder's name
+    # can end in a space, and such a wiki was never copied (0.18.4).
+    if not same_folder(top.stdout.rstrip("\n"), vault):
         return "damaged", ""
     head = git(vault, "rev-parse", "--verify", "-q", "HEAD^{commit}", timeout=60)
     if head.returncode == 0:
@@ -346,6 +365,17 @@ def read_history(vault: Path) -> tuple:
         if git(vault, "rev-parse", "--verify", "-q", name + "^{commit}", timeout=60).returncode == 0:
             return "healthy", ""
     return "damaged", ""
+
+
+def index_unreadable(vault: Path) -> bool:
+    """(0.18.4) Whether git's list of what to save next (.git/index) is there
+    and does not read, in a wiki whose history does. A power cut can do it.
+    Every save then fails, while every earlier one is safe. The list is made
+    again from the last save by mend_index()."""
+    if not (vault / ".git" / "index").is_file():
+        return False
+    out = git(vault, "ls-files", timeout=120)
+    return out.returncode == 128 and not trouble_in(out.stderr)
 
 
 def history_health(vault: Path) -> str:
@@ -429,6 +459,60 @@ def ensure_copy(folder: Path) -> Path:
     for key, value in COPY_CONFIG:
         git(repo, "config", key, value, timeout=60)
     return repo
+
+
+def free_space(folder: Path) -> int:
+    """Bytes this account may still write on the disk holding the folder."""
+    st = os.statvfs(str(folder))
+    return st.f_bavail * st.f_frsize
+
+
+def size_words(n: int) -> str:
+    """A size as the Mac's own screens give it."""
+    return f"{n / 1e9:.1f} GB" if n >= 1e9 else f"{max(n, 0) / 1e6:.0f} MB"
+
+
+def space_needed(vault: Path, theirs: dict, ours: dict) -> int:
+    """About how many bytes a fetch would write: the size, as the wiki keeps
+    it, of everything its branches and tags lead to that the copy has not got.
+    A git too old to say (before 2.31) gives the whole history's size for a
+    first copy, and 0 for a later one, where only the margin is asked for."""
+    out = git(vault, "rev-list", "--objects", "--disk-usage", "--ignore-missing",
+              *sorted(set(theirs.values())), "--not", *sorted(set(ours.values())))
+    if out.returncode == 0 and out.stdout.strip().isdigit():
+        return int(out.stdout.strip())
+    if ours:
+        return 0
+    sizes = dict(line.split(": ", 1) for line in git(vault, "count-objects", "-v").stdout.splitlines()
+                 if ": " in line)
+    return 1024 * sum(int(sizes[k]) for k in ("size", "size-pack") if sizes.get(k, "").isdigit())
+
+
+def leftover_bytes(repo: Path) -> int:
+    """The size of what interrupted fetches left part-made in the copy. Only
+    counted, never thrown away: that is the owner's to decide."""
+    total = 0
+    for part in (repo / "objects" / "pack").glob("tmp_*"):
+        try:
+            st = part.stat()
+        except OSError:
+            continue
+        if time.time() - st.st_mtime >= LEFTOVER_SECONDS:
+            total += st.st_size
+    return total
+
+
+def keep_beside(vault: Path, inside: str, saved: Path) -> None:
+    """Keep one of the wiki's own git files beside the copy, from where git
+    keeps it: .git, or the folder a .git file points at."""
+    try:
+        where = git(vault, "rev-parse", "--git-path", inside, timeout=60).stdout.strip()
+        where = Path(where) if os.path.isabs(where) else vault / where
+        text = where.read_text(encoding="utf-8")
+        if not saved.is_file() or saved.read_text(encoding="utf-8") != text:
+            saved.write_text(text, encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        pass
 
 
 def is_ancestor(vault: Path, old: str, new: str) -> bool:
@@ -515,6 +599,18 @@ def refresh_locked(vault: Path, folder: Path) -> dict:
         repo = ensure_copy(folder)
         theirs = refs_of(vault)
         ours = refs_of(repo)
+        changed = any(ours.get(n) != o for n, o in theirs.items())
+        if changed:
+            # (0.18.4) Asked before anything is written in the copy, so that a
+            # disk with no room does not gather a kept position at every save.
+            need, free = space_needed(vault, theirs, ours) + SPACE_MARGIN, free_space(folder)
+            if free < need:
+                reason = (f"there is not enough free space on this Mac's disk (it needs about {size_words(need)} "
+                          f"free, and {size_words(free)} is free)")
+                state.update(last_error=reason, failed_at=now_iso())
+                write_state(folder, state)
+                log(folder, "SKIPPED " + reason)
+                return {"result": "skipped", "why": reason, "folder": from_home(folder)}
         when, kept = stamp(), []
         rewritten = {}
         for name, new in theirs.items():
@@ -537,7 +633,6 @@ def refresh_locked(vault: Path, folder: Path) -> dict:
                 raise RuntimeError(f"the earlier position of {name} could not be kept: "
                                    + made.stderr.strip()[:200])
             kept.append({"at": now_iso(), "ref": name, "old": old, "new": new, "kept_as": keep_as})
-        changed = any(ours.get(n) != o for n, o in theirs.items())
         if changed:
             # Not forced: a branch or tag that moved anywhere but forwards is
             # refused here, which is expected for the ones just kept; their
@@ -563,17 +658,10 @@ def refresh_locked(vault: Path, folder: Path) -> dict:
         if not state.get("first_saves") or rewritten:
             # What finds this copy again for a wiki whose folder has moved.
             state["first_saves"] = first_saves(vault) or state.get("first_saves") or []
-        try:
-            # Where git keeps the wiki's settings: .git/config, or the folder
-            # a .git file points at.
-            where = git(vault, "rev-parse", "--git-path", "config", timeout=60).stdout.strip()
-            where = Path(where) if os.path.isabs(where) else vault / where
-            cfg = where.read_text(encoding="utf-8")
-            saved = folder / "config.saved"
-            if not saved.is_file() or saved.read_text(encoding="utf-8") != cfg:
-                saved.write_text(cfg, encoding="utf-8")
-        except (OSError, UnicodeDecodeError):
-            pass
+        keep_beside(vault, "config", folder / "config.saved")
+        # (0.18.4) existing-wiki.py keeps folders with a history of their own
+        # out of the wiki's by naming them here, inside .git.
+        keep_beside(vault, "info/exclude", folder / "exclude.saved")
         state.update(copied_at=now_iso(), copied_epoch=int(time.time()), branch=branch,
                      tip=tip if tip in after.values() else state.get("tip", ""),
                      tip_epoch=int(tip_time) if tip_time.isdigit() else state.get("tip_epoch"),
@@ -586,7 +674,9 @@ def refresh_locked(vault: Path, folder: Path) -> dict:
         return {"result": "copied" if changed else "unchanged", "tip": tip, "kept": kept,
                 "folder": from_home(folder)}
     except Exception as exc:  # noqa: BLE001 - a copy that fails is recorded, never raised
-        reason = tidy(f"{type(exc).__name__}: {exc}", vault)
+        # What this file raises itself is already in words; anything else
+        # needs its kind said.
+        reason = tidy(str(exc) if type(exc) is RuntimeError else f"{type(exc).__name__}: {exc}", vault)
         state["last_error"] = reason
         state["failed_at"] = now_iso()
         try:
@@ -614,6 +704,7 @@ def status(vault: Path) -> dict:
            "last_error": st.get("last_error", ""), "failed_at": st.get("failed_at"),
            "restored_at": st.get("restored_at")}
     if (repo / "HEAD").is_file():
+        out["leftover_bytes"] = leftover_bytes(repo)
         refs = refs_of(repo)
         out["exists"] = bool(refs)
         out["saves"] = 0
@@ -623,6 +714,7 @@ def status(vault: Path) -> dict:
             if out["tip"] and git(repo, "cat-file", "-e", out["tip"] + "^{commit}", timeout=60).returncode != 0:
                 out["damaged"] = True
     if health == "healthy":
+        out["index_unreadable"] = index_unreadable(vault)
         t = git(vault, "log", "-1", "--format=%ct", "HEAD", timeout=60).stdout.strip()
         out["wiki_tip_epoch"] = int(t) if t.isdigit() else None
         out["wiki_tip"] = git(vault, "rev-parse", "HEAD", timeout=60).stdout.strip()
@@ -764,6 +856,11 @@ def made_ready(made: Path, folder: Path, st: dict) -> str:
         info = made / "info"
         info.mkdir(exist_ok=True)
         exclude = info / "exclude"
+        try:
+            # The wiki's own list as it was at the last copy, where one is kept.
+            exclude.write_text((folder / "exclude.saved").read_text(encoding="utf-8"), encoding="utf-8")
+        except (FileNotFoundError, UnicodeDecodeError):
+            pass
         had = exclude.read_text(encoding="utf-8") if exclude.is_file() else ""
         missing = [line for line in EXCLUDE_LINES if line not in had.splitlines()]
         if missing:
@@ -788,6 +885,8 @@ def restore(vault: Path, named: str | None = None) -> int:
               "Once git runs again, the check-up says whether anything needs bringing back.")
         print(f"{MARK} refused unknown")
         return 1
+    if health == "healthy" and index_unreadable(vault):
+        return mend_index(vault)
     if health == "healthy":
         print("The wiki's history is there and reads properly, so nothing was brought back "
               "and nothing was changed.")
@@ -820,6 +919,44 @@ def restore(vault: Path, named: str | None = None) -> int:
             print(f"{MARK} busy")
             return 1
         return put_back(vault, folder, repo)
+
+
+def mend_index(vault: Path) -> int:
+    """(0.18.4) Make git's list of what to save next again, from the last save.
+    The one that does not read is kept beside it under another name. It holds
+    no page and no save; what was set aside in it to be saved cannot be read
+    by anything, and is on the disk. Left as it was if anything fails."""
+    index = vault / ".git" / "index"
+    if (vault / ".git" / "index.lock").exists():
+        print("Another program is using the wiki's history at this moment, or one stopped partway and left its "
+              "lock file (.git/index.lock) behind, so nothing was changed. Try again in a minute; if it says the "
+              "same, field guide F49 is the one to follow first.")
+        print(f"{MARK} busy")
+        return 1
+    aside, n = index.with_name("index.set-aside-" + stamp()), 1
+    while os.path.lexists(str(aside)):
+        n += 1
+        aside = index.with_name(f"index.set-aside-{stamp()}-{n}")
+    try:
+        os.rename(str(index), str(aside))
+        made = git(vault, "read-tree", "HEAD", timeout=300)
+        git(vault, "update-index", "-q", "--refresh", timeout=300)
+        problem = "" if made.returncode == 0 and index.is_file() and not index_unreadable(vault) else \
+            (tidy(made.stderr, vault) or "it still does not read")
+        if problem:
+            os.rename(str(aside), str(index))
+    except OSError as exc:
+        problem = exc.strerror or str(exc)
+    if problem:
+        print(f"The damaged file could not be mended, and was left as it was: {problem}.")
+        print(f"{MARK} failed mend")
+        return 1
+    print("The wiki can save again. One small file that saving works from was damaged; it has been made again from "
+          "the last save.")
+    print("No page was changed and no save was lost. Anything changed since the last save shows as not yet saved, "
+          "and is saved at the end of the next reply (with ChatGPT, when you approve the next save).")
+    print(f"{MARK} mended")
+    return 0
 
 
 def put_back(vault: Path, folder: Path, repo: Path) -> int:

@@ -179,6 +179,9 @@ defaults write moblee.practice moblee.textSize -int 0 2>/dev/null
 # (0.17.0 review) A hundred and twenty-one: a switched-on job whose files changed,
 # its tile saying Switch on again with its last refusal, at the usual size and at
 # the biggest.
+# (0.18.4) A hundred and eighty-five: a build and an update stopped because the wiki is
+# on a newer Moblee, the Hub's Added panel with the sticker line, and a job's tile and
+# the weekly check's Before with the line about the Mac's own notice.
 # (0.18.2) A hundred and seventy-eight, with 15f (an update finished with something waiting for the owner). (stage 4c) A hundred and seventy-seven, 30j gone with its state. (next release) A hundred and fifty-one: "use my existing wiki", which is the
 # chooser (found, none, looking, looking at one, no answer), the report in each
 # of its states (switching from another wiki, a first opening, not arrived, not
@@ -188,9 +191,9 @@ defaults write moblee.practice moblee.textSize -int 0 2>/dev/null
 # the welcome screen's two big buttons. Then four more: the not-arrived screen of
 # a wiki that may be from long ago (also at the biggest size), a run that stopped
 # part-way offered again, and an older wiki with its tick about the other Mac given.
-[[ "$(ls "$WORK/screens" 2>/dev/null | grep -c '\.png$')" == "180" ]] && ok "a hundred and eighty screens drawn to picture files ($WORK/screens)" || bad "a hundred and eighty screens drawn (see $WORK/draw.txt)"
+[[ "$(ls "$WORK/screens" 2>/dev/null | grep -c '\.png$')" == "185" ]] && ok "a hundred and eighty-five screens drawn to picture files ($WORK/screens)" || bad "a hundred and eighty-five screens drawn (see $WORK/draw.txt)"
 "$BIN" --dark --home "$WORK/home-draw" --snapshot "$WORK/screens-dark" > "$WORK/draw-dark.txt" 2>&1
-[[ "$(ls "$WORK/screens-dark" 2>/dev/null | grep -c '\.png$')" == "180" ]] && ok "and the same hundred and eighty in dark mode ($WORK/screens-dark)" || bad "a hundred and eighty dark screens drawn (see $WORK/draw-dark.txt)"
+[[ "$(ls "$WORK/screens-dark" 2>/dev/null | grep -c '\.png$')" == "185" ]] && ok "and the same hundred and eighty-five in dark mode ($WORK/screens-dark)" || bad "a hundred and eighty-five dark screens drawn (see $WORK/draw-dark.txt)"
 # (v0.9.4) The eleven added: how the move ends, in each of its ways (none of
 # which had ever been drawn), how an UPDATE ends, in each of its four ways (only
 # the running state had been drawn), and a skill wearing a Moblee name that no
@@ -228,7 +231,9 @@ for s in 01b-checkup-older-chatgpt 03c-assistant-unanswered 06a-trust-open-folde
          27g-explain-say-sidebar 27h-add-more-sidebar-needs-hub 27i-add-more-chatgpt-dictation \
          27j-home-menu-hub-waiting 27k-home-menu-hub-waiting-code \
          27l-home-job-switch-on-again 19q-biggest-home-job-switch-on-again \
-         12d-home-repair-history 12e-home-repair-history-failed; do
+         12d-home-repair-history 12e-home-repair-history-failed \
+         06h-build-wiki-newer 15g-update-wiki-newer 26l-add-added-hub-sticker \
+         27m-home-job-switch-on 27n-explain-weekly-check; do
   [[ -s "$WORK/screens/$s.png" ]] || bad "  drawn: $s"
 done
 # (v0.9.6) The last six: the check-up an owner runs themselves. While it runs, a
@@ -256,10 +261,10 @@ done
 # ring is drawn on the two smallest of them, because a ring nobody can see is no
 # ring and these are 16-point symbols on a card's own corner.
 # (v0.9.4) The three drawn at the biggest size an owner can set are drawn on
-# the smallest window that size can be shown in — 1080 by 780 rather than 720
-# by 520 — so a picture that is still 720 wide means the words grew and the
-# window did not, which is how a screen ends up cut off.
-big_enough() { [[ "$(sips -g pixelWidth "$1" 2>/dev/null | awk '/pixelWidth/{print $2}')" == "2160" ]]; }
+# the smallest window that size can be shown in — (0.18.0) 860 by 700 rather
+# than 720 by 532 — so a picture that is still 720 wide means the words grew and
+# the window did not, which is how a screen ends up cut off. Two pixels a point.
+big_enough() { [[ "$(sips -g pixelWidth "$1" 2>/dev/null | awk '/pixelWidth/{print $2}')" == "1720" ]]; }
 if big_enough "$WORK/screens/19a-biggest-home-waiting.png" && big_enough "$WORK/screens-dark/19c-biggest-update-refused.png" \
    && big_enough "$WORK/screens/19d-biggest-trust-steps.png" && big_enough "$WORK/screens/19e-biggest-handoff.png" \
    && big_enough "$WORK/screens/19f-biggest-checkup.png" && big_enough "$WORK/screens-dark/19g-biggest-drop-receipt.png" \
@@ -269,11 +274,11 @@ if big_enough "$WORK/screens/19a-biggest-home-waiting.png" && big_enough "$WORK/
 else
   bad "  the screens drawn at the biggest size are drawn on a bigger window"
 fi
-# The switch that draws them is a practice switch, and only takes 0, 1 or 2.
+# The switch that draws them is a practice switch, and takes only the sizes Moblee has.
 ( unset MOBLEE_PRACTICE; "$BIN" --text-scale 2 --home "$WORK/home-scale" --snapshot "$WORK/screens-scale" > "$WORK/scale-refused.txt" 2>&1 )
 [[ $? -eq 2 && ! -e "$WORK/screens-scale" ]] && ok "  outside a practice run --text-scale is refused, and nothing is drawn" || bad "  outside a practice run --text-scale is refused"
 "$BIN" --text-scale 9 --home "$WORK/home-scale" --snapshot "$WORK/screens-scale" > "$WORK/scale-bad.txt" 2>&1
-[[ $? -eq 2 ]] && grep -q "0 (normal), 1 (bigger) or 2 (biggest)" "$WORK/scale-bad.txt" && ok "  and a size that is not one of the three is refused, saying which three" || bad "  a --text-scale that is not one of the three is refused"
+[[ $? -eq 2 ]] && grep -q "^--text-scale takes 0 (normal), 1 (bigger), 2 (much bigger), or a size: 1.12, 1.25, 1.5 or 1.75; nothing was done" "$WORK/scale-bad.txt" && [[ ! -e "$WORK/screens-scale" ]] && ok "  and a size Moblee does not have is refused, saying which it has" || bad "  a --text-scale that is not one of Moblee's sizes is refused"
 # (v0.9.4) And the same screens laid out RIGHT TO LEFT, as macOS lays out any
 # app on a Mac whose own language is read that way — Arabic, Hebrew, Persian,
 # Urdu. Moblee had never once been looked at in that state. `--rtl` mirrors a
@@ -281,9 +286,9 @@ fi
 # than a list of its own; a later version puts both appearances and both
 # directions on one page from the same switch.
 "$BIN" --rtl --home "$WORK/home-draw" --snapshot "$WORK/screens-rtl" > "$WORK/draw-rtl.txt" 2>&1
-[[ "$(ls "$WORK/screens-rtl" 2>/dev/null | grep -c '\.png$')" == "180" ]] && ok "and all hundred and eighty again laid out right to left ($WORK/screens-rtl)" || bad "a hundred and eighty mirrored screens drawn (see $WORK/draw-rtl.txt)"
+[[ "$(ls "$WORK/screens-rtl" 2>/dev/null | grep -c '\.png$')" == "185" ]] && ok "and all hundred and eighty-five again laid out right to left ($WORK/screens-rtl)" || bad "a hundred and eighty-five mirrored screens drawn (see $WORK/draw-rtl.txt)"
 "$BIN" --rtl --dark --home "$WORK/home-draw" --snapshot "$WORK/screens-rtl-dark" > "$WORK/draw-rtl-dark.txt" 2>&1
-[[ "$(ls "$WORK/screens-rtl-dark" 2>/dev/null | grep -c '\.png$')" == "180" ]] && ok "  and in dark mode too ($WORK/screens-rtl-dark)" || bad "a hundred and eighty mirrored dark screens drawn (see $WORK/draw-rtl-dark.txt)"
+[[ "$(ls "$WORK/screens-rtl-dark" 2>/dev/null | grep -c '\.png$')" == "185" ]] && ok "  and in dark mode too ($WORK/screens-rtl-dark)" || bad "a hundred and eighty-five mirrored dark screens drawn (see $WORK/draw-rtl-dark.txt)"
 # A switch that drew the same picture twice would pass every count above, so
 # the key screens are required to have really come out different. These are the
 # ones the eye was put on: the welcome picture, the check-up, the name with an
@@ -333,7 +338,7 @@ grep -q "^logic: ok: with no choice on record, an update asks the question first
 grep -q "^logic: ok: lines about steps the app does not count are ignored" "$WORK/logic.txt" && ok "  progress lines about steps the app does not count are ignored" || bad "  progress lines about steps the app does not count are ignored"
 # (next release) A wiki already on this Mac: which screen follows which, what the
 # engine is told, the menu's new stop, and the defaults.
-grep -q "^logic: ok: adopt: with a wiki found, the check-up offers it before the name question" "$WORK/logic.txt" && grep -q "^logic: ok: adopt: on a first opening with no wiki found, the check-up goes on to the name, as before" "$WORK/logic.txt" && grep -q "^logic: ok: adopt: and --stop-old-actions only when the owner left it on" "$WORK/logic.txt" && grep -q "^logic: ok: adopt: the corner menu holds Use a different wiki, once, by its own name" "$WORK/logic.txt" && ok "  a wiki already on this Mac is offered, and taken on, by the engine's own answers" || bad "  a wiki already on this Mac"
+grep -q "^logic: ok: adopt: with a wiki found, the check-up offers it before the name question" "$WORK/logic.txt" && grep -q "^logic: ok: adopt: on a first opening with no wiki found, the check-up goes on to the name, as before" "$WORK/logic.txt" && grep -q "^logic: ok: adopt: and --stop-old-actions only when the owner left it on" "$WORK/logic.txt" && grep -q "^logic: ok: adopt: Settings holds Switch wiki, once, by its old name, and More no longer does" "$WORK/logic.txt" && ok "  a wiki already on this Mac is offered, and taken on, by the engine's own answers" || bad "  a wiki already on this Mac"
 # (v0.9.1) The three that stop a refused commit reading as success. This layer —
 # the progress protocol between the scripts and the app — was the one nothing
 # tested, which is how the fault reached a release.
@@ -391,7 +396,7 @@ grep -q "ours_by_content()" "$here/../../scripts/install-skills.sh" && grep -q '
 # (v0.9.4) How big the words are. The window was nailed to 720 by 520 and every
 # size in the app is written in points, so an owner with poor eyesight could do
 # nothing at all about it: macOS's own text-size setting reaches none of it.
-grep -q "^logic: ok: the three steps are normal, a quarter bigger, and half as big again" "$WORK/logic.txt" && grep -q "^logic: ok: one press moves on one step, and round again from the biggest" "$WORK/logic.txt" && ok "  three text sizes, and one control that moves round them" || bad "  the three text sizes"
+grep -q "^logic: ok: the five steps run from normal to three quarters bigger again, each named for the owner" "$WORK/logic.txt" && grep -q "^logic: ok: one press moves one step, and stops at either end rather than going round" "$WORK/logic.txt" && ok "  five text sizes, and one press moves one step, stopping at either end" || bad "  the five text sizes"
 grep -q "^logic: ok: at the biggest, a size, a card's width and the window's least size have all grown together" "$WORK/logic.txt" && grep -q "^logic: ok: and a card 200 points wide is never left 200 points wide while its words grow" "$WORK/logic.txt" && ok "  the words, the cards and the window's least size all grow together, so a big word is never left in a small card" || bad "  everything grows together"
 grep -q "^logic: ok: the step is kept under Moblee's own key" "$WORK/logic.txt" && grep -q "^logic: ok: and is read back as itself by an app opening afresh" "$WORK/logic.txt" && grep -q "^logic: ok: nothing else kept in the same settings is disturbed" "$WORK/logic.txt" && ok "  the size an owner sets is still there when the app is opened again, under Moblee's own key, disturbing nothing else" || bad "  the text size is kept between openings"
 grep -q "^logic: ok: an owner who has never set it reads as normal" "$WORK/logic.txt" && grep -q "^logic: ok: a step some later Moblee knows and this one does not is read as normal, never refused" "$WORK/logic.txt" && ok "  no setting, or one this Moblee does not understand, reads as normal rather than shutting the owner out" || bad "  an unreadable text size falls back to normal"
@@ -409,8 +414,9 @@ grep -q "^logic: ok: a name typed in Arabic is kept exactly as typed, and the wi
 grep -q "^logic: ok: no invisible mark ever reaches the folder's name or the place it is made in" "$WORK/logic.txt" && grep -q "^logic: ok: nor what is read aloud, which is left plain" "$WORK/logic.txt" && grep -q "^logic: ok: the marks are invisible ones" "$WORK/logic.txt" && ok "  the marks that let a name stand on its own in a sentence reach no folder, no path and no voice" || bad "  the marks must not reach a folder, a path or the voice"
 # (v0.9.4) Escape, and the places it must do nothing.
 grep -q "^logic: ok: Escape does what \"Not now\" does" "$WORK/logic.txt" && grep -q "^logic: ok: and nothing at all where the quiet words are something else, or where there are none" "$WORK/logic.txt" && ok "  Escape is \"Not now\", and is nothing at all where the quiet words are Open Claude, Later, or missing" || bad "  where Escape does and does not fire"
-# (v0.9.4) The Terminal explanation, one picture at a time.
-grep -q "^logic: ok: there are three pictures, in the words they have always had" "$WORK/logic.txt" && grep -q "^logic: ok: the big button says Next until the last of them, and only then opens the window" "$WORK/logic.txt" && grep -q "^logic: ok: and the owner is told which of the three they are on, in words" "$WORK/logic.txt" && ok "  the Terminal explanation is three pictures shown one at a time, in the same words, with where the owner is said plainly" || bad "  the Terminal explanation one at a time"
+# (v0.9.4) The Terminal explanation. (0.18.0) Three numbered steps on one panel,
+# where it was three pictures shown one at a time.
+grep -q "^logic: ok: add panel: the black window's three steps are in the words they have always had" "$WORK/logic.txt" && grep -q "^logic: ok: add panel: Before says a black window is coming, Your turn shows its three steps, and its one button opens it" "$WORK/logic.txt" && grep -q "^logic: ok: add panel: Add on a row that needs a black window opens Before, and Before's Add moves to Your turn, opening nothing" "$WORK/logic.txt" && ok "  the Terminal explanation is three steps in the same words, said before anything opens, and only its own button opens the window" || bad "  the Terminal explanation"
 # (v0.9.5) Dropping a file, a photo or some words on Moblee. The whole of it,
 # without a window: what lands in the wiki's inbox, what is refused and in whose
 # words, what the diary is told, and — the promise the feature is built round —
@@ -459,7 +465,7 @@ grep -q "^logic: ok: the receipt names what landed and where, and what to do nex
 # Unreachable from the receipt today, and a trap for whoever makes one of them
 # reachable next. And the receipt's own button is asked of the screen rather
 # than read back out of the value the check had just handed in.
-grep -q "^logic: ok: and not one of them names an assistant the wiki is not for" "$WORK/logic.txt" && grep -q "^logic: ok: the receipt's button is Done when something landed and Carry on when nothing did" "$WORK/logic.txt" && ok "  not one refusal names an assistant the wiki is not for, and the receipt's button is asked of the screen itself" || bad "  the refusals must not name the wrong assistant"
+grep -q "^logic: ok: and not one of them names an assistant the wiki is not for" "$WORK/logic.txt" && grep -q "^logic: ok: the receipt's button is Done when something landed and OK when nothing did" "$WORK/logic.txt" && ok "  not one refusal names an assistant the wiki is not for, and the receipt's button is asked of the screen itself" || bad "  the refusals must not name the wrong assistant"
 # And the receipt says the very words the pack's own instructions say, so the
 # screen and the wiki's own HOW-TO cannot drift apart.
 grep -qF "Process the new files in raw/." "$here/../../vault-template/raw/HOW-TO-ADD-CONTENT.md" && grep -qF 'static let nextStep = "Process the new files in raw/."' "$here/../Sources/Moblee/Inbox.swift" && ok "  in the same words vault-template/raw/HOW-TO-ADD-CONTENT.md tells the owner to say" || bad "  the receipt and the pack's own instructions say the same words"
@@ -490,7 +496,7 @@ grep -q "^logic: ok: the card that names the wiki folder reads Moblee's words in
 grep -q "^logic: ok: the greeting reads Moblee's word in Moblee's voice and the owner's name in one chosen for the name" "$WORK/logic.txt" && grep -q "^logic: ok: and not one of the invisible marks reaches the voice" "$WORK/logic.txt" && ok "  the greeting says the owner's own name in their own voice, with none of the invisible marks that let it stand on the screen" || bad "  the greeting read back"
 grep -q "^logic: ok: the receipt reads every name it shows, each in a voice chosen for the letters the owner named it in" "$WORK/logic.txt" && grep -q "^logic: ok: and a receipt with more names than it shows says how many more" "$WORK/logic.txt" && ok "  a dropped file's name is read in a voice chosen for that name, and the receipt says how many more there were" || bad "  the drop receipt read aloud"
 grep -q "^logic: ok: the list of what is being made is read tile by tile" "$WORK/logic.txt" && grep -q "^logic: ok: a check-up card is read with what it is, whether it can wait, and where it has got to" "$WORK/logic.txt" && grep -q "^logic: ok: an assistant card says its own word, and whether it is the one chosen" "$WORK/logic.txt" && ok "  the build's tiles, the check-up's findings and the three assistant cards all say what they show and where they have got to" || bad "  the tiles and cards that were silent"
-grep -q "^logic: ok: every control on the busiest screen has a name of its own" "$WORK/logic.txt" && grep -q "^logic: ok: and a listen control is never called the same thing as the control it stands beside" "$WORK/logic.txt" && grep -q "^logic: ok: the five Trust steps have a listen control each" "$WORK/logic.txt" && grep -q "^logic: ok: and three cards abreast have one each" "$WORK/logic.txt" && ok "  every listen control has a name of its own, so the keyboard, the walk and a screen reader can each tell six of them apart" || bad "  the names the listen controls are found by"
+grep -q "^logic: ok: every control on the busiest screen has a name of its own" "$WORK/logic.txt" && grep -q "^logic: ok: and a listen control is never called the same thing as the control it stands beside" "$WORK/logic.txt" && grep -q "^logic: ok: Read to me reads the five Trust steps one by one, numbered, after the sentence" "$WORK/logic.txt" && grep -q "^logic: ok: and three cards abreast have one each" "$WORK/logic.txt" && ok "  every listen control has a name of its own, so the keyboard, the walk and a screen reader can each tell six of them apart" || bad "  the names the listen controls are found by"
 grep -q "^logic: ok: the busiest screen stays at twenty controls or fewer" "$WORK/logic.txt" && grep -q "^logic: ok: and the busiest screen really is the one with a Done button on every tile that has one" "$WORK/logic.txt" && ok "  and the busiest screen — the one whose handed-over tiles each grow a Done button — is still at twenty controls or fewer in all, with the listening ones never more than half of them" || bad "  the number of controls on the busiest screen"
 # (v0.9.5) Each listen control has to stand BESIDE the words it reads on the
 # keyboard's round, not merely be on it. All three tile speakers used to come
@@ -498,7 +504,7 @@ grep -q "^logic: ok: the busiest screen stays at twenty controls or fewer" "$WOR
 # Tab could not tell which speaker belonged to which tile, and the quiet words'
 # speaker was two places from the quiet words with a control from the opposite
 # corner of the screen in between.
-grep -q "^logic: ok: the home screen has one read-aloud, first on the round, with the one menu beside it" "$WORK/logic.txt" && grep -q "^logic: ok: and it reads the whole screen" "$WORK/logic.txt" && grep -q "^logic: ok: each card's own buttons come card by card on the round, and Add more after them" "$WORK/logic.txt" && grep -q "^logic: ok: the corner menu holds every control that was round the foot, each by its old name" "$WORK/logic.txt" && ok "  (0.16.0) the home screen has one read-aloud for the whole screen, one menu holding every control that was round the foot, and each card's own buttons" || bad "  the home screen's one read-aloud and one menu"
+grep -q "^logic: ok: the home screen has one read-aloud, Read to me, first in the toolbar, with the text size and More beside it" "$WORK/logic.txt" && grep -q "^logic: ok: and it reads the whole screen" "$WORK/logic.txt" && grep -q "^logic: ok: each card's own buttons come card by card on the round, then Add more, then Open Claude" "$WORK/logic.txt" && grep -q "^logic: ok: and everything else the corner menu held is in Settings, each by its old name, so nothing is lost" "$WORK/logic.txt" && ok "  the home screen has one read-aloud for the whole screen, each card's own buttons, and everything the old menu held is in Settings" || bad "  the home screen's one read-aloud, and what the old menu held"
 grep -q "^logic: ok: nothing has spoken: not one screen, not one card, not the whole of this check so far" "$WORK/logic.txt" && grep -q "^logic: ok: every one of those was the owner pressing something; the app started none of them" "$WORK/logic.txt" && grep -q "^logic: ok: a control with no words to say starts nothing" "$WORK/logic.txt" && ok "nothing speaks unless the owner presses something: no screen, no card and no check ever starts a voice" || bad "  nothing speaks unasked"
 grep -q "^logic: ok: pressing another stops the first: one voice at a time" "$WORK/logic.txt" && grep -q "^logic: ok: pressing the one that is speaking stops it" "$WORK/logic.txt" && grep -q "^logic: ok: and leaving a screen stops whatever was reading" "$WORK/logic.txt" && grep -q "^logic: ok: a block read in two voices is still one control speaking" "$WORK/logic.txt" && ok "  one voice at a time: starting one stops another, pressing the reading one stops it, and leaving a screen stops it" || bad "  one voice at a time"
 # (v0.9.6) The example wiki an owner reads inside the app. A new owner is asked
@@ -530,14 +536,14 @@ grep -q "^logic: ok: a page is read aloud in its own words, with its marker and 
 # and reading the whole of it touches not one byte of the app's own bundle.
 grep -q "^logic: ok: and not one word anywhere on the example offers to use it, copy it, or start a wiki from it" "$WORK/logic.txt" && grep -q "^logic: ok:   and that list really would catch it" "$WORK/logic.txt" && grep -q "^logic: ok: reading the whole example, and following every link in it, changed not one file in it" "$WORK/logic.txt" && grep -q "^logic: ok:   and there is no copy of the example anywhere in the practice home" "$WORK/logic.txt" && ok "  it is strictly a thing to read: nothing offers to use it, nothing is copied anywhere, and reading all of it changed not one file" || bad "  the example must be read-only and never a template"
 grep -q "^logic: ok: a link inside the words carries Moblee's own scheme, and no other address is ever acted on" "$WORK/logic.txt" && ok "  and a link inside the words can open nothing at all outside the app" || bad "  a link in the example must open nothing outside the app"
-grep -q "^logic: ok: the way into the example says the same four words in both places it appears" "$WORK/logic.txt" && grep -q "^logic: ok: on the home screen Add more (the quiet line, from 0.16.0)" "$WORK/logic.txt" && grep -q "^logic: ok: and closing it puts them back at the install, on the screen they left" "$WORK/logic.txt" && grep -q "^logic: ok: an owner who already has a wiki is put back on the home screen" "$WORK/logic.txt" && ok "  the way in says the same words in both places, and closing it puts an owner with no wiki back at the install and an owner with one back at home" || bad "  the two ways in, and where closing the example goes"
+grep -q "^logic: ok: the way into the example says the same four words in both places it appears" "$WORK/logic.txt" && grep -q "^logic: ok: on the home screen Add more is reached after the cards, and the example is in More, before Settings" "$WORK/logic.txt" && grep -q "^logic: ok: and closing it puts them back at the install, on the screen they left" "$WORK/logic.txt" && grep -q "^logic: ok: an owner who already has a wiki is put back on the home screen" "$WORK/logic.txt" && ok "  the way in says the same words in both places, and closing it puts an owner with no wiki back at the install and an owner with one back at home" || bad "  the two ways in, and where closing the example goes"
 # (0.16.0) A settings file damaged by hand reads as "cannot tell", never as a
 # guard that is off; and ChatGPT's guard is looked for where CODEX_HOME says.
 grep -q "^logic: ok: guard reading: Claude's settings damaged by hand read as cannot tell, never as off" "$WORK/logic.txt" && grep -q "^logic: ok: guard reading: the wiki's permission rules damaged by hand read as cannot tell, never as off" "$WORK/logic.txt" && grep -q "^logic: ok: guard reading: settings that read and carry no guard entry are still off" "$WORK/logic.txt" && grep -q "^logic: ok: codex home: ChatGPT's hooks file damaged by hand reads as cannot tell, never as off" "$WORK/logic.txt" && ok "a damaged settings file never makes the home screen say the guard is off" || bad "a damaged settings file and the guard"
 grep -q "^logic: ok: codex home: with CODEX_HOME set, that folder is the one looked in" "$WORK/logic.txt" && grep -q "^logic: ok: codex home: a guard entered by its full path in the CODEX_HOME folder reads as on" "$WORK/logic.txt" && grep -q "^logic: ok: codex home: an entry naming the usual ~/.codex guard does not count for a moved folder" "$WORK/logic.txt" && ok "  ChatGPT's guard is looked for in CODEX_HOME when that is set, and in ~/.codex when not" || bad "  ChatGPT's guard and CODEX_HOME"
 grep -q "^logic: ok: codex home: with no CODEX_HOME, the installer's note names the folder, and the scripts are told it" "$WORK/logic.txt" && grep -q "^logic: ok: codex home: the app's own CODEX_HOME comes before the note" "$WORK/logic.txt" && grep -q "^logic: ok: codex home: a note that is not an absolute path is ignored" "$WORK/logic.txt" && grep -q "^logic: ok: codex home: a note of more than one line is ignored" "$WORK/logic.txt" && ok "  an app opened from Finder finds ChatGPT's folder from the installer's note, after its own CODEX_HOME and before ~/.codex" || bad "  the installer's note of ChatGPT's folder"
 grep -q "^logic: ok: guard reading: the home screen over a damaged settings file offers no repair, and says it cannot tell" "$WORK/logic.txt" && grep -q "^logic: ok: home: a settings file nobody can read gets one quiet line, read aloud, with Check my wiki beside it" "$WORK/logic.txt" && grep -q "^logic: ok: add more: a part nobody can read is warned of, with Check my wiki as its one button" "$WORK/logic.txt" && ok "  a settings file nobody can read gets one quiet line on the home screen and a warning in Add more, each with Check my wiki" || bad "  a settings file nobody can read"
-grep -q "^logic: ok: add more: ChatGPT's unseen hooks and an older or changed copy raise no warning" "$WORK/logic.txt" && grep -q "^logic: ok: add more: a wiki for ChatGPT alone opens on In your wiki" "$WORK/logic.txt" && grep -q "^logic: ok: add more: an item nobody can see says so under For you as in its group" "$WORK/logic.txt" && grep -q "^logic: ok: home: the read-aloud says a newer Moblee is out" "$WORK/logic.txt" && ok "  ChatGPT's hooks raise no warning, a ChatGPT wiki opens on In your wiki, For you says what the group says, and the read-aloud names a newer Moblee" || bad "  the review's findings on Add more and the read-aloud"
+grep -q "^logic: ok: add more: ChatGPT's unseen hooks and an older or changed copy raise no warning" "$WORK/logic.txt" && grep -q "^logic: ok: add more: a wiki for ChatGPT alone opens on In your wiki" "$WORK/logic.txt" && grep -q "^logic: ok: add more: an item nobody can see says so under For you as in its group" "$WORK/logic.txt" && grep -q "^logic: ok: home: a newer Moblee is said under the sentence, with its own Update Moblee beside it, read aloud with it" "$WORK/logic.txt" && ok "  ChatGPT's hooks raise no warning, a ChatGPT wiki opens on In your wiki, For you says what the group says, and the read-aloud names a newer Moblee" || bad "  the review's findings on Add more and the read-aloud"
 # And the words on the two ways in really are the words the app draws.
 grep -qF 'static let wayIn = "See an example wiki"' "$here/../Sources/Moblee/ExampleWiki.swift" && grep -qF 'static let chrome = "Example wiki. Sam is invented."' "$here/../Sources/Moblee/ExampleWiki.swift" && ok "  in the words the screens themselves hold" || bad "  the example's own words"
 

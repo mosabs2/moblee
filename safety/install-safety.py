@@ -95,6 +95,7 @@ from __future__ import annotations
 
 import argparse
 import copy
+import hashlib
 import json
 import os
 import re
@@ -103,6 +104,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -265,15 +267,22 @@ def backup(path: Path, stamp: str, name: str | None = None) -> Path | None:
     return dst
 
 
+# (0.18.4) The end of every sentence that stops here: who does what, and the
+# button as the app calls it. It is read under Show details, or in Terminal.
+AGAIN = ("go back to Moblee and press Try again, or Put back if that is the button there "
+         "(in Terminal, run the same line once more).")
+ASK_THEN = "Ask your assistant what is wrong in that file and how to put it right, then " + AGAIN
+
+
 def load_json(path: Path) -> dict:
     if not path.exists():
         return {}
     try:
-        data = json.loads(path.read_text())
+        data = json.loads(path.read_text(encoding="utf-8"))
     except Exception as e:  # noqa: BLE001
-        sys.exit(f"{path} is not valid JSON ({e}). Fix or move it aside, then re-run.")
+        sys.exit(f"{path} could not be read as settings ({e}). {ASK_THEN}")
     if not isinstance(data, dict):
-        sys.exit(f"{path} does not hold the expected settings object. Move it aside, then re-run.")
+        sys.exit(f"{path} does not hold the expected settings object. {ASK_THEN}")
     return data
 
 
@@ -283,24 +292,60 @@ def check_hook_shape(settings: dict) -> None:
     hooks = settings.get("hooks", {})
     if not isinstance(hooks, dict):
         sys.exit("~/.claude/settings.json has a 'hooks' section that is not the usual "
-                 "shape (a list where an object was expected). Nothing was changed; "
-                 "ask Claude to look at that file before re-running.")
+                 "shape (a list where an object was expected). Nothing was changed. " + ASK_THEN)
     for event, entries in hooks.items():
         if not isinstance(entries, list) or not all(isinstance(e, dict) for e in entries):
             sys.exit(f"~/.claude/settings.json has an unexpected shape under hooks/{event}. "
-                     "Nothing was changed; ask Claude to look at that file before re-running.")
+                     "Nothing was changed. " + ASK_THEN)
         for e in entries:
             if not isinstance(e.get("hooks", []), list):
                 sys.exit(f"~/.claude/settings.json has an unexpected shape under hooks/{event}. "
-                         "Nothing was changed; ask Claude to look at that file before re-running.")
+                         "Nothing was changed. " + ASK_THEN)
 
 
-def write_json(path: Path, data: dict) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(path.suffix + ".tmp")
-    tmp.write_text(json.dumps(data, indent=2) + "\n")
-    json.loads(tmp.read_text())  # parse-check before it replaces the real file
-    os.replace(tmp, path)
+class ChangedMeanwhile(SystemExit):
+    """A settings file changed while Moblee was writing to it. Caught nowhere,
+    it stops the run with its one plain sentence."""
+
+
+def change_json(path: Path, change) -> dict:
+    """Make one change to a settings file that Claude writes to as well.
+
+    (0.18.4) `change` is given the settings as they are on the disk at that
+    moment and alters them in place. If the file has changed by the time the
+    new one is ready, nothing is written: the change is made again, to the
+    fresh contents. That is safe because every change made here looks for what
+    is already there first, so making it twice is the same as making it once.
+    After five goes it stops, and the file is as Claude left it. ValueError
+    means the file is not a settings object. Returns what was written.
+
+    Until 0.18.4 the settings read at the start were written back whole, some
+    seconds later, over whatever Claude had saved in between; a file kept
+    somewhere else behind a link was replaced by a plain one; and a private
+    file came back readable by the Mac's other accounts."""
+    for _ in range(5):
+        raw = read_utf8(path)
+        data = {} if raw is None else json.loads(raw)
+        if not isinstance(data, dict):
+            raise ValueError("it does not hold the expected settings object")
+        change(data)
+        try:
+            write_text_checked(path, json.dumps(data, indent=2) + "\n", raw, data)
+        except ChangedMeanwhile:
+            continue
+        return data
+    raise ChangedMeanwhile(f"{short(path)} kept changing while Moblee was adding to it, so it was left "
+                           "exactly as it is. Quit Claude, then " + AGAIN)
+
+
+def change_settings(path: Path, change) -> dict:
+    """change_json, stopping with one plain sentence where the file is not
+    settings at all."""
+    try:
+        return change_json(path, change)
+    except ValueError as e:
+        sys.exit(f"{short(path)} could not be read as settings ({e}), so it was left exactly as it is. "
+                 + ASK_THEN)
 
 
 def hook_count(hooks: dict) -> dict:
@@ -330,31 +375,41 @@ def read_utf8(path: Path) -> str | None:
     try:
         return path.read_bytes().decode("utf-8")
     except (OSError, ValueError) as e:
-        sys.exit(f"{short(path)} could not be read ({e}). Nothing was changed; "
-                 "fix or move it aside, then re-run.")
+        sys.exit(f"{short(path)} could not be read ({e}). Nothing was changed. "
+                 + ASK_THEN)
 
 
 def write_text_checked(path: Path, text: str, original: str | None, expected=None) -> None:
     """Write beside the real file, check the copy, then swap it in. `original`
     is the text this script read at the start (None for no file): the file is
     read again just before the swap and left alone if it no longer matches,
-    so a change made meanwhile (by ChatGPT itself, say) is never lost. With
-    `expected`, the copy must parse as JSON to exactly that. A file that is a
-    link stays a link, and the file keeps its permissions."""
+    so a change made meanwhile (by ChatGPT itself, say) is never lost: that
+    raises ChangedMeanwhile. With `expected`, the copy must parse as JSON to
+    exactly that. A file that is a link stays a link, and the file keeps its
+    permissions. (0.18.4) The copy is private from the moment it exists,
+    before a word is in it, and a file that was not there before stays
+    private: these files can hold keys."""
     real = Path(os.path.realpath(path))
     real.parent.mkdir(parents=True, exist_ok=True)
-    tmp = real.with_suffix(real.suffix + ".moblee-tmp")
-    tmp.write_bytes(text.encode("utf-8"))
-    if tmp.read_bytes().decode("utf-8") != text:
-        sys.exit(f"Refusing to write {short(path)}: the copy did not read back the same.")
-    if expected is not None and json.loads(text) != expected:
-        sys.exit(f"Refusing to write {short(path)}: the result is not what was intended.")
-    if read_utf8(path) != original:
-        sys.exit(f"{short(path)} changed while this script was working, so it was left "
-                 "exactly as it now is. Re-run to finish.")
-    if real.exists():
-        shutil.copymode(real, tmp)
-    os.replace(tmp, real)
+    # mkstemp makes the file readable by this account alone, under a name of its own
+    fd, name = tempfile.mkstemp(prefix=real.name + ".", suffix=".moblee-tmp", dir=str(real.parent))
+    tmp = Path(name)
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(text.encode("utf-8"))
+        if tmp.read_bytes().decode("utf-8") != text:
+            sys.exit(f"Refusing to write {short(path)}: the copy did not read back the same.")
+        if expected is not None and json.loads(text) != expected:
+            sys.exit(f"Refusing to write {short(path)}: the result is not what was intended.")
+        if real.exists():
+            shutil.copymode(real, tmp)
+        if read_utf8(path) != original:
+            raise ChangedMeanwhile(f"{short(path)} changed while Moblee was working, so it was left "
+                                   "exactly as it now is. To finish, " + AGAIN)
+        os.replace(tmp, real)
+    finally:
+        if tmp.exists():
+            tmp.unlink()   # this run's own copy, never swapped in
 
 
 _CODEX_PYTHON = None
@@ -613,7 +668,7 @@ def stop_state(stop: list, vault: Path, rel: tuple = TURN_END_IN_VAULT) -> tuple
     both leave a hook pointing somewhere else — and a hook pointing somewhere
     else saves somewhere else. Matching on the name alone made this say
     "already registered, nothing to change" about both, so neither an update
-    nor the app's Repair could ever put it right, and a second wiki never saved
+    nor the app's Put back could ever put it right, and a second wiki never saved
     itself at all while its conversations committed the first one. Proved by
     running it, 14 October 2026.
 
@@ -688,7 +743,7 @@ def plan_codex_hooks(vault: Path, runtime: bool = True) -> tuple:
                  "a hook to without writing the whole file out again, and that could "
                  "switch off hooks you have already trusted. Nothing was changed; ask "
                  "your assistant to add Moblee's hooks at the end of the PreToolUse and "
-                 "Stop lists by hand, then re-run.")
+                 "Stop lists by hand, then " + AGAIN)
     return data, raw, candidate, expected, added, guard_there, stop_others
 
 
@@ -761,18 +816,17 @@ def load_codex_hooks() -> tuple:
     try:
         data = json.loads(raw)
     except Exception as e:  # noqa: BLE001
-        sys.exit(f"{short(CODEX_HOOKS_JSON)} is not valid JSON ({e}). Nothing was "
-                 "changed; fix or move it aside, then re-run.")
+        sys.exit(f"{short(CODEX_HOOKS_JSON)} could not be read as settings ({e}). Nothing was "
+                 "changed. " + ASK_THEN)
     if not isinstance(data, dict):
         sys.exit(f"{short(CODEX_HOOKS_JSON)} does not hold the expected settings object. "
-                 "Nothing was changed; move it aside, then re-run.")
+                 "Nothing was changed. " + ASK_THEN)
     hooks = data.get("hooks", {})
     shapely = isinstance(hooks, dict) and all(
         isinstance(hooks.get(event, []), list) for event in ("PreToolUse", TURN_END_EVENT))
     if not shapely:
         sys.exit(f"{short(CODEX_HOOKS_JSON)} has a 'hooks' section that is not the usual "
-                 "shape. Nothing was changed; ask your assistant to look at that file "
-                 "before re-running.")
+                 "shape. Nothing was changed. " + ASK_THEN)
     return data, raw
 
 
@@ -1008,7 +1062,7 @@ def check_toml_insert(old: str, new: str, key: str) -> None:
         before = tomllib.loads(old)
     except Exception as e:  # noqa: BLE001
         sys.exit(f"{short(CODEX_CONFIG)} could not be read as settings ({e}). Nothing "
-                 "was changed; fix or move it aside, then re-run.")
+                 "was changed. " + ASK_THEN)
     try:
         after = tomllib.loads(new)
     except Exception:  # noqa: BLE001
@@ -1017,7 +1071,7 @@ def check_toml_insert(old: str, new: str, key: str) -> None:
             or {k: v for k, v in after.items() if k != key} != before):
         sys.exit(f"{short(CODEX_CONFIG)} has a layout this script cannot safely add a "
                  f"line to. Nothing was changed; ask your assistant to add the line "
-                 f"'{key} = {CODEX_DOC_VALUE}' at the top of that file, then re-run.")
+                 f"'{key} = {CODEX_DOC_VALUE}' at the top of that file, then " + AGAIN)
 
 
 def plan_codex_config(raw: str | None) -> tuple:
@@ -1185,8 +1239,8 @@ def chatgpt_branch(vault: Path, hooks_plan: tuple, config_plan: tuple,
                 say(f"  previous settings kept at {short(b)}")
             write_text_checked(CODEX_CONFIG, config_new, config_raw)
         except OSError as e:
-            say(f"  could not write {short(CODEX_CONFIG)} ({e}). The guard is in place; "
-                "re-run to finish this step.")
+            say(f"  could not write {short(CODEX_CONFIG)} ({e}). The guard is in place. "
+                "To finish this step, " + AGAIN)
             return 1
         say(f"  added {CODEX_DOC_KEY} = {CODEX_DOC_VALUE} at the top; no other line was touched")
     return 0
@@ -1228,6 +1282,7 @@ def main() -> int:
         stamp = Path(shared).name
 
     say(f"Vault: {short(vault)}")
+    close_own_folder(a.dry_run)
     if wants_chatgpt:
         say(f"Assistant: {assistant}")
         if CODEX_DIR != CODEX_DEFAULT_DIR:
@@ -1270,6 +1325,7 @@ def main() -> int:
         check_codex_config(config_raw, registered=hooks_plan[5])
         config_plan = plan_codex_config(config_raw)
 
+    renew_vault_command(stamp, a.dry_run)
     if wants_claude:
         claude_branch(vault, settings, stamp, a.dry_run)
     elif GUARD_DST.exists():
@@ -1353,8 +1409,149 @@ def keep_claude_guard_level(stamp: str, dry_run: bool) -> None:
     say(f"  brought up to this version at {short(GUARD_DST)}")
 
 
+def close_own_folder(dry_run: bool) -> None:
+    """(0.18.4) ~/.config/moblee holds copies of Claude's settings, and records
+    that name the owner's pages and conversations. The copies have whatever
+    permissions the files had, so the folder itself is what keeps them from the
+    Mac's other accounts. A folder that is a link, or not this account's, is
+    left as it is."""
+    folder = BACKUP_ROOT.parent
+    try:
+        if not dry_run:
+            folder.mkdir(parents=True, exist_ok=True)
+        st = folder.lstat()
+        if not dry_run and stat.S_ISDIR(st.st_mode) and st.st_uid == os.getuid() and st.st_mode & 0o077:
+            os.chmod(folder, 0o700)
+    except OSError:
+        pass
+
+
+def was_kept_private(name: str) -> bool:
+    """Whether any copy of `name` in Moblee's backups was private; False where
+    that cannot be told for certain. Any copy and not only the newest: a file
+    opened up by one update was kept open by the next one, so the newest copy of
+    a wiki updated twice says nothing. Only the dated folders are read, and
+    only the top of each: a file replaced inside the wiki is kept under its own
+    path, never there."""
+    private = False
+    for folder in sorted(BACKUP_ROOT.iterdir()):
+        kept = folder / name
+        if not os.path.lexists(kept):
+            continue
+        st = kept.lstat()
+        if not re.fullmatch(r"\d{8}-\d{6}", folder.name) or folder.is_symlink() \
+                or not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid():
+            return False
+        private = private or stat.S_IMODE(st.st_mode) == 0o600
+    return private
+
+
+def make_private_again(dry_run: bool) -> None:
+    """(0.18.4) Put right the two files in the home folder that an earlier
+    Moblee could leave readable by the Mac's other accounts: Claude's settings
+    and Claude's own state, which can hold keys.
+
+    A copy Moblee keeps has the permissions the file had, so a private copy
+    beside an open file shows it was private before. That is the only ground
+    acted on. A file with no copy, or whose every copy was open too, may be
+    open by the owner's choice and is left alone in silence. So is the wiki's
+    settings.local.json: every wiki has one, and its copy does not say whose.
+
+    Asked once on a Mac, and before this run keeps any copy of its own. From
+    0.18.4 Moblee no longer opens these files up, so one that is open later was
+    opened by somebody, and stays so."""
+    asked = BACKUP_ROOT.parent / ".settings-privacy-checked"
+    if os.path.lexists(asked) or not BACKUP_ROOT.is_dir():
+        return
+    if not dry_run:
+        try:
+            os.close(os.open(asked, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
+        except OSError:
+            return
+    done = []
+    for path in (SETTINGS, CLAUDE_JSON):
+        try:
+            if not was_kept_private(path.name):
+                continue
+            # The file itself, behind any link: opened, looked at and changed as
+            # one thing, so that nothing can be put in its place in between.
+            fd = os.open(os.path.realpath(path), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            try:
+                st = os.fstat(fd)
+                if stat.S_ISREG(st.st_mode) and st.st_uid == os.getuid() and st.st_mode & 0o044:
+                    if not dry_run:
+                        os.fchmod(fd, 0o600)
+                    done.append(short(path))
+            finally:
+                os.close(fd)
+        except OSError:
+            continue
+    if done:
+        # Only what the kept copy shows: that the file was private, not what
+        # opened it.
+        say(("Moblee would close " if dry_run else "Moblee has closed ") + " and ".join(done)
+            + " to other people who have an account on this Mac. They were allowed to open "
+            + ("them" if len(done) > 1 else "it")
+            + ". A copy Moblee kept earlier shows that before then only you were, and an older Moblee may "
+            + "have changed that. What is in " + ("them" if len(done) > 1 else "it") + " was not changed.")
+
+
+# (0.18.4) The `vault` command the checklist offers for Terminal, which the
+# owner has in ~/.zshrc between these two lines. The texts are those a published
+# Moblee wrote there, by hash: 0.1 to 0.8.1, and 0.9.0 to 0.18.3. A release that
+# changes scripts/vault.sh again adds the hash of the text it replaces.
+VAULT_COMMAND_BEGIN = b"# >>> moblee vault function >>>\n"
+VAULT_COMMAND_END = b"# <<< moblee vault function <<<\n"
+VAULT_COMMAND_OLD = {
+    "364f1d41fe71489eeb4096b7fc9c6132c7212f7ae6c5ee05dad9c59bef09ce57",
+    "5506f733bb7c75c57fb3f5cc534696bb5a0180719b7f1d060815bf035acf1eba",
+}
+
+
+def renew_vault_command(stamp: str, dry_run: bool) -> None:
+    """(0.18.4) Bring an earlier Moblee's `vault` command in ~/.zshrc up to
+    date. The earlier ones took git's lock file away without looking whether a
+    save was using it, and the checklist never replaces a command already there.
+
+    Only a block that is, to the byte, what a published Moblee wrote, standing
+    once between Moblee's own two lines. One the owner has changed in any way,
+    or anything that leaves a doubt, is left in silence: the file is theirs."""
+    zshrc = Path.home() / ".zshrc"
+    try:
+        new = (HERE.parent / "scripts" / "vault.sh").read_bytes()
+        if zshrc.stat().st_uid != os.getuid():
+            return
+        whole = zshrc.read_bytes()
+        text = whole.decode("utf-8")
+    except (OSError, ValueError):
+        return
+    lines = whole.splitlines(keepends=True)
+    if lines.count(VAULT_COMMAND_BEGIN) != 1 or lines.count(VAULT_COMMAND_END) != 1:
+        return
+    first, last = lines.index(VAULT_COMMAND_BEGIN), lines.index(VAULT_COMMAND_END)
+    block = b"".join(lines[first + 1:last])
+    # 0.5 and before put the end line straight after the text; later ones leave
+    # an empty line between
+    if not any(hashlib.sha256(b).hexdigest() in VAULT_COMMAND_OLD
+               for b in (block, block[:-1] if block.endswith(b"\n\n") else block)):
+        return
+    if dry_run:
+        say(f"Would bring the vault command in Terminal ({short(zshrc)}) up to date")
+        return
+    try:
+        kept = backup(zshrc, stamp)
+        write_text_checked(zshrc, b"".join(lines[:first + 1] + [new, b"\n"] + lines[last:]).decode("utf-8"), text)
+    except (OSError, ValueError, SystemExit):
+        return   # saved by the owner at that moment, say: the next update does it
+    say("The vault command in Terminal is brought up to date: it now waits while something else is saving the "
+        f"wiki, instead of pushing past it. Nothing else in {short(zshrc)} was changed, and a copy of the file "
+        f"as it was is kept at {short(kept)}. Terminal windows already open keep the old command until you close them.")
+
+
 def claude_branch(vault: Path, settings: dict, stamp: str, dry_run: bool) -> None:
     """Today's behaviour for Claude, step for step."""
+    # 0. before this run keeps a copy of anything, which would then be the newest
+    make_private_again(dry_run)
     # 1. guard file
     say("Delete guard")
     if dry_run:
@@ -1382,17 +1579,20 @@ def claude_branch(vault: Path, settings: dict, stamp: str, dry_run: bool) -> Non
     #    another version's launcher, are pointed at this version's launcher in
     #    place: the one change this step makes to an entry already there.
     say("Hook registration in ~/.claude/settings.json")
-    hooks = settings.setdefault("hooks", {})
-    before = hook_count(hooks)
-    pre = hooks.setdefault("PreToolUse", [])
-    present = any("bash-guard.py" in h.get("command", "")
-                  for g in pre for h in g.get("hooks", []))
+    hooks = settings.get("hooks", {})
+
+    def guard_entered(entries: list) -> bool:
+        return any("bash-guard.py" in h.get("command", "")
+                   for g in entries for h in g.get("hooks", []))
+
+    present = guard_entered(hooks.get("PreToolUse", []))
     ready = runtime_ready(vault, dry_run)
     if dry_run and not ready:
         say(f"  would put Moblee's own code outside the wiki, at {short(runtime_dir())}")
         ready = True
-    # A dry run moves nothing, so it works on a copy.
-    work = copy.deepcopy(hooks) if dry_run else hooks
+    # What there is to do is worked out on a copy; enter(), below, does it to
+    # the file as it is at that moment.
+    work = copy.deepcopy(hooks)
     moved = []
     if ready:
         if move_hooks_out(work.get(TURN_END_EVENT, []) or [], vault, TURN_END_IN_VAULT):
@@ -1464,32 +1664,43 @@ def claude_branch(vault: Path, settings: dict, stamp: str, dry_run: bool) -> Non
         b = backup(SETTINGS, stamp)
         if b:
             say(f"  previous settings kept at {short(b)}")
-        if not present:
-            pre.append({"matcher": "Bash", "hooks": [{"type": "command", "command": GUARD_CMD}]})
-        if not stop_present and script_there:
-            # Stop carries no tool name, so there is nothing to match on and no
-            # matcher is written. (0.17.0) The command is the launcher outside
-            # the wiki, naming the wiki's script by its full path.
-            hooks.setdefault(TURN_END_EVENT, []).append(
-                {"hooks": [{"type": "command", "command": turn_end_cmd(vault)}]})
-        if not tour_present and tour_there:
-            # No matcher: it runs however the conversation started (new,
-            # resumed, cleared), and the script itself speaks only once a day.
-            # A short ceiling: it reads and writes one small file.
-            hooks.setdefault(FIRST_DAYS_EVENT, []).append(
-                {"hooks": [{"type": "command", "timeout": 10,
-                            "command": launcher_cmd(vault, FIRST_DAYS_IN_VAULT)}]})
-        if not tip_present and tip_there:
-            # The same shape as the tour's, after it: it speaks at most once a
-            # week, and only once the tour is over.
-            hooks.setdefault(FIRST_DAYS_EVENT, []).append(
-                {"hooks": [{"type": "command", "timeout": 10,
-                            "command": launcher_cmd(vault, TUTOR_IN_VAULT)}]})
-        after = hook_count(hooks)
-        for k, n in before.items():
-            if after.get(k, 0) < n:
-                sys.exit(f"Refusing to write: hooks under {k} would be lost.")
-        write_json(SETTINGS, settings)
+
+        def enter(fresh: dict) -> None:
+            check_hook_shape(fresh)
+            now = fresh.setdefault("hooks", {})
+            before = hook_count(now)
+            if ready:
+                move_hooks_out(now.get(TURN_END_EVENT, []) or [], vault, TURN_END_IN_VAULT)
+                move_hooks_out(now.get(FIRST_DAYS_EVENT, []) or [], vault, FIRST_DAYS_IN_VAULT)
+                move_hooks_out(now.get(FIRST_DAYS_EVENT, []) or [], vault, TUTOR_IN_VAULT)
+            pre = now.setdefault("PreToolUse", [])
+            if not guard_entered(pre):
+                pre.append({"matcher": "Bash", "hooks": [{"type": "command", "command": GUARD_CMD}]})
+            if script_there and not stop_state(now.get(TURN_END_EVENT, []) or [], vault)[0]:
+                # Stop carries no tool name, so there is nothing to match on and no
+                # matcher is written. (0.17.0) The command is the launcher outside
+                # the wiki, naming the wiki's script by its full path.
+                now.setdefault(TURN_END_EVENT, []).append(
+                    {"hooks": [{"type": "command", "command": turn_end_cmd(vault)}]})
+            if tour_there and not stop_state(now.get(FIRST_DAYS_EVENT, []) or [], vault, FIRST_DAYS_IN_VAULT)[0]:
+                # No matcher: it runs however the conversation started (new,
+                # resumed, cleared), and the script itself speaks only once a day.
+                # A short ceiling: it reads and writes one small file.
+                now.setdefault(FIRST_DAYS_EVENT, []).append(
+                    {"hooks": [{"type": "command", "timeout": 10,
+                                "command": launcher_cmd(vault, FIRST_DAYS_IN_VAULT)}]})
+            if tip_there and not stop_state(now.get(FIRST_DAYS_EVENT, []) or [], vault, TUTOR_IN_VAULT)[0]:
+                # The same shape as the tour's, after it: it speaks at most once a
+                # week, and only once the tour is over.
+                now.setdefault(FIRST_DAYS_EVENT, []).append(
+                    {"hooks": [{"type": "command", "timeout": 10,
+                                "command": launcher_cmd(vault, TUTOR_IN_VAULT)}]})
+            after = hook_count(now)
+            for k, n in before.items():
+                if after.get(k, 0) < n:
+                    sys.exit(f"Refusing to write: hooks under {k} would be lost.")
+
+        hooks = change_settings(SETTINGS, enter)["hooks"]
         if moved:
             say("  now run from Moblee's own folder outside the wiki, where they are checked "
                 "before every run: " + " and ".join(moved))
@@ -1567,22 +1778,34 @@ def claude_branch(vault: Path, settings: dict, stamp: str, dry_run: bool) -> Non
         b = backup(local, stamp)
         if b:
             say(f"  previous rules kept at {short(b)}")
-        allow.extend(add_allow)
-        deny.extend(add_deny)
-        for r in drop_deny:
-            deny.remove(r)
-        for r in drop_allow:
-            allow.remove(r)
-        for r in drop_broad:
-            while r in allow:
-                allow.remove(r)
-        if add_ask:
-            ask.extend(add_ask)
-            perms["ask"] = ask
-        dirs.extend(add_dirs)
-        if set_mode:
-            perms["defaultMode"] = set_mode
-        write_json(local, data)
+
+        def merge(fresh: dict) -> None:
+            # the same merge as worked out above, made to the file as it is now
+            now = fresh.setdefault("permissions", {})
+            now_allow = now.setdefault("allow", [])
+            now_deny = now.setdefault("deny", [])
+            now_allow.extend([r for r in want_allow if r not in now_allow])
+            now_deny.extend([r for r in want_deny if r not in now_deny])
+            for r in retired:
+                if r in now_deny:
+                    now_deny.remove(r)
+                if r in now_allow:
+                    now_allow.remove(r)
+            for r in retired_allow:
+                while r in now_allow:
+                    now_allow.remove(r)
+            now_ask = now.get("ask", [])
+            if isinstance(now_ask, list):
+                missing = [r for r in want_ask if r not in now_ask]
+                if missing:
+                    now["ask"] = now_ask + missing
+            now_dirs = now.setdefault("additionalDirectories", [])
+            now_dirs.extend([d for d in want_dirs if d not in now_dirs])
+            if want_mode and not now.get("defaultMode"):
+                now["defaultMode"] = want_mode
+
+        perms = change_settings(local, merge)["permissions"]
+        allow, deny, ask = perms["allow"], perms["deny"], perms.get("ask", [])
         say(f"  allow rules: {len(allow)} (added {len(add_allow)}); "
             f"deny rules: {len(deny)} (added {len(add_deny)}, "
             f"{len(drop_deny) + len(drop_allow)} matching Moblee's earlier wording taken out, "
@@ -1638,10 +1861,16 @@ def claude_branch(vault: Path, settings: dict, stamp: str, dry_run: bool) -> Non
             b = backup(SETTINGS, stamp)
             if b:
                 say(f"  previous settings kept at {short(b)}")
-            allow_auto.extend(add_auto)
-            auto["allow"] = allow_auto
-            settings["autoMode"] = auto
-            write_json(SETTINGS, settings)
+
+            def tell(now: dict) -> None:
+                if not isinstance(now.get("autoMode"), dict):
+                    now["autoMode"] = {}
+                if not isinstance(now["autoMode"].get("allow"), list):
+                    now["autoMode"]["allow"] = ["$defaults"]
+                told = now["autoMode"]["allow"]
+                told.extend([r for r in auto_rules if r not in told])
+
+            change_settings(SETTINGS, tell)
             say("  told Auto mode about Moblee's two tools, the check-up and the end-of-reply save"
                 + (" (Claude's own list kept)" if fresh else ""))
 
@@ -1704,14 +1933,27 @@ def mark_trusted(vault: Path, stamp: str, dry_run: bool) -> None:
     b = backup(CLAUDE_JSON, stamp)
     if b:
         say(f"  previous state kept at {short(b)}")
-    for k in todo:
-        entry = projects.get(k)
-        if not isinstance(entry, dict):
-            entry = {}
-        entry["hasTrustDialogAccepted"] = True
-        projects[k] = entry
-    data["projects"] = projects
-    write_json(CLAUDE_JSON, data)
+
+    def mark(now: dict) -> None:
+        if now.get("projects") is None:
+            now["projects"] = {}
+        if not isinstance(now["projects"], dict):
+            raise ValueError("projects is not in the usual shape")
+        for k in keys:
+            if not isinstance(now["projects"].get(k), dict):
+                now["projects"][k] = {}
+            now["projects"][k]["hasTrustDialogAccepted"] = True
+
+    try:
+        change_json(CLAUDE_JSON, mark)
+    except ChangedMeanwhile:
+        # Claude writes this file often while it is open. Nothing is lost by
+        # leaving it: the owner answers Claude's own question instead.
+        say(left.format("kept changing"))
+        return
+    except ValueError:
+        say(left.format("is not in the usual shape"))
+        return
     say("  " + TRUST_DONE)
     say("  " + TRUST_IF_ASKED)
 

@@ -84,19 +84,27 @@ export function lifetimeText(minutes: number): string {
 }
 
 const ASK = 'In a new conversation, say "commit what the last conversation left".'
+const ASK_HELD = 'In a new conversation, say "what in my wiki is not saved yet, and why?".'
 
 export function commitLine(c: CommitNote): string {
   const n = (k: number, word: string) => `${k} ${word}${k === 1 ? '' : 's'}`
+  // (1.1.2) A page changed again while an earlier version waited to be saved, or a folder with a
+  // history of its own, is left alone by the save, so it is never called committed.
+  const held = c.held ? `${n(c.held, 'thing')} in the wiki ${c.held === 1 ? 'was' : 'were'} left alone and ${c.held === 1 ? 'is' : 'are'} not saved yet.` : ''
+  if (held && ['committed', 'clean', 'held'].includes(c.state)) return `${held} ${ASK_HELD}`
   if (c.state === 'committed' || c.state === 'clean') {
     return 'Everything from this conversation is committed, so it is safe to start a new one.'
   }
+  // (0.18.4) Whatever else is said, a thing left alone is said as well, and the words to say then
+  // ask about all of it.
+  const after = held ? `${held} ${ASK_HELD}` : ASK
   if (c.state === 'blocked' && c.ownLeft > 0) {
-    return `${n(c.ownLeft, 'file')} this conversation edited ${c.ownLeft === 1 ? 'is' : 'are'} not committed: the wiki's commit check stopped ${c.ownLeft === 1 ? 'it' : 'them'}. ${ASK}`
+    return `${n(c.ownLeft, 'file')} this conversation edited ${c.ownLeft === 1 ? 'is' : 'are'} not committed: the wiki's commit check stopped ${c.ownLeft === 1 ? 'it' : 'them'}. ${after}`
   }
   if (c.state === 'blocked') {
-    return `Everything this conversation edited is committed. ${n(c.otherLeft, 'other file')} in the wiki ${c.otherLeft === 1 ? 'is' : 'are'} not: the commit check stopped ${c.otherLeft === 1 ? 'it' : 'them'}. ${ASK}`
+    return `${held ? '' : 'Everything this conversation edited is committed. '}${n(c.otherLeft, 'other file')} in the wiki ${c.otherLeft === 1 ? 'is' : 'are'} not committed: the commit check stopped ${c.otherLeft === 1 ? 'it' : 'them'}. ${after}`
   }
-  return `The automatic commit after the last reply did not finish${c.reason ? ` (${c.reason})` : ''}. ${ASK}`
+  return `The automatic commit after the last reply did not finish${c.reason ? ` (${c.reason})` : ''}. ${after}`
 }
 
 // The one line the owner types after a clear, so the chat reads its brief again.
@@ -120,7 +128,7 @@ export function projectSlug(cwd: string): string {
   return cwd.replace(/[^A-Za-z0-9]/g, '-')
 }
 
-const STATES = ['committed', 'clean', 'blocked', 'busy', 'error']
+const STATES = ['committed', 'clean', 'held', 'blocked', 'busy', 'error']
 const STALE_MS = 2 * 60 * 1000 // a record written more than this before the last reply belongs to an earlier one
 
 let homeDir: string | null = null // the owner's home folder, asked of the engine once per process
@@ -235,6 +243,7 @@ async function commitNote($: EngineInterface, last: number): Promise<CommitNote 
       state: entry.state as CommitNote['state'],
       ownLeft: count(entry.own_left),
       otherLeft: count(entry.other_left),
+      held: count(entry.staged_left) + count(entry.nested_left) + count(entry.markers),
       reason: String(entry.reason ?? '').slice(0, 160),
     }
   } catch {

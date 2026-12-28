@@ -247,6 +247,7 @@ def without_date(text: str) -> str:
 
 
 def write_atomic(path: Path, text: str) -> None:
+    path = path.resolve()   # the file itself, where it is a link
     path.parent.mkdir(parents=True, exist_ok=True)
     mode = path.stat().st_mode & 0o777 if path.exists() else 0o644
     fd, tmp = tempfile.mkstemp(dir=str(path.parent), prefix=".tmp-")

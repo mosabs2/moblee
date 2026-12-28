@@ -75,6 +75,8 @@ def make_bare_hub(root: Path, env: dict) -> Path:
     (seed / "members" / "keeper.json").write_text(json.dumps({"id": "keeper", "name": "Keeper", "taken": []}))
     (seed / "recipes" / "tracker" / "recipe.json").write_text(json.dumps({"id": "tracker", "version": "1.1.0"}))
     (seed / "app" / "server.py").write_text("print('page')\n")
+    (seed / "join").mkdir()
+    (seed / "join" / "JOIN.md").write_text("# Joining\n\n5. Offer to make the owner's sticker.\n")
     bare = root / "hub.git"
     git("init", "-q", "-b", "main", str(seed), env=env)
     git("-C", str(seed), "-c", "user.name=K", "-c", "user.email=k@x.invalid", "add", "-A", env=env)
@@ -391,6 +393,8 @@ def ask(prompt):
     return answers.pop(0) if answers else None
 ms.ask = ask
 ms.wait_for_return = lambda *a, **k: True
+# (0.18.4) A Mac with Homebrew's own git would find that before the stand-in.
+ms.brew_prefix = lambda: None
 ok = ms.install_hub()
 print("RESULT", json.dumps({"installed": ok, "check": ms.check_hub()}))
 '''
@@ -453,6 +457,9 @@ def test_item(tmp: Path) -> None:
     check(res.get("installed") is True, "approve door: the item finishes" + ("" if res.get("installed") else "\n" + out[-1500:]))
     check("issue create -R test-keeper/test-hub-lobby --title join: newmember --body" in calls,
           "it knocks once at the public lobby with the GitHub name and nothing else")
+    check(out.count("Say 'make my sticker' to your assistant") == 1
+          and out.index("You are in the Hub as sam") < out.index("make my sticker"),
+          "(0.18.4) once in, it says how to ask for a sticker for the members page")
     check("Sam" not in calls and "Test" not in calls.replace("test-keeper", "").replace("test-hub", ""),
           "the owner's name never reaches the public lobby")
     check("api -X PATCH /user/repository_invitations/7" in calls, "it accepts the invitation itself")
@@ -499,6 +506,17 @@ def test_item(tmp: Path) -> None:
           and (v / "CLAUDE.md").read_text().count("## The Moblee Hub") == 1,
           "a second run adds nothing twice")
 
+    (v / "hub" / "app" / "stickers").mkdir()
+    (v / "hub" / "app" / "stickers" / "sam.svg").write_text("<svg/>")
+    _res, out3 = run_item(env, driver, [])
+    check("make my sticker" not in out3 and "You are in the Hub as sam" in out3,
+          "(0.18.4) with a sticker already there, it is not mentioned")
+    (v / "hub" / "app" / "stickers").rename(root / "stickers-set-aside")
+    (v / "hub" / "join" / "JOIN.md").write_text("# Joining, with no such step\n")
+    _res, out3 = run_item(env, driver, [])
+    check("make my sticker" not in out3 and "You are in the Hub as sam" in out3,
+          "(0.18.4) nor where this copy of the Hub has no such step")
+
     root, v, bare, env, driver = item_world(tmp, "i1b")
     link_as_github(root, v, bare, env)
     g = ["-c", "user.name=S", "-c", "user.email=s@x.invalid"]
@@ -508,6 +526,7 @@ def test_item(tmp: Path) -> None:
     git("-C", str(v / "hub"), *g, "commit", "-q", "-m", "a reply not yet approved", env=env)
     res, out = run_item(env, driver, ["", "", ""])
     sent = git("--git-dir", str(bare), "ls-tree", "-r", "--name-only", "main", env=env).stdout
+    check("make my sticker" not in out, "(0.18.4) a join that did not finish says nothing of the sticker")
     check(res.get("installed") is False and "post/draft.md" not in sent and "members/sam.json" not in sent,
           "with another save waiting, the item sends nothing, that save included" + ("" if res.get("installed") is False else "\n" + out[-800:]))
     check("waiting to be sent" in out, "and says why, in plain words")

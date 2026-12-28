@@ -230,6 +230,18 @@ for _protected in Desktop Documents Downloads; do
   fi
 done
 
+# (0.18.4) Which wiki this run is for, in the diary: the diary is one for the
+# whole Mac. The mark stands for the wiki's place and gives nothing away;
+# scripts/wiki-place.py says how it is made. Written straight into the diary,
+# since diary() would blank a wiki called "wiki" out of it. It needs python3,
+# so not on a Mac where Apple's tools are missing and this run is about to stop.
+if xcode-select -p >/dev/null 2>&1; then
+  WIKI_MARK="$(python3 "$SCRIPT_DIR/wiki-place.py" "$VAULT_LOCATION" 2>/dev/null | sed -n 2p || true)"
+  if [[ -n "$WIKI_MARK" ]]; then
+    printf '%s  wiki: %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$WIKI_MARK" >> "$DIARY" 2>/dev/null || true
+  fi
+fi
+
 # ----- which assistant the wiki is for (v0.9) ---------------------------------
 # claude, chatgpt or both, kept as one word in ~/.config/moblee/assistant; no
 # file means claude. The question is put only in a Terminal run that is already
@@ -286,6 +298,45 @@ esac
 # its content. This is also the recovery path if a previous install stopped
 # part-way (for example at the safety step): run the installer again with the
 # same answers and it finishes the job through the updater.
+#
+# (0.18.4) A wiki on a newer Moblee than this one is neither updated nor
+# finished "from the top": either would put this Moblee's older scripts and
+# version number over the newer ones. scripts/update.sh carries the same test
+# and says why it is needed; it is asked here as well because finishing a wiki
+# from the top never reaches the updater.
+version_newer() {
+  # version_newer <a> <b> : succeeds when a is a later version than b
+  local plain='^[0-9]{1,3}(\.[0-9]{1,4}){1,3}$' i x y a b
+  [[ "$1" =~ $plain && "$2" =~ $plain ]] || return 1
+  local IFS=.
+  a=($1)
+  b=($2)
+  for i in 0 1 2 3; do
+    x=$((10#${a[$i]:-0})); y=$((10#${b[$i]:-0}))   # 10#: "08" is eight, not a bad octal number
+    if [[ $x -gt $y ]]; then return 0; fi
+    if [[ $x -lt $y ]]; then return 1; fi
+  done
+  return 1
+}
+WIKI_VERSION=""
+if [[ -d "$VAULT_LOCATION/wiki" && ( -f "$VAULT_LOCATION/CLAUDE.md" || -f "$VAULT_LOCATION/AGENTS.md" ) ]]; then
+  WIKI_VERSION="$(cat "$VAULT_LOCATION/VERSION" 2>/dev/null | tr -d ' \t\r' || true)"
+fi
+PACK_VERSION="$(cat "$PACKAGE_ROOT/VERSION" 2>/dev/null || echo unknown)"
+if version_newer "$WIKI_VERSION" "$PACK_VERSION"; then
+  echo ""
+  echo "There is already a wiki at $VAULT_LOCATION."
+  echo "It is on Moblee $WIKI_VERSION, which is newer than the Moblee on this Mac ($PACK_VERSION)."
+  echo "Nothing in it was changed."
+  echo "Update the Moblee app on this Mac: open Moblee and choose Check for Updates…"
+  echo "in the Moblee menu at the top of the screen."
+  # "not started" tells the check-up that this run did nothing to report on
+  diary "=== Moblee install not started ==="
+  diary "the wiki is on Moblee $WIKI_VERSION, which is newer than the Moblee on this Mac ($PACK_VERSION), so nothing in it was changed; update the Moblee app on this Mac"
+  emit starting fail wiki-newer
+  trap - EXIT
+  exit 1
+fi
 IN_PROGRESS="$HOME/.config/moblee/in-progress"
 RESUME=0
 if [[ -f "$IN_PROGRESS" && -e "$VAULT_LOCATION" && "$(head -1 "$IN_PROGRESS" 2>/dev/null)" == "$VAULT_LOCATION" ]] \
@@ -815,16 +866,25 @@ step_start finish
 # refreshes. It never stops the install: one that cannot be made now is made
 # at the next save, and the check-up says so meanwhile (F77).
 # Judged by the script's last line, not its exit: one that was skipped, or
-# found another refresh running, exits 0 having made no copy.
+# found another refresh running, exits 0 having made no copy. (0.18.4) "busy"
+# is that other refresh, the one the save just above began: the copy is being
+# made as this is asked, and is there a moment later.
 if [[ -f "$SCRIPT_DIR/history-copy.py" && -d "$VAULT_LOCATION/.git" ]]; then
-  HISTORY_SAID="$(python3 "$SCRIPT_DIR/history-copy.py" --vault "$VAULT_LOCATION" 2>/dev/null | tail -n 1)" || true
+  HISTORY_OUT="$(python3 "$SCRIPT_DIR/history-copy.py" --vault "$VAULT_LOCATION" 2>/dev/null)" || true
+  HISTORY_SAID="$(printf '%s\n' "$HISTORY_OUT" | tail -n 1)"
+  HISTORY_WHY="$(printf '%s\n' "$HISTORY_OUT" | sed -n -e "s/^No copy of the wiki's history was made: //p" -e "s/^The copy of the wiki's history could not be refreshed: //p" | head -n 1)"
+  HISTORY_WHY="${HISTORY_WHY%.}"
   case "$HISTORY_SAID" in
     "@@moblee-history copied"|"@@moblee-history unchanged")
       echo "A copy of the wiki's history is kept outside the wiki, and refreshed after every save."
       diary "history copy: the first copy made outside the wiki" ;;
+    "@@moblee-history busy")
+      echo "A copy of the wiki's history is being made outside the wiki now. It is refreshed after every save."
+      diary "history copy: being made outside the wiki at this moment" ;;
     *)
-      echo "No copy of the wiki's history has been made outside the wiki yet; the next save makes it. (The install itself is fine.)"
-      diary "history copy: NOT made yet (${HISTORY_SAID#@@moblee-history }); the next save makes it" ;;
+      echo "No copy of the wiki's history has been made outside the wiki yet: ${HISTORY_WHY:-it did not say why}."
+      echo "The next save tries again. (The install itself is fine.)"
+      diary "history copy: NOT made yet (${HISTORY_WHY:-it did not say why}); the next save tries again" ;;
   esac
 fi
 # (v0.9.1) Read whatever the subshells left, and tell the truth about it in all

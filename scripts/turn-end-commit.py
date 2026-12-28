@@ -35,10 +35,12 @@ WHAT IT DOES
         conversation or another machine may have written — as changes found.
 
     The commit gate (scripts/vault-gate.py) runs exactly as it does on any
-    other save. When the gate stops a part, every file in that part is offered
-    again on its own, so that one unhappy file cannot hold back the rest; the
-    files the gate still stops are left unsaved and are named in the record, so
-    the owner can be told which they are. The script never bypasses the gate,
+    other save. When the gate stops a part, the part is offered again in two
+    halves, and each half that is stopped is halved again, so that one unhappy
+    file cannot hold back the rest and is found in a handful of saves however
+    many files there are; the files the gate still stops are left unsaved and
+    are named in the record, each with the gate's reason, so the owner can be
+    told which they are. The script never bypasses the gate,
     never deletes anything and never sends anything anywhere. One run holds the
     wiki at a time, and a run waits for a git command another conversation is
     running to finish.
@@ -63,9 +65,20 @@ WHAT IT LEAVES ALONE, AND WHY
         is drawn here for the same reason: an update can print "nothing of
         yours was committed" and the reply can end seconds later, and the two
         must not contradict each other.
+      * (0.18.4) VERSION, while a file in scripts/ or dashboard/ is unsaved. It
+        says which Moblee the wiki is on, and an update saves it together with
+        that Moblee's files. Saved here by itself, it made the history name a
+        version whose files it did not hold. Whether the unsaved file is
+        Moblee's or the owner's cannot be told from here, so either holds it
+        back: that costs nothing, since the next update saves it.
       * A file somebody has staged AND changed again since is left exactly as
         it is. Naming a path in a commit takes what is on the disk, so saving
-        it would throw away the half of it they staged on purpose.
+        it would throw away the half of it they staged on purpose. The record
+        names it and the check-up says it is not saved yet.
+      * (0.18.4) A folder inside the wiki with a history (a .git) of its own is
+        left out and named in the record. git records such a folder as a bare
+        pointer, with none of its files, so a save that took it in would say
+        "saved" of files that are in no history and in no copy of one.
       * Nothing at all is saved while the wiki's history is not on a branch.
         A save made then would belong to no branch and would be lost from the
         wiki as soon as it went back to one.
@@ -77,7 +90,8 @@ WHAT IT LEAVES ALONE, AND WHY
 
 WHERE IT KEEPS ITS RECORDS
     ~/.config/moblee/state/turn-end-commit.json
-        One record per conversation — what was saved, what the gate stopped —
+        One record per conversation, and one for each wiki where the Mac has
+        two (0.18.4) — what was saved, what the gate stopped —
         kept for 30 days. Dropping an old record rewrites this one file; no
         file is ever deleted.
     ~/.config/moblee/logs/turn-end-commit.log
@@ -97,12 +111,15 @@ BY HAND
 from __future__ import annotations
 
 import datetime
+import errno
 import fcntl
 import json
 import os
 import subprocess
 import sys
+import tempfile
 import time
+import unicodedata
 from pathlib import Path
 
 # The tools the assistants use to change a file. A conversation's own edits are
@@ -114,6 +131,10 @@ TITLE_MAX = 80            # a conversation title is one line, this long at most
 PLAIN_TITLE = "a conversation"   # used when the hook's message gives no title
 LOCK_WAIT_SECONDS = 90    # how long to wait for another run to finish
 INDEX_LOCK_WAIT_SECONDS = 20   # how long to wait for someone else's git command
+# (0.18.4) How long a git command that only reads may take. The ones that write
+# have no limit at all: see git() below.
+GIT_READ_SECONDS = 120
+GIT_WRITES = ("add", "commit", "restore")
 # A git command in a wiki takes a moment. A lock file older than this belongs
 # to no running command: it was left behind by one that stopped partway, and
 # nothing in git ever clears it. Said in the record so the check-up can tell
@@ -126,6 +147,14 @@ LOG_KEEP_LINES = 2000     # this many lines
 # A save made in the middle of one of these would land in the middle of it.
 MID_CHANGE = ("MERGE_HEAD", "rebase-merge", "rebase-apply", "CHERRY_PICK_HEAD",
               "REVERT_HEAD", "BISECT_LOG")
+
+# (0.18.4) What git says when the disk has no room left, and when it is git
+# itself that will not run or may not look; and how Python begins an error of
+# a program's own, which is how a gate that failed is told from one that
+# stopped a page.
+DISK_FULL = ("no space left", "out of diskspace", "disk quota exceeded")
+NOT_THE_HISTORY = ("xcrun: error", "developer path", "no developer tools", "dubious ownership", "safe.directory")
+CRASH = "Traceback (most recent call last):"
 
 # (v0.10.0) What in a Moblee wiki is the owner's own, rather than the wiki's
 # pages. The same line scripts/update.sh draws in owners_own_file(): the rules
@@ -147,12 +176,37 @@ NOT_OWNER_OWN = ("VERSION", ".claude/settings.local.json")
 
 def owners_own(path: str) -> bool:
     """Whether this path, named from the top of the wiki, is the owner's own
-    work rather than one of the wiki's pages. See OWNER_OWN_FILES above."""
-    if path in NOT_OWNER_OWN:
+    work rather than one of the wiki's pages. See OWNER_OWN_FILES above.
+    (0.18.4) By any capitals: a folder renamed Scripts is still that folder."""
+    path = name_key(path)
+    if path in map(name_key, NOT_OWNER_OWN):
         return False
-    if path in OWNER_OWN_FILES:
+    if path in map(name_key, OWNER_OWN_FILES):
         return True
     return path.startswith(OWNER_OWN_FOLDERS)
+
+
+def name_key(path: str) -> str:
+    """(0.18.4) A name as a Mac compares names. It finds a file by any
+    capitals, and by an accent made as one letter or as two, while git goes on
+    using the name it first met, so the two can be spelled differently and be
+    one file."""
+    return unicodedata.normalize("NFC", unicodedata.normalize("NFC", path).casefold())
+
+
+def names_in_git(vault: Path, paths: list[str]) -> list[str]:
+    """(0.18.4) These files by the names git has them under. A new page in a
+    folder whose capitals have changed is listed by the disk's name and taken
+    in under the old one, and git then knows no file by the first."""
+    known = set(git(vault, "ls-files", "-z").stdout.split("\0"))
+    if not any(p not in known and os.path.lexists(vault / p) for p in paths):
+        return paths
+    by_key = {name_key(k): k for k in known if k}
+
+    def named(p: str) -> str:
+        other = by_key.get(name_key(p))
+        return other if p not in known and other and same_place(vault / p, vault / other) else p
+    return [named(p) for p in paths]
 
 
 def find_vault() -> Path:
@@ -216,16 +270,49 @@ def git(vault: Path, *args: str, stdin: str | None = None,
     bracket — be read and named exactly as it stands. GIT_TERMINAL_PROMPT=0
     makes sure git can never sit waiting for someone to type something: this
     runs with nobody watching it.
+
+    (0.18.4) A command that writes has no time limit. There was one of 120
+    seconds on every command, and Python ends a command that outlasts its limit
+    with a signal git cannot catch: git then leaves .git/index.lock behind, and
+    that file stops every later save in the wiki. A first save of a large wiki
+    is slow, not stuck. The save's own lock is held meanwhile, so other replies
+    stand aside, and its date says since when, for the check-up. A command that only
+    reads keeps a limit, because `git status` takes the same lock for a moment;
+    one that runs out is asked to stop and waited for, so git takes its lock
+    away itself. (The limit counts time the Mac is awake; it does not run out
+    in a sleep.)
+
+    What git prints goes to files with no name rather than down a pipe, so
+    that something a hook of the owner's leaves running cannot keep a finished
+    command from being seen to finish.
     """
     env = dict(os.environ, GIT_LITERAL_PATHSPECS="1", GIT_TERMINAL_PROMPT="0")
-    return subprocess.run(
-        ["git", "-C", str(vault), "-c", "core.quotepath=false", *args],
-        input=stdin, capture_output=True, text=True, env=env, check=check,
-        timeout=120)
+    cmd = ["git", "-C", str(vault), "-c", "core.quotepath=false", *args]
+    limit = None if args[0] in GIT_WRITES else GIT_READ_SECONDS
+    with tempfile.TemporaryFile() as given, tempfile.TemporaryFile() as out, \
+            tempfile.TemporaryFile() as err:
+        given.write((stdin or "").encode("utf-8"))
+        given.seek(0)
+        running = subprocess.Popen(cmd, stdin=given, stdout=out, stderr=err, env=env)
+        try:
+            running.wait(timeout=limit)
+        except subprocess.TimeoutExpired:
+            running.terminate()
+            running.wait()
+            raise
+        out.seek(0)
+        err.seek(0)
+        done = subprocess.CompletedProcess(
+            cmd, running.returncode, out.read().decode("utf-8", errors="replace"),
+            err.read().decode("utf-8", errors="replace"))
+    if check:
+        done.check_returncode()
+    return done
 
 
-def on_a_branch(vault: Path) -> bool:
-    """Whether the wiki's history is on a branch at this moment.
+def off_its_branch(vault: Path) -> dict:
+    """Nothing where the wiki's history is on a branch at this moment, and
+    otherwise what to record.
 
     git calls the other state a detached HEAD, and it is an ordinary thing to
     reach: looking at an older version of a page with `git checkout <save>`,
@@ -233,8 +320,37 @@ def on_a_branch(vault: Path) -> bool:
     while detached is attached to nothing. The moment the wiki goes back to a
     branch it is gone from the wiki, reachable only through git's reflog, which
     expires — so it is not a save at all, and must not be recorded as one.
+    (0.18.4) git says nothing when that is so. Where it says something, it is
+    that it could not read the history at all, which is quite another thing.
     """
-    return git(vault, "symbolic-ref", "-q", "HEAD").returncode == 0
+    out = git(vault, "symbolic-ref", "-q", "HEAD")
+    if out.returncode == 0:
+        return {}
+    if out.stderr.strip():
+        return unreadable(vault, out.stderr)
+    return {"state": "detached",
+            "reason": "the wiki's history is not on a branch at the moment, so nothing "
+                      "was saved: a save made now would belong to no branch and would "
+                      "go from the wiki as soon as it was back on one. Everything is "
+                      "still there on the disk, exactly as the reply left it"}
+
+
+def unreadable(vault: Path, said: str) -> dict:
+    """(0.18.4) What to record where git could not tell what has changed: that
+    the history does not read, or only git's list of what to save next (its
+    index), or, where it is neither, what git said. `trouble` says which, for
+    the check-up; how each is put right is told there (field guide F77)."""
+    if not any(w in said.lower() for w in NOT_THE_HISTORY):
+        if git(vault, "rev-parse", "--git-dir").returncode:
+            return {"state": "error", "trouble": "history",
+                    "reason": "the wiki's history could not be read, so nothing was saved"}
+        if git(vault, "ls-files").returncode:
+            return {"state": "error", "trouble": "index",
+                    "reason": "a file that saving works from is damaged, so nothing was saved"}
+        if git(vault, "rev-parse", "-q", "--verify", "HEAD^{commit}").returncode:
+            return {"state": "error", "trouble": "history",
+                    "reason": "the wiki's last save could not be read, so nothing was saved"}
+    return {"state": "error", "reason": short_reason(said)}
 
 
 def head_name(vault: Path) -> str:
@@ -272,8 +388,15 @@ def lock_verdict(lock: Path) -> dict:
                       "this time"}
 
 
-def wiki_changes(vault: Path) -> tuple[list[str], list[str], set[str]]:
-    """What git finds changed in the wiki, in three parts:
+def markers(vault: Path) -> list[str]:
+    """(0.18.4) The folders the wiki's history, or its index, holds as a bare
+    pointer to a history of their own, and never as files."""
+    out = git(vault, "ls-files", "-s", "-z", check=True).stdout
+    return sorted(e.split("\t", 1)[1] for e in out.split("\0") if e.startswith("160000 "))
+
+
+def wiki_changes(vault: Path) -> tuple[list[str], list[str], set[str], list[str], set[str]]:
+    """What git finds changed in the wiki, in five parts:
 
       * every changed, new or gone file git is not told to ignore, named from
         the top of the wiki, that this hook may offer for saving;
@@ -282,13 +405,20 @@ def wiki_changes(vault: Path) -> tuple[list[str], list[str], set[str]]:
         of these would throw away the half of it they staged on purpose. They
         are held back and named instead;
       * the files already staged with nothing changed since, so that this run
-        can tell the index entries it made itself from the ones it found.
+        can tell the index entries it made itself from the ones it found;
+      * (0.18.4) the folders with a history of their own that the wiki's
+        history does not hold, which saving would record as a bare pointer.
+        Asked for every untracked file by name, git names a folder only when
+        it is one of these, with a / at the end;
+      * the files git has not met before.
 
-    Read with -z so that every file name survives whole.
+    Read with -z so that every file name survives whole. A folder held as a
+    pointer already is not asked about (--ignore-submodules=all): saving could
+    only move the pointer, and never take a file. See markers() above.
     """
     out = git(vault, "status", "--porcelain=v1", "-z", "--untracked-files=all",
-              check=True).stdout
-    parts, paths, half, staged, i = out.split("\0"), [], [], set(), 0
+              "--ignore-submodules=all", check=True).stdout
+    parts, paths, half, staged, nested, new, i = out.split("\0"), [], [], set(), [], set(), 0
     while i < len(parts):
         entry = parts[i]
         i += 1
@@ -303,7 +433,9 @@ def wiki_changes(vault: Path) -> tuple[list[str], list[str], set[str]]:
                 here.append(parts[i])
             i += 1
         index_side, tree_side = status[0], status[1]
-        if index_side not in " ?" and tree_side != " ":
+        if path.endswith("/"):
+            nested.append(path.rstrip("/"))
+        elif index_side not in " ?" and tree_side != " ":
             # Staged, and then changed again. Also where an unfinished merge
             # leaves a file (both sides read "U"), which is left alone too.
             half += here
@@ -311,7 +443,9 @@ def wiki_changes(vault: Path) -> tuple[list[str], list[str], set[str]]:
             paths += here
             if index_side not in " ?":
                 staged.update(here)
-    return sorted(set(paths)), sorted(set(half)), staged
+            elif index_side == "?":
+                new.update(here)
+    return sorted(set(paths)), sorted(set(half)), staged, sorted(set(nested)), new - staged
 
 
 def one_line(text: str) -> str:
@@ -375,6 +509,8 @@ def transcript_facts(vault: Path, transcript, session: str) -> tuple[str, set[st
             inside.add(full[len(root):])
         elif os.path.abspath(p).startswith(str(vault) + os.sep):
             inside.add(os.path.abspath(p)[len(str(vault)) + 1:])
+        elif name_key(full).startswith(name_key(root)):   # the wiki's folder in other capitals
+            inside.update(str(Path(full).relative_to(up)) for up in Path(full).parents if same_place(up, vault))
     if not title:
         # No title was given to the conversation, so what the owner last asked
         # for stands in for one.
@@ -387,12 +523,13 @@ def put_index_back(vault: Path, paths: list[str]) -> None:
     """Put the index back as this run found it, for these paths only.
 
     The index belongs to whoever is working in the wiki. Where a commit does
-    not happen, it must leave nothing behind in theirs: a file staged here and
-    then refused would sit in their index as a snapshot they never made, and
-    their assistant's next `git add .` would carry it into a commit about
-    something else altogether. Only the paths this run staged itself are named
-    — a snapshot somebody else made is never undone — and no file on the disk
-    is written, moved or taken away.
+    not happen, it must leave nothing behind in theirs. This run stages no
+    contents (see attempt() below), so what there is to put back is only the
+    names of new files. Paths somebody else staged are never named here — a
+    snapshot they made is never undone — and no file on the disk is written,
+    moved or taken away. Where the wiki has no save yet, git has nothing to go
+    back to and the names stay, which holds nothing back: a name with no
+    contents behind it is offered again like any other changed file.
     """
     if not paths:
         return
@@ -401,7 +538,8 @@ def put_index_back(vault: Path, paths: list[str]) -> None:
 
 
 def commit(vault: Path, paths: list[str], subject: str, intro: str,
-           already_staged: set[str] | None = None) -> tuple[list[str], list[str], str]:
+           already_staged: set[str] | None = None, new: set[str] | None = None,
+           record: dict | None = None) -> tuple[list[str], list[str], str]:
     """Save these files and no others.
 
     A snapshot somebody staged on purpose is never overwritten: the files both
@@ -409,27 +547,35 @@ def commit(vault: Path, paths: list[str], subject: str, intro: str,
     ones staged with nothing changed since are saved as they stand. Where a
     commit does not happen, the index is left exactly as this run found it.
 
-    Hands back (what was saved, what is still unsaved, why the gate stopped it).
+    `new` names the files git has not met before. Hands back (what was saved,
+    what is still unsaved, why it was stopped). Where the run's record is
+    given, the reason for each file still unsaved is put in it, and which of
+    them it was git and not the gate that would not take.
     """
-    found_staged = already_staged or set()
+    found_staged, unmet = already_staged or set(), new or set()
 
     def attempt(group: list[str], subj: str) -> tuple[str, str]:
         """("saved", the new save's name), ("nothing", "") where there was
-        nothing left to save, or ("refused", what git said)."""
-        spec = "\0".join(group) + "\0"
-        # Only files still on the disk are staged — a brand-new file has to be,
-        # to be saved at all. A file that has gone, or the old name of a file
-        # that has been given a new one, is saved simply by naming it: git takes
-        # that one from the last save. Staging a name with nothing behind it
-        # would fail the whole part.
-        present = [p for p in group if os.path.lexists(vault / p)]
-        ours = [p for p in present if p not in found_staged]
-        if present:
-            added = git(vault, "add", "-A", "--pathspec-from-file=-",
-                        "--pathspec-file-nul", stdin="\0".join(present) + "\0")
+        nothing left to save, ("refused", what was said) where the gate
+        stopped it, ("crashed", its last line) where the gate itself failed,
+        or ("git", what git said) where git itself would not."""
+        # (0.18.4) Naming a file in a commit saves what is on the disk, so
+        # nothing is staged first. It used to be, and a save stopped between
+        # the two, by a restart say, left every page staged: one changed after
+        # that read as a snapshot made on purpose and was held back for good.
+        # A brand-new file does have to be known to git to be named; -N tells
+        # it the name and none of the contents. A file that has gone, or the
+        # old name of a file that has a new one, is saved by naming it too.
+        ours = [p for p in group if p not in found_staged]
+        unknown = [p for p in ours if p in unmet and os.path.lexists(vault / p)]
+        if unknown:
+            added = git(vault, "add", "-N", "--pathspec-from-file=-",
+                        "--pathspec-file-nul", stdin="\0".join(unknown) + "\0")
             if added.returncode:
                 put_index_back(vault, ours)
-                return "refused", added.stderr.strip()
+                return "git", added.stderr.strip()
+            group = names_in_git(vault, group)
+            ours = [p for p in group if p not in found_staged]
         shown = group[:LIST_MAX]
         if len(group) > LIST_MAX:
             shown = shown + [f"... and {len(group) - LIST_MAX} more"]
@@ -437,44 +583,85 @@ def commit(vault: Path, paths: list[str], subject: str, intro: str,
                    + "\n".join(f"- {p}" for p in shown) + "\n")
         was = head_name(vault)
         done = git(vault, "commit", "-q", "-m", message,
-                   "--pathspec-from-file=-", "--pathspec-file-nul", stdin=spec)
+                   "--pathspec-from-file=-", "--pathspec-file-nul", stdin="\0".join(group) + "\0")
         now_at = head_name(vault)
         if done.returncode == 0 and now_at and now_at != was:
             return "saved", now_at
         said = (done.stdout + done.stderr).strip()
         put_index_back(vault, ours)
-        if done.returncode == 0 or "nothing to commit" in said or "no changes added" in said:
+        changed, half, _, _, _ = wiki_changes(vault)
+        # By name_key(): put back as it was, git gives a file the disk's name again.
+        if not set(map(name_key, group)) & set(map(name_key, changed + half)):
             # Another run got there first. Nothing is wrong, and nothing was
             # saved: the name at the top of the history belongs to that other
             # run, and writing it down here would report a save this run did
-            # not make.
+            # not make. (0.18.4) git is asked whether anything is left. Its
+            # words used to be looked for in what was printed, where the gate
+            # names pages, and a page can be called anything.
             return "nothing", ""
+        # git ends with 1 where a hook stopped the commit, and otherwise says
+        # no for a reason of its own.
+        if done.returncode != 1:
+            return "git", said
+        if CRASH in said.splitlines() and "[GATE]" not in said:
+            return "crashed", short_reason(said)
         return "refused", said
 
     saved, left, reasons = [], [], []
-    how, info = attempt(paths, subject)
-    if how == "saved":
-        return [info], [], ""
-    if how == "nothing":
-        return [], [], ""
-    if len(paths) == 1:
-        return [], paths, info
-    # The gate stopped the part as a whole. Offer every file on its own, so
-    # that the ones it is happy with still go in, and only the ones it really
-    # objects to are left for the owner.
-    for p in paths:
-        how, info = attempt([p], f"{subject} ({p.rsplit('/', 1)[-1]})")
+
+    def leave(group: list[str], how: str, info: str) -> None:
+        left.extend(group)
+        reasons.append(info)
+        if record is not None:
+            record["left_reasons"].update((p, short_reason(info)) for p in group)
+            if how == "git":
+                record["git_refused"] += group
+                if any(w in info.lower() for w in DISK_FULL):
+                    record["trouble"] = "disk"
+            elif how == "crashed":
+                record["gate_crashed"] += group
+                record["trouble"] = record["trouble"] or "crash"
+
+    def offer(group: list[str], subj: str, tried: tuple[str, str] | None = None) -> None:
+        """Save this group, or, where the gate stops it, each half of it.
+
+        (0.18.4) The files used to be offered one by one, which made a save
+        for every page of a large import with one bad link in it. Halving
+        finds the bad page in about as many saves as the number of files can
+        be halved, and every other page still goes in. Where it is git that
+        will not, or the gate itself that fails, and the very same is said of
+        the whole and of both halves (no name set for the saves, a full disk),
+        it is not about any page, and no page is looked for."""
+        how, info = tried or attempt(group, subj)
+        if how == "crashed" and len(group) == 1:
+            how, info = attempt(group, subj)   # it was not the page: once more
         if how == "saved":
             saved.append(info)
-        elif how == "refused":
-            left.append(p)
-            reasons.append(info)
+        elif how != "nothing" and len(group) == 1:
+            leave(group, how, info)
+        elif how != "nothing":
+            middle = len(group) // 2
+            halves = [(half, f"{subject} ({half[0].rsplit('/', 1)[-1]})" if len(half) == 1
+                       else f"{subject} (part, {len(half)} files)")
+                      for half in (group[:middle], group[middle:])]
+            found = [attempt(*h) for h in halves] if how in ("git", "crashed") else [None, None]
+            if found == [(how, info)] * 2:
+                leave(group, how, info)
+                return
+            for (half, name), result in zip(halves, found):
+                offer(half, name, result)
+
+    offer(paths, subject)
     return saved, left, (reasons[0] if reasons else "")
 
 
 def short_reason(text: str) -> str:
-    """The one line of the gate's answer worth repeating to a person."""
+    """The one line of the gate's answer worth repeating to a person. Where a
+    program failed, that is the last: Python begins with the same words
+    whatever went wrong."""
     lines = [l.strip() for l in text.splitlines() if l.strip()]
+    if CRASH in lines and "[GATE]" not in text:
+        return lines[-1][:200]
     plain = [l for l in lines
              if l.startswith(("G", "[GATE", "error", "fatal")) or "block" in l.lower()]
     return (plain or lines or ["unknown"])[0][:200]
@@ -489,8 +676,29 @@ def read_records() -> dict:
         return {}
 
 
-def write_record(session: str, record: dict) -> None:
+def key_for(session: str, wiki: str) -> str:
+    """The name a record goes by where the conversation's plain id is taken by
+    another wiki's. See write_record()."""
+    return f"{session} {wiki}"
+
+
+def same_place(one, other) -> bool:
+    """Whether two paths are one folder, judged by the disk: a Mac finds a
+    folder by any capitals."""
+    try:
+        return os.path.samefile(one, other)
+    except OSError:
+        return str(one) == str(other)
+
+
+def write_record(session: str, record: dict, where=None) -> None:
     """Keep this conversation's record, and drop the ones over 30 days old.
+
+    (0.18.4) Every wiki on the Mac is saved at the end of every reply, for the
+    one conversation, and each used to write over the other's record. Now each
+    wiki has its own. The wiki the conversation is held in (`where`, the folder
+    the hook names) goes by the conversation's plain id, which is what the band
+    above the prompt looks for; another wiki's has the wiki in its name too.
 
     Dropping them rewrites this one file in place. Nothing is deleted: the
     pack's safety guard refuses to run a script that deletes, and this script
@@ -501,7 +709,17 @@ def write_record(session: str, record: dict) -> None:
     with (path.parent / (path.name + ".lock")).open("w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         records = read_records()
-        records[session] = record
+        wiki, there = record.get("wiki") or "", records.get(session)
+        held_by = there.get("wiki") if isinstance(there, dict) else None
+        key = session
+        if held_by and wiki and not same_place(held_by, wiki):
+            here = Path(os.path.realpath(where)) if isinstance(where, str) and where else None
+            if here and any(same_place(p, wiki) for p in (here, *here.parents)):
+                records[key_for(session, held_by)] = there
+                records = {k: v for k, v in records.items() if k != key_for(session, wiki)}
+            else:
+                key = key_for(session, wiki)
+        records[key] = record
         cutoff = (datetime.datetime.now().astimezone()
                   - datetime.timedelta(days=KEEP_DAYS)).isoformat(timespec="seconds")
         records = {k: v for k, v in records.items()
@@ -515,12 +733,34 @@ def blank_record(session: str, title: str) -> dict:
 
     own_left     files of the conversation's own that the gate stopped
     other_left   files found in the wiki that the gate stopped
-    yours_left   files that are the owner's own, left for their own next commit
+    yours_left   files that are the owner's own, left for their own next commit,
+                 and VERSION where it waits for the files that go with it
     staged_left  files somebody staged and changed again, left exactly as they are
+    nested_left  folders with a history of their own, left out of the wiki's
+    markers      folders the wiki's history holds only as a pointer
+    left_reasons for each file stopped, the reason
+    git_refused  which of the files stopped it was git that would not take, not the gate
+    gate_crashed which of them the gate itself failed on, having stopped nothing
+    trouble      what was wrong, where it was no page: "disk" (full), "crash" (the
+                 gate failed), "history" or "index" (git could not read it)
+    wiki         which wiki this is about
     """
-    return {"session": session, "title": title, "at": now(), "state": "clean",
+    return {"session": session, "wiki": str(find_vault().resolve()), "title": title,
+            "at": now(), "state": "clean",
             "commits": [], "own_left": [], "other_left": [], "yours_left": [],
-            "staged_left": [], "reason": ""}
+            "staged_left": [], "nested_left": [], "markers": [], "left_reasons": {},
+            "git_refused": [], "gate_crashed": [], "trouble": "", "reason": ""}
+
+
+def state_with_no_save(record: dict) -> str:
+    """What to call a run that saved nothing and was refused nothing. Which of
+    the three it is matters: an empty wiki is clean; a wiki whose only unsaved
+    work is the owner's is not, and must not be reported as though it were; and
+    (0.18.4) a page held back, or a folder whose files the wiki's history does
+    not hold, is not the owner's own work and must not be called that either."""
+    if record["staged_left"] or record["nested_left"] or record["markers"]:
+        return "held"
+    return "yours" if record["yours_left"] else "clean"
 
 
 def run(hook: dict) -> dict:
@@ -534,35 +774,37 @@ def run(hook: dict) -> dict:
         record.update(state="error",
                       reason=f"there is no wiki with a history at {vault}")
         return record
-    lock = (git_dir / "turn-end-commit.lock").open("w")
-    deadline = time.time() + LOCK_WAIT_SECONDS
+    # Opened to add to, so that a run which only waits leaves the file's date.
+    lock_file = git_dir / "turn-end-commit.lock"
+    lock = lock_file.open("a")
+    deadline = time.monotonic() + LOCK_WAIT_SECONDS
     while True:   # one run at a time, across every conversation
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             break
         except BlockingIOError:
-            if time.time() > deadline:
+            if time.monotonic() > deadline:
                 record.update(state="busy",
                               reason="another end-of-reply save was still running")
                 return record
             time.sleep(0.2)
     try:
+        # (0.18.4) The file's date says since when this run has held the wiki,
+        # for the check-up: a save has no time limit, so one that is stuck has
+        # to be seen.
+        os.utime(lock_file)
         for marker in MID_CHANGE:
             if (git_dir / marker).exists():
                 record.update(state="paused",
                               reason="the wiki is in the middle of something git is doing "
                                      f"({marker}), so nothing was saved this time")
                 return record
-        if not on_a_branch(vault):
-            # See on_a_branch(). A save made now would be lost from the wiki
-            # the moment it went back to a branch, so none is made, and the
-            # record says so rather than saying the work was saved.
-            record.update(
-                state="detached",
-                reason="the wiki's history is not on a branch at the moment, so nothing "
-                       "was saved: a save made now would belong to no branch and would "
-                       "go from the wiki as soon as it was back on one. Everything is "
-                       "still there on the disk, exactly as the reply left it")
+        away = off_its_branch(vault)
+        if away:
+            # A save made off a branch would be lost from the wiki the moment
+            # it went back to one, so none is made, and the record says so
+            # rather than saying the work was saved.
+            record.update(away)
             return record
         waited = 0.0
         while (git_dir / "index.lock").exists():
@@ -573,20 +815,38 @@ def run(hook: dict) -> dict:
                 return record
             time.sleep(0.2)
             waited += 0.2
-        dirty, staged_left, already = wiki_changes(vault)
+        try:
+            dirty, staged_left, already, nested, new = wiki_changes(vault)
+            pointers = markers(vault)
+        except subprocess.CalledProcessError as e:
+            record.update(unreadable(vault, e.stderr or ""))
+            return record
+        # (0.18.4) A page replaced by a folder of the same name: git takes no
+        # folder by its name, and the page goes from the history by itself
+        # when the first file in the folder is saved.
+        dirty = [p for p in dirty if (vault / p).is_symlink() or not (vault / p).is_dir()]
         record["staged_left"] = staged_left
-        own = [p for p in dirty if p in edited]
-        rest = [p for p in dirty if p not in edited]
+        # The Hub's folder is a repository of its own by design: left out too,
+        # and not worth a word.
+        record["nested_left"] = [p for p in nested if p != "hub"]
+        record["markers"] = [p for p in pointers if p != "hub"]
+        by_key = {name_key(p): p for p in edited}
+        own = [p for p in dirty if p in edited or name_key(p) in by_key
+               and same_place(vault / p, vault / by_key[name_key(p)])]
+        rest = sorted(set(dirty) - set(own))
         # (v0.10.0) The owner's own work is not this hook's to commit. See
         # owners_own() and WHAT IT LEAVES ALONE at the top of this file.
         yours = [p for p in rest if owners_own(p)]
         other = [p for p in rest if not owners_own(p)]
+        if ((vault / "VERSION").is_file()
+                and any(name_key(p).startswith(("scripts/", "dashboard/")) for p in yours + staged_left)):
+            # (0.18.4) See VERSION under WHAT IT LEAVES ALONE at the top.
+            yours += [p for p in own + other if p == "VERSION"]
+            own = [p for p in own if p != "VERSION"]
+            other = [p for p in other if p != "VERSION"]
         record["yours_left"] = yours
         if not own and not other:
-            # Nothing this hook may save. Which of the two it is matters: an
-            # empty wiki is clean, and a wiki whose only unsaved work is the
-            # owner's is not, and must not be reported as though it were.
-            record["state"] = "yours" if (yours or staged_left) else "clean"
+            record["state"] = state_with_no_save(record)   # nothing this hook may save
             return record
         reasons = []
         if own:
@@ -594,7 +854,7 @@ def run(hook: dict) -> dict:
                 vault, own, f"saved automatically: {title}",
                 f'Saved automatically when the conversation "{title}" finished a '
                 "reply: files that conversation changed itself and had not yet saved.",
-                already)
+                already, new, record)
             record["commits"] += saved
             record["own_left"] = left
             if why:
@@ -608,14 +868,20 @@ def run(hook: dict) -> dict:
                 "ignore list and the files in Moblee's own folders are not saved here: "
                 "where one of those held work that was not yet committed, it was left "
                 "for the owner's own next commit.",
-                already)
+                already, new, record)
             record["commits"] += saved
             record["other_left"] = left
             if why:
                 reasons.append(short_reason(why))
-        record["state"] = ("blocked" if (record["own_left"] or record["other_left"])
-                           else "committed")
+        left = set(record["own_left"]) | set(record["other_left"])
+        record["state"] = ("blocked" if left
+                           else "committed" if record["commits"] else state_with_no_save(record))
         record["reason"] = "; ".join(reasons)
+        if record["trouble"] and not left - set(record["git_refused"]) - set(record["gate_crashed"]):
+            # Nothing was stopped by the gate, and nothing is wrong with a page.
+            record["state"] = "error"
+            record["reason"] = ("the disk is full" if record["trouble"] == "disk"
+                                else "the commit gate itself failed: " + record["reason"])
         return record
     finally:
         fcntl.flock(lock, fcntl.LOCK_UN)
@@ -631,10 +897,11 @@ It saves the files the conversation changed under the conversation's title, and
 everything else it finds changed as changes found. The commit gate runs as usual, nothing
 is ever deleted and nothing is ever sent anywhere.
 
-It leaves three things alone, and names them in the record instead: the owner's
-own work (the rules file, the ignore list, Moblee's own folders), a file
-somebody has staged and changed again since, and the whole wiki while its
-history is not on a branch.
+It leaves five things alone, and names them in the record instead: the owner's
+own work (the rules file, the ignore list, Moblee's own folders), the wiki's
+VERSION while a file in scripts/ or dashboard/ is not saved yet, a file
+somebody has staged and changed again since, a folder with a history of its
+own, and the whole wiki while its history is not on a branch.
 
     python3 scripts/turn-end-commit.py                 as the hook runs it
     python3 scripts/turn-end-commit.py --now           run and wait, print the record
@@ -656,8 +923,11 @@ def main() -> int:
             print("usage: turn-end-commit.py --status <conversation id>",
                   file=sys.stderr)
             return 2
-        print(json.dumps(read_records().get(args[1], {}), indent=1,
-                         ensure_ascii=False))
+        records, wiki = read_records(), str(find_vault().resolve())
+        record = records.get(args[1], {})
+        if not same_place(record.get("wiki") or "", wiki):   # this wiki's, where the conversation saved two
+            record = records.get(key_for(args[1], wiki), record)
+        print(json.dumps(record, indent=1, ensure_ascii=False))
         return 0
     unknown = [a for a in args if a != "--now"]
     if unknown:
@@ -687,14 +957,17 @@ def main() -> int:
     except Exception as e:   # a run always leaves a record, whatever happened
         record = blank_record(session, "")
         record.update(state="error", reason=f"{type(e).__name__}: {e}"[:300])
+        if isinstance(e, OSError) and e.errno in (errno.ENOSPC, errno.EDQUOT):
+            record.update(trouble="disk", reason="the disk is full")
     try:
-        write_record(session, record)
+        write_record(session, record, hook.get("cwd"))
     except OSError:
         pass
     left = len(record.get("own_left") or []) + len(record.get("other_left") or [])
-    yours = len(record.get("yours_left") or []) + len(record.get("staged_left") or [])
+    yours = len(record.get("yours_left") or [])
+    held = len(record.get("staged_left") or []) + len(record.get("nested_left") or [])
     log(f"{session[:8]} {record['state']} "
-        f"saved={','.join(record['commits']) or '-'} left={left} yours={yours}"
+        f"saved={','.join(record['commits']) or '-'} left={left} yours={yours} held={held}"
         f"{' reason=' + record['reason'] if record['reason'] else ''} "
         f"| {record['title'][:60]}")
     if "--now" in args:

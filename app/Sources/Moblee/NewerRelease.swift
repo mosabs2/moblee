@@ -74,7 +74,7 @@ enum NewerRelease {
         home.appendingPathComponent(".config/moblee/latest-release")
     }
 
-    /// The version the owner said Not now to. A newer one is offered again.
+    /// The version the owner chose to skip, in Settings. A newer one is offered again.
     static func setAsideFile(home: URL) -> URL {
         home.appendingPathComponent(".config/moblee/release-set-aside")
     }
@@ -120,7 +120,7 @@ enum NewerRelease {
 
     /// The version to offer, given what GitHub says, this Moblee's own version
     /// and what the owner set aside: only a newer one, and not the one they
-    /// already said Not now to.
+    /// chose to skip.
     static func offer(latest: String?, current: String, setAside: String?) -> String? {
         guard let latest, isPlainVersion(latest), isPlainVersion(current),
               HomeModel.isNewer(latest, than: current) else { return nil }

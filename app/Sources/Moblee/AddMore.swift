@@ -175,10 +175,9 @@ enum AddMore {
         return waiting > 0 ? adding + ", \(waiting) waiting for you" : adding
     }
 
-    /// (0.18.1, from an owner's report of 4 December 2026) The strip across
-    /// the top of Add more while anything is being added. 0.18.0 said it in a
-    /// small grey line at the top right and a small wheel on the row, and an
-    /// owner adding something did not see that anything was happening. The
+    /// (0.18.1) The strip across the top of Add more while anything is being
+    /// added. 0.18.0 said it in a small grey line at the top right and a small
+    /// wheel on the row, which were easy to miss. The
     /// strip says what is being added, in words, with a moving bar under it.
     /// The bar fills only when several things are being added, where "2 of 4
     /// done" is a real count; for one thing it moves without filling, because

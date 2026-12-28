@@ -301,6 +301,11 @@ fake.write_text("#!/usr/bin/python3\nimport json, sys\n"
                 "    print(line, flush=True)\n", encoding="utf-8")
 fake.chmod(fake.stat().st_mode | stat.S_IXUSR)
 os.environ["PATH"] = str(fakebin) + os.pathsep + os.environ.get("PATH", "")
+# (0.18.4) a pretend home, so the Claude app on the Mac running this is never found
+REAL_HOME = os.environ.get("HOME", "")
+os.environ["HOME"] = str(ROOT / "home")
+(ROOT / "home").mkdir()
+os.environ.pop("MOBLEE_ENGINE", None)
 
 h = dash.Handler.__new__(dash.Handler)
 h.wfile = io.BytesIO()
@@ -323,6 +328,110 @@ audit_dir = ROOT / "outputs" / "dashboard-audit"
 audit = "".join(p.read_text(encoding="utf-8") for p in audit_dir.glob("*.md")) if audit_dir.is_dir() else ""
 check("run log", "the day's audit names the tools too",
       "- Tools: 2 tools used (Read 1, Bash 1). 1 refused." in audit, audit[-300:])
+
+# --- (0.18.4) Ask, when the Moblee app started the server ---------------------
+# The app hands the server the Mac's own four folders as its PATH, so a bare
+# `claude` was never found and the reply blamed an automatic update. The server
+# runs here as the app runs it, in a pretend home, and each case asks it over
+# the network the way the page does.
+import http.client
+import socket
+import time
+
+APP_PATH = "/usr/bin:/bin:/usr/sbin:/sbin"
+STAND_IN = ("#!/bin/sh\n"
+            "echo '{\"type\": \"system\", \"session_id\": \"s\"}'\n"
+            "echo '{\"type\": \"assistant\", \"session_id\": \"s\", \"message\": "
+            "{\"content\": [{\"type\": \"text\", \"text\": \"Answered by %s.\"}]}}'\n")
+
+
+def stand_in(path, name, text=None):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(STAND_IN % name if text is None else text, encoding="utf-8")
+    path.chmod(0o755)
+
+
+def in_app(home, version):
+    return (home / "Library" / "Application Support" / "Claude" / "claude-code" / version / "b1"
+            / "claude.app" / "Contents" / "MacOS" / "claude")
+
+
+def ask_as_the_app(home):
+    """What the page is sent for one ask, from a server started as the app starts it."""
+    home.mkdir(parents=True, exist_ok=True)
+    with socket.socket() as sk:
+        sk.bind(("127.0.0.1", 0))
+        port = sk.getsockname()[1]
+    env = {"HOME": str(home), "PATH": APP_PATH, "LANG": "en_GB.UTF-8",
+           "MOBLEE_VAULT": str(ROOT), "MOBLEE_DASH_PORT": str(port)}
+    srv = subprocess.Popen(["/usr/bin/python3", str(SERVER)], env=env, cwd=str(ROOT),
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        for _ in range(100):
+            try:
+                socket.create_connection(("127.0.0.1", port), 1).close()
+                break
+            except OSError:
+                time.sleep(0.1)
+        c = http.client.HTTPConnection("127.0.0.1", port, timeout=60)
+        try:
+            c.request("POST", "/api/run", body=json.dumps({"prompt": "hello"}),
+                      headers={"Content-Type": "application/json", "X-Requested-By": "dashboard"})
+            return c.getresponse().read().decode("utf-8", "replace")
+        except http.client.HTTPException as e:
+            return f"the browser could not read the reply: {e!r}"
+    finally:
+        srv.terminate()
+        srv.wait(10)
+
+
+h1 = ROOT / "home-app"
+stand_in(in_app(h1, "2.1.9"), "the older one")
+stand_in(in_app(h1, "2.1.10"), "the newer one")
+stand_in(h1 / ".local" / "bin" / "claude", "the one of their own")
+said = ask_as_the_app(h1)
+check("ask", "(0.18.4) with the app's short PATH, the newest Claude inside the Claude app answers",
+      "Answered by the newer one." in said, said)
+
+h2 = ROOT / "home-local"
+stand_in(h2 / ".local" / "bin" / "claude", "the one of their own")
+said = ask_as_the_app(h2)
+check("ask", "(0.18.4) and without the app, the one in ~/.local/bin", "Answered by the one of their own." in said, said)
+
+h3 = ROOT / "home-half"
+stand_in(in_app(h3, "2.1.10"), "", "\x00\x01half a file")
+said = ask_as_the_app(h3)
+check("ask", "(0.18.4) a Claude caught half updated is tried again, then said to be updating",
+      "It may be updating itself" in said and "No Claude was found" not in said, said)
+check("ask", "(0.18.4) and the line, which is kept in the wiki too, names no folder of theirs",
+      "did not start" in said and str(h3) not in said and "claude.app" not in said, said)
+check("ask", "(0.18.4) and it is shown as plain sentences, not as an error in brackets",
+      "Claude is on this Mac but did not start" in said and "[error" not in said, said)
+
+# A Claude in /opt/homebrew/bin or /usr/local/bin is outside any pretend home,
+# so the case with none at all is asked in this process, with those looks
+# answering no, and works the same on every Mac.
+# Whether the Claude app is here is answered the same way, once each.
+dash.find_engine = lambda: None
+os.environ["PATH"] = APP_PATH
+h.wfile = io.BytesIO()
+dash.CLAUDE_APPS = (str(ROOT / "nowhere" / "Claude.app"),)
+h._stream_run("hello")
+said = h.wfile.getvalue().decode("utf-8", "replace")
+check("ask", "(0.18.4) with no Claude app either, it says where to get it, not to open it",
+      "No Claude was found on this Mac" in said and "claude.ai/download" in said
+      and "Open the Claude app" not in said and "[error" not in said, said)
+h.wfile = io.BytesIO()
+(ROOT / "apps" / "Claude.app").mkdir(parents=True)
+dash.CLAUDE_APPS = (str(ROOT / "apps" / "Claude.app"),)
+h._stream_run("hello")
+said = h.wfile.getvalue().decode("utf-8", "replace")
+check("ask", "(0.18.4) with the Claude app here but never used for code, it says to open it",
+      "Open the Claude app" in said and "claude.ai/download" not in said and "[error" not in said, said)
+check("ask", "(0.18.4) with no Claude on the Mac the reply says so, and blames no update",
+      "No Claude was found on this Mac" in said and "updat" not in said, said)
+check("ask", "(0.18.4) and the reply's headers come before that line, so the browser can read it",
+      said.startswith("HTTP/"), said[:120])
 
 width = max(len(g) for _, g, _ in rows)
 for status, group, label in rows:

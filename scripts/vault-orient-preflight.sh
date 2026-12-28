@@ -119,6 +119,91 @@ fi
 echo ""
 echo "[INFO] Vault root: $VAULT_ROOT"
 
+# --- D2. A newer Moblee (0.18.4) ---------------------------------------------
+# The Moblee app says when a newer version is out, but only when it is opened.
+# This asks the same public list of releases the same way (app/Sources/Moblee/
+# NewerRelease.swift): it sends nothing about the owner, waits five seconds at
+# most, and says nothing when it is offline or the answer is odd in any way.
+# Only a plain version number (digits and dots) is taken from the answer. The
+# line shows at most once in seven days, and never for a version the owner
+# chose to skip (Skip this version, in the app's Settings; its Not now only
+# hides the app's own line until the app is next opened). Once the app or this
+# has had an answer today, nobody asks again that day. A practice run (MOBLEE_PRACTICE=1, or a home
+# folder that is not this account's own) asks only the address a test names in
+# MOBLEE_PRACTICE_RELEASE, and a real run ignores that.
+command -v python3 >/dev/null 2>&1 && python3 -I - "$VAULT_ROOT" 2>/dev/null <<'PY'
+import datetime, json, os, pwd, re, subprocess, sys
+from pathlib import Path
+
+URL = "https://api.github.com/repos/mosabs2/moblee/releases/latest"
+config = Path(os.path.expanduser("~")) / ".config" / "moblee"
+today = datetime.date.today()
+
+
+def plain(text):
+    """A plain version as numbers, or None: two to four parts of digits."""
+    text = text.strip()
+    if not re.fullmatch(r"[0-9]{1,4}(\.[0-9]{1,4}){1,3}", text):
+        return None
+    n = [int(p) for p in text.split(".")]
+    return tuple(n + [0] * (4 - len(n)))
+
+
+def read(path):
+    try:
+        with open(path, encoding="utf-8") as fh:
+            return fh.read(200).strip()
+    except (OSError, ValueError):
+        return ""
+
+
+def days_since(text):
+    try:
+        return (today - datetime.date(*map(int, text.split("-")))).days
+    except (TypeError, ValueError):
+        return None
+
+
+url = URL
+own = pwd.getpwuid(os.getuid()).pw_dir
+if os.environ.get("MOBLEE_PRACTICE") == "1" or not os.path.samefile(own, os.path.expanduser("~")):
+    url = os.environ.get("MOBLEE_PRACTICE_RELEASE", "")
+have = plain(read(Path(sys.argv[1]) / "VERSION"))
+said = config / "state" / "newer-release-said"
+ago = days_since(read(said))
+if not url or have is None or (ago is not None and 0 <= ago < 7):
+    sys.exit(0)
+
+note = config / "latest-release"          # the app's own note: "2026-09-24 0.9.3"
+parts = read(note).split()
+if len(parts) == 2 and days_since(parts[0]) == 0 and plain(parts[1]):
+    latest = parts[1]
+else:
+    r = subprocess.run(["/usr/bin/curl", "-q", "-sf", "--max-time", "5", "--max-filesize", "2000000",
+                        "-A", "Moblee", "-H", "Accept: application/vnd.github+json",
+                        "-H", "Accept-Language: en", url],
+                       stdin=subprocess.DEVNULL, capture_output=True, timeout=8)
+    if r.returncode != 0:
+        sys.exit(0)
+    answer = json.loads(r.stdout.decode("utf-8"))
+    latest = re.sub("^v", "", answer["tag_name"])
+    names = [a.get("name") for a in answer.get("assets", [])]
+    if (answer.get("draft") or answer.get("prerelease") or not plain(latest) or latest != latest.strip()
+            or f"Moblee-{latest}.zip" not in names or "appcast.xml" not in names):
+        sys.exit(0)
+    note.parent.mkdir(parents=True, exist_ok=True)
+    note.write_text(f"{today} {latest}\n", encoding="utf-8")
+
+passed_over = plain(read(config / "release-set-aside"))
+if plain(latest) <= have or (passed_over and plain(latest) <= passed_over):
+    sys.exit(0)
+said.parent.mkdir(parents=True, exist_ok=True)
+said.write_text(f"{today}\n", encoding="utf-8")   # first: a line that cannot be noted is not said
+print(f"[INFO] Moblee {latest} is out, and this wiki has {read(Path(sys.argv[1]) / 'VERSION')}. "
+      "Tell the owner in one line of the sitrep: to get it, open the Moblee app and press the update it offers: "
+      "Update Moblee, or Update my wiki.")
+PY
+
 # --- E. The owner's own checks (v0.9.1) -------------------------------------
 # This file is the pack's, and an update replaces it whole. Anything an owner
 # added here was therefore lost at the next update, quietly: one owner's own

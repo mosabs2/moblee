@@ -34,10 +34,12 @@ Moblee installer writes this), then by walking up from the current directory.
 
 import base64
 import csv
+import glob
 import json
 import os
 import re
 import shlex
+import shutil
 import signal
 import subprocess
 import sys
@@ -929,9 +931,62 @@ def run_env(base=None):
     return env
 
 
-def run_command(prompt, session_id=None):
+# (0.18.4) Where Claude is. The Moblee app starts this server with the Mac's
+# own four folders as its PATH, so a bare `claude` was never found from there,
+# and an ask failed with a line that blamed an automatic update.
+ENGINE_IN_APP = ("Library", "Application Support", "Claude", "claude-code", "*", "*",
+                 "claude.app", "Contents", "MacOS", "claude")
+NO_CLAUDE = ("No Claude was found on this Mac, so this question was not asked. "
+             "Open the Claude app, click Code at the top and start a conversation "
+             "once, which brings the part this page needs. Then ask again.")
+NO_CLAUDE_APP = ("No Claude was found on this Mac, so this question was not asked. "
+                 "Questions on this page are answered by Claude, and need its app and a "
+                 "paid Claude plan. To add it, download the app from claude.ai/download, "
+                 "open it and sign in, then click Code at the top and start a "
+                 "conversation once. Then ask again. If you use ChatGPT, ask it in its "
+                 "own app instead.")
+CLAUDE_APPS = ("/Applications/Claude.app", "~/Applications/Claude.app")
+
+
+class PlainTrouble(RuntimeError):
+    """Something the owner can put right, said in whole sentences: shown as it is."""
+
+
+def no_claude():
+    """What to say when no Claude is found: with its app here, or without."""
+    here = any(os.path.isdir(os.path.expanduser(p)) for p in CLAUDE_APPS)
+    return NO_CLAUDE if here else NO_CLAUDE_APP
+
+
+def find_engine():
+    """Claude's engine, or None: the one inside the Claude app, newest version
+    first (as skills/build/parts/think-job.py finds it), else `claude` on the
+    PATH, else the places it is usually put."""
+    override = os.environ.get("MOBLEE_ENGINE")
+    if override:
+        return override
+    home = os.path.expanduser("~")
+    found = []
+    for p in glob.glob(os.path.join(glob.escape(home), *ENGINE_IN_APP)):
+        if os.path.isfile(p) and os.access(p, os.X_OK):
+            version = p.split(os.sep)[-6]
+            found.append((tuple(int(x) if x.isdigit() else 0
+                                for x in re.split(r"[.\-]", version)), p))
+    if found:
+        return max(found)[1]
+    on_path = shutil.which("claude")
+    if on_path:
+        return on_path
+    for p in (os.path.join(home, ".local", "bin", "claude"),
+              "/opt/homebrew/bin/claude", "/usr/local/bin/claude"):
+        if os.path.isfile(p) and os.access(p, os.X_OK):
+            return p
+    return None
+
+
+def run_command(prompt, session_id=None, engine=None):
     """The claude command a dashboard run starts."""
-    cmd = ["claude", "-p", prompt, "--output-format", "stream-json", "--verbose",
+    cmd = [engine or find_engine() or "claude", "-p", prompt, "--output-format", "stream-json", "--verbose",
            "--setting-sources", RUN_SETTING_SOURCES,
            "--settings", run_settings_arg(),
            "--permission-mode", RUN_PERMISSION_MODE,
@@ -1292,8 +1347,6 @@ class Handler(BaseHTTPRequestHandler):
             self._send(400, {"error": "empty prompt"})
             return
 
-        cmd = run_command(prompt, session_id)
-
         proc, before_head, outcome = None, audit_before(), "ok"
         sid = session_id
         sent = False          # response headers sent yet?
@@ -1367,7 +1420,23 @@ class Handler(BaseHTTPRequestHandler):
             # swap window hits a partial file and dies with ENOEXEC. Retrying
             # over ~15s covers short swap windows; a persistent failure
             # surfaces a plain-language outcome instead of the raw errno.
+            # (0.18.4) Claude is looked for afresh each time, and a Mac where
+            # three looks find none is told so, not that it is updating.
+            engine = None
             for attempt in range(3):
+                here = find_engine()
+                if here is None and engine is None:
+                    if attempt == 2:
+                        raise PlainTrouble(no_claude())
+                    time.sleep(1)
+                    continue
+                engine = here or engine
+                cmd = run_command(prompt, session_id, engine)
+                # A Claude installed with Node's tools needs the `node` beside
+                # it, which the app's short PATH does not reach. Added last, so
+                # no program the run would have found before is replaced.
+                child_env["PATH"] = os.pathsep.join(
+                    [p for p in (child_env.get("PATH"), os.path.dirname(engine)) if p])
                 try:
                     proc = subprocess.Popen(cmd, cwd=VAULT, stdout=subprocess.PIPE,
                                             stderr=subprocess.STDOUT, text=True,
@@ -1375,13 +1444,16 @@ class Handler(BaseHTTPRequestHandler):
                                             start_new_session=True)
                     break
                 except OSError as e:
+                    # The error itself carries Claude's full path, home folder
+                    # and all, and this line is also kept in the wiki.
+                    reason = e.strerror or "no reason given"
                     if getattr(e, "errno", None) not in (2, 8):  # ENOENT, ENOEXEC
-                        raise
+                        raise RuntimeError(f"Claude could not be started ({reason}).") from e
                     if attempt == 2:
-                        raise RuntimeError(
-                            "the claude CLI failed to launch three times over "
-                            f"~15s — likely mid-auto-update (original: {e}); "
-                            "wait a minute and retry") from e
+                        raise PlainTrouble(
+                            "Claude is on this Mac but did not start, three times "
+                            "in about 15 seconds. It may be updating itself: wait "
+                            f"a minute and ask again. ({reason})") from e
                     time.sleep(5 * (attempt + 1))
             # Hold the machine awake while the run works (macOS): on battery
             # an idle sleep mid-run tears down the browser's stream.
@@ -1453,7 +1525,13 @@ class Handler(BaseHTTPRequestHandler):
                 chunk("\n\n_[cancelled]_\n")
         except Exception as e:  # noqa
             outcome = f"error: {e}"
-            chunk(f"\n\n_[error: {e}]_\n")
+            if not sent:  # the reply's headers go first, or the browser cannot read the line
+                try:
+                    start_headers()
+                    sent = True
+                except OSError:
+                    client_gone["v"] = True
+            chunk(f"\n\n{e}\n" if isinstance(e, PlainTrouble) else f"\n\n_[error: {e}]_\n")
         finally:
             if watchdog_stop:
                 watchdog_stop.set()

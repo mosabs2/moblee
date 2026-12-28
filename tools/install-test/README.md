@@ -31,6 +31,7 @@ path is the last line.
 | `gate_names` | The commit gate reads every file name: a page named in Arabic and a page with a space and a quote mark in its name are both read by their real names, neither comes back as git's octal escapes or backslash-escaped, and both commit cleanly once what they link to exists. |
 | `gate_csv` | G7: a row added to a CSV under `wiki/` whose unquoted comma makes it four columns against a three-column header is refused and named, and the same row passes once the value is quoted. |
 | `gate_frontmatter` | G8: a page whose `---` block holds an unquoted `: ` is refused and named, passes once the value is quoted, and is caught the same way on a Mac with no PyYAML installed. |
+| `newer` | (0.18.4) A wiki already at the chosen place, on a newer Moblee than this one, is neither updated nor finished from the top: its version stays, nothing is added to it, and the screen and the app are told to update the Moblee app. |
 
 ## Why it exists
 

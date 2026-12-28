@@ -39,7 +39,12 @@ MODS_MIN_ENGINE="2.1.287"
 # are printed - the screen, the install diary, the check-up - so that the three
 # cannot drift apart. The check-up carries its own copy of the first one, in its
 # own file, because it is a Python program and reads none of this.
-MODS_NO_ENGINE_SENTENCE="The Claude on this Mac is older than the band above the prompt needs, so the band was not installed; it appears on its own once Claude has updated itself, and nothing else is affected."
+MODS_NO_ENGINE_SENTENCE="The Claude on this Mac is older than the band above the prompt needs, so the band was not installed; once Claude has updated itself, the next time Moblee updates your wiki it adds the band, and nothing else is affected."
+# (0.18.4) No Claude at all, which until now was told that the Claude there was
+# too old. The Claude app brings the part that takes the band the first time its
+# Code tab is used, so an owner who has the app is told that too. What adds the
+# band afterwards is an update of the wiki, which runs mods_do again.
+MODS_NO_CLAUDE_SENTENCE="Moblee found no Claude on this Mac to add its band above the prompt to, so the band was not added; nothing else is affected. Install Claude, or if you have the Claude app already, click Code at the top of it and start a conversation once. The next time Moblee updates your wiki after that, it adds the band."
 MODS_CHATGPT_SENTENCE="Moblee's band above the prompt is one of Claude's own additions, so there is nothing to install for a wiki used with ChatGPT alone."
 # (v0.10.0) Not "costs full price": an owner on a subscription is not charged for
 # a message at all, and a sentence that says they are is alarming and not plainly
@@ -51,6 +56,7 @@ MODS_YES_SENTENCE="Claude's band above the prompt is in place: it says when a lo
 #   already     it was registered before this run, and still is
 #   updated     it was already there and was brought up to date
 #   old-claude  no Claude on this Mac is new enough yet (MODS_NO_ENGINE_SENTENCE)
+#   no-claude   no Claude was found on this Mac (MODS_NO_CLAUDE_SENTENCE)
 #   chatgpt     the wiki is used with ChatGPT alone (MODS_CHATGPT_SENTENCE)
 #   no-mods     this copy of Moblee ships no mods folder
 #   failed      a Claude new enough was found and the commands did not work
@@ -297,9 +303,14 @@ mods_do() {
   fi
 
   if ! mods_find_engine; then
+    local why="$MODS_NO_ENGINE_SENTENCE"
     MODS_STATE=old-claude
-    echo "${pad}$MODS_NO_ENGINE_SENTENCE"
-    mods_diary "mods: $MODS_NO_ENGINE_SENTENCE"
+    if [[ -z "$MODS_ENGINE_BEST" ]]; then
+      MODS_STATE=no-claude
+      why="$MODS_NO_CLAUDE_SENTENCE"
+    fi
+    echo "${pad}$why"
+    mods_diary "mods: $why"
     mods_diary "    the newest Claude found was ${MODS_ENGINE_BEST:-none at all}; mods need $MODS_MIN_ENGINE or later"
     return 0
   fi

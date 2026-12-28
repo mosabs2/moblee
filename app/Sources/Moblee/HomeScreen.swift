@@ -257,6 +257,11 @@ struct HomeScreen: View {
     /// the app. Only the walk reads it: a practice run's updater opens nothing.
     static var updateMobleePresses = 0
 
+    /// (0.18.4) A build or an update that stopped before it began, because the
+    /// wiki is on a newer Moblee than this app: the scripts' reason `wiki-newer`.
+    /// Update Moblee is the main button there, and Try again is beside it.
+    static let wikiNewerStopped = "This wiki is on a newer Moblee than the one on this Mac. Nothing in it was changed. Press \(updateMobleeTitle). When the new Moblee opens, it shows you anything left to do."
+
     static func updateMoblee() {
         updateMobleePresses += 1
         Updater.shared.checkForUpdates()
@@ -279,16 +284,17 @@ struct HomeScreen: View {
             AnyView(
                 HStack(spacing: Room.of(10, scale)) {
                     Text(words).words(.small).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                    Button(title, action: act)
+                    // (0.18.4) Sized on the words themselves: a system button
+                    // keeps its own size whatever is set around it, so these
+                    // stayed small beside words at the biggest size.
+                    Button(action: act) { Text(title).words(.small) }
                         .buttonStyle(.bordered).controlSize(.large)
-                        .words(.small)
                         .disabled(!enabled)
                         .keyboardReachable(id, corner: 8, press: enabled ? act : nil, systemButton: true)
                     if let notNow {
-                        Button(Self.notNow, action: notNow)
+                        Button(action: notNow) { Text(Self.notNow).words(.small) }
                             .buttonStyle(.borderless).controlSize(.large)
                             .foregroundStyle(Theme.blue)
-                            .words(.small)
                             .keyboardReachable(Self.updateNotNowId, corner: 8, press: notNow, systemButton: true)
                     }
                 })
@@ -834,8 +840,14 @@ struct RequestTile: View {
         var said = tile.title + ". " + (tile.note.isEmpty ? tile.why : tile.note)
         // A skill says its name and what it does, and has no minutes or megabytes.
         if tile.kind != .skill { said += ". " + tile.detail }
+        if showsNotice(tile) { said += ". " + tile.notice.trimmingCharacters(in: CharacterSet(charactersIn: ".")) }
         said += ". " + stateWord(tile)
         return (tile.kind == .skill ? Speech.sentence(said, theirs: tile.key) : Speech(said)).part(tile.id)
+    }
+
+    /// (0.18.4) Said before the job is first switched on, and not once it is.
+    static func showsNotice(_ tile: HomeModel.Tile) -> Bool {
+        !tile.notice.isEmpty && !tile.again && (tile.state == .waiting || tile.state == .failed)
     }
 
     static func stateWord(_ tile: HomeModel.Tile) -> String {
@@ -927,6 +939,10 @@ struct RequestTile: View {
                 .words(.small)
                 .foregroundStyle(tile.paid ? Theme.waitingText : Theme.pendingText)   // (stage 4b, dark review L12)
                 .padding(.top, Room.of(2, scale))
+            }
+            if Self.showsNotice(tile) {
+                Text(tile.notice).words(.small).foregroundStyle(Theme.pendingText)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
         .multilineTextAlignment(.leading)

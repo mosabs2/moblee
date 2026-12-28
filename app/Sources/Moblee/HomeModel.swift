@@ -72,6 +72,9 @@ final class HomeModel: ObservableObject {
         var signin: String = ""
         /// (stage 3) Small, free and asking nothing: its Add needs no Before.
         var small: Bool = false
+        /// (0.18.4) For something that sets a job: the Mac's own notice about
+        /// it names bash or python3 and never Moblee, so the tile says so first.
+        var notice: String = ""
         /// (stage 3) What the run that put it on the Mac left for Your turn:
         /// the code to carry across (the ntfy code, GitHub's short code), what
         /// the one button opens, the pages or the app it opens, the pack's
@@ -119,7 +122,7 @@ final class HomeModel: ObservableObject {
     @Published var listUnreadable = false
     @Published var updateSetAside = false
     /// A newer Moblee published on GitHub than this app carries, if the daily
-    /// look found one and the owner has not said Not now to it (see `NewerRelease`).
+    /// look found one and the owner has not chosen to skip it (see `NewerRelease`).
     @Published var newerRelease: String?
     @Published var loaded = false
     /// The item whose add panel is open (AddPanels.swift), over whichever
@@ -372,7 +375,7 @@ final class HomeModel: ObservableObject {
     /// this version, in Settings, is the lasting one.
     @Published var newerReleaseLineHidden = false
 
-    /// Not now: this version is not offered again; a newer one will be.
+    /// Skip this version, in Settings: it is not offered again; a newer one will be.
     func setAsideNewerRelease() {
         if let v = newerRelease { NewerRelease.setAside(v, home: home) }
         newerRelease = nil
@@ -1036,6 +1039,8 @@ final class HomeModel: ObservableObject {
         }
         tile.ownerSteps = Self.ownerSteps(c["owner_steps"])
         tile.signin = Self.plain(c["signin"] as? String ?? "", limit: 120)
+        // The pack's own words, as its titles are: `plain` would take the quotation marks out.
+        tile.notice = c["notice"] as? String ?? ""
         tile.small = Self.isSmall(how: how, minutes: c["minutes"] as? Int ?? 99, mb: mb, paid: paid)
         return tile
     }
@@ -1046,6 +1051,9 @@ final class HomeModel: ObservableObject {
     /// adds itself, so ten minutes of downloads never start on a stray click.
     static let smallMB = 50
     static let smallMinutes = 3
+    /// (0.18.4) A built thing's job always starts with python3 (job-switch.py).
+    static let jobNotice = "Your Mac may show a notice that “python3” can run in the background. That is this job, and it is meant to be there."
+
     static func isSmall(how: How, minutes: Int, mb: Int, paid: Bool) -> Bool {
         how == .silent && !paid && mb <= smallMB && minutes <= smallMinutes
     }
@@ -1808,6 +1816,9 @@ final class HomeModel: ObservableObject {
         guard t.kind == .item, t.how == .terminal, t.state == .handedOver else { return false }
         if status[t.key] == true {
             t.state = .done
+            if t.key == "hub", let line = Hub.stickerLine(vault: vault) {
+                t.addedNote = "\(AddPanel.shortTitle(t)) is ready. \(line)"
+            }
             terminalSeen.remove(t.id)
             return true
         }
@@ -1860,6 +1871,7 @@ final class HomeModel: ObservableObject {
                 tile = Tile(kind: .job, key: key, title: "Switch on \(title)",
                             why: why, detail: "Runs on its own while this Mac is awake; a missed hour runs at the next wake",
                             how: .silent, paid: false)
+                tile?.notice = Self.jobNotice
             }
             guard var t = tile, !seen.contains(t.id) else { continue }
             t.asked = Self.plain(r["asked"] as? String ?? "", limit: 20)

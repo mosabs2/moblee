@@ -55,6 +55,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -761,60 +762,9 @@ def review(vault: Path) -> tuple[Path, Plan | None]:
     return path, plan_sections(path.read_text(encoding="utf-8", errors="replace"), vault)
 
 
-def main() -> int:
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--vault")
-    ap.add_argument("--dry-run", action="store_true")
-    # (v0.9.6) The additive blocks alone, for a wiki whose sections are being
-    # left untouched for another reason (a reference page that cannot be put
-    # in place): the safety rules still go in, since adding one takes nothing.
-    ap.add_argument("--blocks-only", action="store_true")
-    # Passed by the installer and the updater. The file is found by what is on
-    # disk, so the value only chooses the name used when no file is found.
-    ap.add_argument("--assistant")
-    a, _unknown = ap.parse_known_args()  # a switch this version does not know is ignored
-    vault = find_vault(a.vault)
-    path = instruction_file(vault)
-    if not path.exists():
-        missing = "AGENTS.md" if a.assistant == "chatgpt" else path.name
-        sys.exit(f"No {missing} at {vault}")
-    original = path.read_text(encoding="utf-8")
-
-    print(f"{path.name} at {path}")
-
-    # ---- 1. the sections Moblee owns ------------------------------------
-    plan = Plan() if a.blocks_only else plan_sections(original, vault)
-    text = plan.text if plan.text is not None else original
-    if plan.untouched:
-        # Nothing of the owner's is replaced or removed. The blocks below still
-        # run, and that is deliberate: they only ever ADD, and one of the things
-        # they add is the rule that stops the assistant deleting anything. A
-        # file Moblee no longer recognises is the last file that should be left
-        # without it.
-        print("  " + plan.untouched)
-        print("  Nothing in it was replaced and nothing was taken out of it. Any rule this")
-        print("  version adds is still added, because adding a rule takes nothing of yours away.")
-    if plan.replaced:
-        print(f"  {'would bring' if a.dry_run else 'brought'} up to date: " + ", ".join(plan.replaced))
-    if plan.inserted:
-        print(f"  {'would add' if a.dry_run else 'added'}: " + ", ".join(plan.inserted))
-    if plan.dropped:
-        print("  Some of what was in this file now lives on pages your assistant reads when it")
-        print("  needs them, so the file stays short. Nothing was lost:")
-        for heading, page in plan.dropped:
-            print(f"    \"{heading}\" is now on wiki/Wiki Operations/{page}.md")
-    if plan.held_back:
-        for heading, page in plan.held_back:
-            print(f"  kept \"{heading}\" where it is: the page it moves to "
-                  f"(wiki/Wiki Operations/{page}.md) is not in this wiki yet")
-    if plan.skipped:
-        print("  Left exactly as it is, because you have written in it: " + ", ".join(plan.skipped) + ".")
-        print("  Moblee only replaces a section it wrote and you have not changed. These stay")
-        print("  yours, so this file is longer than a new one. Any rule this version adds is")
-        print("  still added to them. You can ask your assistant to shorten them, or leave")
-        print("  them; both are fine.")
-
-    # ---- 2. the older additive blocks -----------------------------------
+def with_blocks(text: str, vault: Path, assistant: str | None) -> tuple[str, list[str], list[str]]:
+    """The text with each additive block it lacks, and the names of those added
+    and of those it had already."""
     lines = text.split("\n")
     added, present, orphaned = [], [], []
 
@@ -826,7 +776,7 @@ def main() -> int:
     # this file. An AGENTS.md that is a file of its own, in a wiki for Claude
     # alone, is the owner's, kept for some other tool: their CLAUDE.md gains
     # nothing on its account.
-    chosen = a.assistant
+    chosen = assistant
     if chosen is None:
         # run by hand: the choice on record, read as the installer and the
         # updater read it (first line, spaces dropped, the exact word)
@@ -876,7 +826,74 @@ def main() -> int:
             lines += [block_text.rstrip("\n"), ""]
             added.append(name + " (appended at end; anchor missing)")
 
-    new = "\n".join(lines)
+    return "\n".join(lines), added, present
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--vault")
+    ap.add_argument("--dry-run", action="store_true")
+    # (v0.9.6) The additive blocks alone, for a wiki whose sections are being
+    # left untouched for another reason (a reference page that cannot be put
+    # in place): the safety rules still go in, since adding one takes nothing.
+    ap.add_argument("--blocks-only", action="store_true")
+    # Passed by the installer and the updater. The file is found by what is on
+    # disk, so the value only chooses the name used when no file is found.
+    ap.add_argument("--assistant")
+    # (0.18.4) Asked by the updater, which writes nothing here: would bringing
+    # the rules file up to date give, to the letter, what bringing the named
+    # copy of it up to date gives? Then what the two differ by is only this
+    # program's own work. Answered by the exit code alone, 0 for yes.
+    ap.add_argument("--same-as")
+    a, _unknown = ap.parse_known_args()  # a switch this version does not know is ignored
+    vault = find_vault(a.vault)
+    path = instruction_file(vault)
+    if not path.exists():
+        missing = "AGENTS.md" if a.assistant == "chatgpt" else path.name
+        sys.exit(f"No {missing} at {vault}")
+    original = path.read_text(encoding="utf-8")
+    if a.same_as:
+        def brought(text: str) -> str:
+            plan = plan_sections(text, vault)
+            return with_blocks(plan.text if plan.text is not None else text, vault, a.assistant)[0]
+        return 0 if brought(original) == brought(Path(a.same_as).read_text(encoding="utf-8")) else 1
+
+    print(f"{path.name} at {path}")
+
+    # ---- 1. the sections Moblee owns ------------------------------------
+    plan = Plan() if a.blocks_only else plan_sections(original, vault)
+    text = plan.text if plan.text is not None else original
+    if plan.untouched:
+        # Nothing of the owner's is replaced or removed. The blocks below still
+        # run, and that is deliberate: they only ever ADD, and one of the things
+        # they add is the rule that stops the assistant deleting anything. A
+        # file Moblee no longer recognises is the last file that should be left
+        # without it.
+        print("  " + plan.untouched)
+        print("  Nothing in it was replaced and nothing was taken out of it. Any rule this")
+        print("  version adds is still added, because adding a rule takes nothing of yours away.")
+    if plan.replaced:
+        print(f"  {'would bring' if a.dry_run else 'brought'} up to date: " + ", ".join(plan.replaced))
+    if plan.inserted:
+        print(f"  {'would add' if a.dry_run else 'added'}: " + ", ".join(plan.inserted))
+    if plan.dropped:
+        print("  Some of what was in this file now lives on pages your assistant reads when it")
+        print("  needs them, so the file stays short. Nothing was lost:")
+        for heading, page in plan.dropped:
+            print(f"    \"{heading}\" is now on wiki/Wiki Operations/{page}.md")
+    if plan.held_back:
+        for heading, page in plan.held_back:
+            print(f"  kept \"{heading}\" where it is: the page it moves to "
+                  f"(wiki/Wiki Operations/{page}.md) is not in this wiki yet")
+    if plan.skipped:
+        print("  Left exactly as it is, because you have written in it: " + ", ".join(plan.skipped) + ".")
+        print("  Moblee only replaces a section it wrote and you have not changed. These stay")
+        print("  yours, so this file is longer than a new one. Any rule this version adds is")
+        print("  still added to them. You can ask your assistant to shorten them, or leave")
+        print("  them; both are fine.")
+
+    # ---- 2. the older additive blocks -----------------------------------
+    new, added, present = with_blocks(text, vault, a.assistant)
     for n in present:
         print(f"  already present: {n}")
     for n in added:
@@ -885,7 +902,15 @@ def main() -> int:
         bdir = Path(RUN_BACKUP) if RUN_BACKUP else BACKUP_ROOT / time.strftime("%Y%m%d-%H%M%S")
         bdir.mkdir(parents=True, exist_ok=True)
         shutil.copy2(path, bdir / path.name)
-        path.write_text(new, encoding="utf-8")
+        # whole or not at all: this is the owner's rules file, or where it is a
+        # link, the file it leads to
+        real = path.resolve()
+        mode = real.stat().st_mode & 0o777
+        fd, tmp = tempfile.mkstemp(dir=str(real.parent), prefix=".tmp-")
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(new)
+        os.chmod(tmp, mode)
+        os.replace(tmp, real)
         print(f"  previous copy at {bdir / path.name}")
     elif new == original:
         print("  nothing to change")

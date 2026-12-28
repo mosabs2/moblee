@@ -12,6 +12,9 @@ dry run, a settings file that is not JSON); the rebuild script; and the
 post-commit hook running only for a commit that touched the wiki."""
 from __future__ import annotations
 
+import contextlib
+import importlib.util
+import io
 import json
 import os
 import subprocess
@@ -273,6 +276,54 @@ def main() -> int:
     settings.write_text("{}")
     code, out, err = run([PY, str(INSTALL), "--vault", str(vault), "--no-schedule"], env)
     check(code == 0 and "recall-inject" in settings.read_text(), "an empty settings file gains the hook", out + err)
+
+    # (0.18.4) how the settings file is written: until then a file kept
+    # elsewhere behind a link became a plain one, a private file came back
+    # readable by the Mac's other accounts, and what Claude had saved in the
+    # meantime was written over.
+    def mode(p):
+        return oct(p.stat().st_mode & 0o777)
+
+    kept_at = home / "kept elsewhere"
+    kept_at.mkdir()
+    elsewhere = kept_at / "settings.json"
+    os.rename(settings, elsewhere)
+    os.symlink(elsewhere, settings)
+    elsewhere.write_text('{"theme": "dark"}')
+    os.chmod(elsewhere, 0o600)
+    code, out, err = run([PY, str(INSTALL), "--vault", str(vault), "--no-schedule"], env)
+    check(code == 0 and settings.is_symlink() and "recall-inject" in elsewhere.read_text()
+          and "dark" in elsewhere.read_text(), "a settings file kept elsewhere behind a link stays a link, and is the one changed", out + err)
+    check(mode(elsewhere) == "0o600", "and a private settings file stays private", mode(elsewhere))
+    check([p.name for p in kept_at.iterdir()] == ["settings.json"], "and no copy of it is left beside it",
+          str(list(kept_at.iterdir())))
+    os.rename(elsewhere, kept_at / "settings-before.json")
+    os.rename(settings, home / ".claude" / "old-link")
+    code, out, err = run([PY, str(INSTALL), "--vault", str(vault), "--no-schedule"], env)
+    check(code == 0 and settings.is_file() and mode(settings) == "0o600", "a settings file made for the first time is private",
+          mode(settings) if settings.is_file() else out + err)
+    settings.write_text('{"theme": "dark"}')
+    os.chmod(settings, 0o600)
+    was_home, was_argv = os.environ["HOME"], sys.argv
+    os.environ["HOME"] = str(home)
+    try:
+        spec = importlib.util.spec_from_file_location("install_recall_under_test", INSTALL)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+
+        def claude_saves(path, stamp):   # just before the write, as the backup is taken
+            settings.write_text('{"theme": "light", "saved": "meanwhile"}')
+
+        mod.backup = claude_saves
+        sys.argv = ["install-recall.py", "--vault", str(vault), "--no-schedule"]
+        with contextlib.redirect_stdout(io.StringIO()):
+            code = mod.main()
+    finally:
+        os.environ["HOME"], sys.argv = was_home, was_argv
+    data = json.loads(settings.read_text())
+    check(code == 0 and data.get("saved") == "meanwhile" and data.get("theme") == "light" and "recall-inject" in settings.read_text(),
+          "what Claude saved while this was working is kept, with the hook added to it", str(data))
+    check(mode(settings) == "0o600", "and an ordinary settings file that was private is private still", mode(settings))
 
     print("rebuild-index.sh")
     cache2 = home / ".cache" / "moblee-recall"

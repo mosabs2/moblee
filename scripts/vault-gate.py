@@ -79,6 +79,7 @@ import os
 import re
 import subprocess
 import sys
+import unicodedata
 from pathlib import Path
 
 try:  # optional: with it, G8 does the full YAML parse; without it, a simpler test
@@ -207,19 +208,52 @@ def strip_code(text: str) -> str:
     return re.sub(r"`[^`\n]*`", "", text)
 
 
+def composed(name: str) -> str:
+    """(0.18.4) A name with its accents made as one letter each. A disk can
+    hold them as two, and what is typed in a page, or kept by git, is one."""
+    return unicodedata.normalize("NFC", name)
+
+
 def vault_page_names() -> tuple[set[str], set[str]]:
-    """(markdown basenames, directory names) across the whole vault — Obsidian resolves by basename."""
-    return ({q.stem for q in VAULT.rglob("*.md") if ".git" not in q.parts},
-            {d.name for d in VAULT.rglob("*") if d.is_dir() and ".git" not in d.parts})
+    """(markdown basenames, directory names) across the whole vault — Obsidian resolves by basename.
+
+    (0.18.4) The wiki's history is stepped over, not walked and then left out:
+    .git, and beside it a history Moblee set aside or is bringing back. git
+    tidies .git by itself after a large save and takes folders away as it
+    goes, and the walk this used to be ended in an error when one went while
+    it looked: the save then held back a page there was nothing wrong with.
+    os.walk passes over a folder that is no longer there.
+
+    (0.18.4) A folder in wiki/ that is a link to one kept elsewhere is looked
+    in as well: its pages are there to read, though git cannot hold them. No
+    link inside it is followed, nor one to a folder the vault itself is in."""
+    pages: set[str] = set()
+    folders: set[str] = set()
+    vault = os.path.realpath(VAULT)
+    places = [str(VAULT)]
+    for place in places:   # grows as links are found, and only while the first is walked
+        for where, dirs, files in os.walk(place):
+            dirs[:] = [d for d in dirs if d != ".git" and not d.startswith((".git-set-aside-", ".git-restoring-"))]
+            folders.update(map(composed, dirs))
+            pages.update(composed(n[:-3]) for n in dirs + files if n.endswith(".md"))
+            if place != places[0] or not (where + os.sep).startswith(os.path.join(place, "wiki", "")):
+                continue
+            for d in dirs:
+                if os.path.islink(os.path.join(where, d)):
+                    real = os.path.realpath(os.path.join(where, d))
+                    if real not in places and not (vault + os.sep).startswith(os.path.join(real, "")):
+                        places.append(real)
+    return pages, folders
 
 
 def cluster_folders() -> tuple[str, ...]:
-    """Cluster-note folders actually present in this vault (may be empty)."""
+    """Cluster-note folders actually present in this vault (may be empty), in
+    small letters: git can have a folder by other capitals than the disk."""
     wiki = VAULT / "wiki"
     if not wiki.is_dir():
         return ()
     return tuple(
-        f"wiki/{d.name}/" for d in sorted(wiki.iterdir())
+        composed(f"wiki/{d.name}/").casefold() for d in sorted(wiki.iterdir())
         if d.is_dir() and d.name.endswith(" Cluster Notes")
     )
 
@@ -285,7 +319,7 @@ def restricted_stems() -> set[str]:
     for d in RESTRICTED_DIRS:
         p = VAULT / d
         if p.is_dir():
-            stems.update(f.stem for f in p.rglob("*.md"))
+            stems.update(composed(f.stem) for f in p.rglob("*.md"))
     # Folder-index stems are navigation, catalogued on Index by design.
     stems.discard("Ghost Reconstructions")
     stems.discard("Private")
@@ -353,8 +387,8 @@ def main() -> int:
         new_files = git_paths("diff", "--cached", "--name-only", "--diff-filter=A")
         index_stems = {Path(c).name.rstrip("/") for c in cluster_dirs}
         for f in new_files:
-            if f.startswith(cluster_dirs) and f.endswith(".md"):
-                if Path(f).stem in index_stems:
+            if composed(f).casefold().startswith(cluster_dirs) and f.endswith(".md"):
+                if composed(Path(f).stem).casefold() in index_stems:
                     continue  # folder index page
                 text = (VAULT / f).read_text(encoding="utf-8", errors="ignore") if (VAULT / f).exists() else ""
                 if not re.search(r"(?mi)^#*\s*\**\s*sources?\b", text):
@@ -371,7 +405,7 @@ def main() -> int:
                 continue
             for line in added_lines(f):
                 for m in WIKILINK.finditer(line):
-                    if m.group(1).strip() in stems:
+                    if composed(m.group(1).strip()) in stems:
                         hard.append(f"G5 {f} adds a link into a restricted folder: [[{m.group(1).strip()[:50]}]]")
 
     # G6 — wikilinks added by this commit must resolve. Scope: wiki/ only
@@ -389,7 +423,7 @@ def main() -> int:
                 for m in ANY_WIKILINK.finditer(strip_code(line)):
                     if m.group(1) == "!":          # file embed, not a page reference
                         continue
-                    target = m.group(2).split("|")[0].split("#")[0].strip()
+                    target = composed(m.group(2).split("|")[0].split("#")[0].strip())
                     if target.endswith("\\"):     # table-escaped [[Page\|alias]]
                         target = target[:-1].strip()
                     if not target or target in md_basenames:

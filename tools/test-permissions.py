@@ -19,6 +19,9 @@ asked. This suite pins the rules so that cannot come back:
     in the same words included), adds the ask list, keeps the true
     pre-install copy of Claude's settings file, and marks the wiki's folder
     as the owner's own in ~/.claude.json, saying so in one plain line;
+  * (0.18.4) a settings file kept behind a link stays a link, a private one
+    stays private, a new one is private, and what Claude saves while the
+    installer is at work is kept;
   * backup() never overwrites a copy made earlier under the same stamp;
   * the advice to change Claude's mode switch to get past a refusal is gone
     from the rules file, and the section engine brings an owner's 0.16.1
@@ -293,7 +296,13 @@ def merge():
     (vault / ".claude").mkdir()
     (home / ".claude").mkdir(parents=True)
     before_settings = json.dumps({"permissions": {}, "theme": "dark"}, indent=2) + "\n"
-    (home / ".claude" / "settings.json").write_text(before_settings)
+    # (0.18.4) kept elsewhere behind a link, as an owner who keeps their settings
+    # in a folder of their own has it, and private
+    kept_elsewhere = home / "my settings" / "claude.json"
+    kept_elsewhere.parent.mkdir()
+    kept_elsewhere.write_text(before_settings)
+    kept_elsewhere.chmod(0o600)
+    (home / ".claude" / "settings.json").symlink_to(kept_elsewhere)
     # the installer names the wiki by its real path (/var is /private/var)
     v = str(vault.resolve())
     local = vault / ".claude" / "settings.local.json"
@@ -307,8 +316,15 @@ def merge():
     before_state = json.dumps({"numStartups": 4, "projects": {"/elsewhere": {"hasTrustDialogAccepted": False,
                                                                              "allowedTools": []}}}, indent=2)
     state.write_text(before_state)
+    state.chmod(0o600)
+    local.chmod(0o600)
     code, out = run_installer(home, vault, "20990101-000001")
     check("merge", "the installer runs", code == 0, out[-400:])
+    check("settings", "the whole run keeps a linked settings file a link",
+          (home / ".claude" / "settings.json").is_symlink() and "hooks" in kept_elsewhere.read_text())
+    modes = [oct(p.stat().st_mode & 0o777) for p in (kept_elsewhere, state, local)]
+    check("settings", "and Claude's settings, its state file and the wiki's rules, private before, are private after",
+          modes == ["0o600"] * 3, str(modes))
     perms = json.loads(local.read_text())["permissions"]
     a, d, k = perms["allow"], perms["deny"], perms.get("ask", [])
     left = [r for r in retired_allow if r.replace("__VAULT__", v) in a]
@@ -422,6 +438,114 @@ def trust_unit():
           mod.CLAUDE_JSON.read_text() == "[]" and "Yes, I trust this folder" in said.getvalue(), said.getvalue())
 
 
+def settings_unit():
+    """(0.18.4) How a settings file is written: a linked file stays a link, a
+    private one stays private, a new one is private, and what Claude saves
+    while Moblee is at work is kept. Until 0.18.4 none of the four held."""
+    os.environ["HOME"] = str(ROOT / "unit-home")
+    mod = load(INSTALLER, "install_safety_settings")
+    mod.BACKUP_ROOT = ROOT / "unit-backups"
+    here = ROOT / "settings-files"
+    (here / "elsewhere").mkdir(parents=True)
+
+    def mode(p):
+        return oct(p.stat().st_mode & 0o777)
+
+    def made(name, text, bits):
+        p = here / name
+        p.write_text(text)
+        p.chmod(bits)
+        return p
+
+    def add(d):
+        d["added"] = True
+
+    behind = made("elsewhere/real.json", '{"a": 1}', 0o600)
+    link = here / "linked.json"
+    link.symlink_to(behind)
+    mod.change_json(link, add)
+    check("settings", "a linked settings file stays a link, and the file behind it is the one changed",
+          link.is_symlink() and json.loads(behind.read_text()) == {"a": 1, "added": True}, behind.read_text())
+    check("settings", "and keeps its permissions", mode(behind) == "0o600", mode(behind))
+    private, shared = made("private.json", '{"a": 1}', 0o600), made("shared.json", '{"a": 1}', 0o644)
+    mod.change_json(private, add)
+    mod.change_json(shared, add)
+    check("settings", "a private file stays private, and any other keeps what it had",
+          (mode(private), mode(shared)) == ("0o600", "0o644"), f"{mode(private)} {mode(shared)}")
+    mod.change_json(here / "new.json", add)
+    check("settings", "a file made for the first time is private", mode(here / "new.json") == "0o600",
+          mode(here / "new.json"))
+
+    busy, goes = made("busy.json", '{"a": 1}', 0o600), []
+
+    def once(d):
+        goes.append(1)
+        if len(goes) == 1:
+            busy.write_text('{"a": 2, "claude": "saved this"}')
+        add(d)
+
+    mod.change_json(busy, once)
+    check("settings", "what Claude saves in the meantime is kept, with Moblee's change made to it",
+          json.loads(busy.read_text()) == {"a": 2, "claude": "saved this", "added": True}, busy.read_text())
+
+    def always(d):
+        goes.append(1)
+        busy.write_text(json.dumps({"turn": len(goes)}))
+        add(d)
+
+    said = ""
+    try:
+        mod.change_json(busy, always)
+    except mod.ChangedMeanwhile as e:
+        said = str(e)
+    check("settings", "a file that never keeps still is left as Claude last saved it, with a plain sentence",
+          "kept changing" in said and json.loads(busy.read_text()) == {"turn": len(goes)}, said or busy.read_text())
+    check("settings", "and the button is called what the app calls it", "Put back" in said and "Put it back" not in said, said)
+
+    # (0.18.4) What a file that cannot be used is told as: who does what, and which button.
+    broken = made("broken.json", "{not settings", 0o600)
+    said = ""
+    try:
+        mod.change_settings(broken, add)
+    except SystemExit as e:
+        said = str(e)
+    check("settings", "a settings file that does not read is told in plain words, with who does it",
+          "Ask your assistant" in said and "press Try again" in said and "left exactly as it is" in said
+          and broken.read_text() == "{not settings", said)
+    source = (PACK / "safety" / "install-safety.py").read_text(encoding="utf-8").split('"""', 2)[2]
+    check("settings", "and no sentence of the safety step says to re-run anything", "re-run" not in source.lower(),
+          [l.strip() for l in source.splitlines() if "re-run" in l.lower()][:3])
+
+    opened, real_open = [], os.fdopen
+
+    def look(fd, *more):
+        opened.append(oct(os.fstat(fd).st_mode & 0o777))
+        return real_open(fd, *more)
+
+    os.fdopen = look
+    try:
+        mod.change_json(shared, lambda d: d.update(more=1))
+    finally:
+        os.fdopen = real_open
+    check("settings", "the copy being written is private before a word is in it", opened == ["0o600"], str(opened))
+
+    mod.CLAUDE_JSON = made("state.json", '{"numStartups": 1}', 0o600)
+    kept = mod.backup
+
+    def claude_saves_then(path, stamp):
+        mod.CLAUDE_JSON.write_text('{"numStartups": 2}')
+        return kept(path, stamp)
+
+    mod.backup = claude_saves_then
+    with contextlib.redirect_stdout(io.StringIO()):
+        mod.mark_trusted(ROOT / "a wiki", "settings", False)
+    state = json.loads(mod.CLAUDE_JSON.read_text())
+    check("settings", "Claude's own state file is marked without losing what Claude saved meanwhile, and stays private",
+          state.get("numStartups") == 2 and state["projects"][str(ROOT / "a wiki")]["hasTrustDialogAccepted"] is True
+          and mode(mod.CLAUDE_JSON) == "0o600", f"{state} {mode(mod.CLAUDE_JSON)}")
+    check("settings", "no half-made copy is left behind", not list(here.rglob("*tmp*")), str(list(here.rglob("*tmp*"))))
+
+
 OLD_SENTENCE = ("Say so, and offer the ways round it: say exactly what is to be done, naming what is read and where "
                 "it is written; press Check my wiki in the Moblee app; or move the mode switch beside the box where "
                 "they type to Accept edits or Manual. Never argue with the check.")
@@ -489,6 +613,7 @@ def main():
     hub_calls()
     backup_unit()
     trust_unit()
+    settings_unit()
     merge()
     wording()
     width = max(len(g) for _, g, _ in rows)

@@ -190,6 +190,45 @@ test('files the commit check stopped are counted and the way forward given', asy
   expect(line).toMatch(/^2 files this conversation edited are not committed: the wiki's commit check stopped them\. In a new conversation, say "commit what the last conversation left"\.$/)
 })
 
+test('a page held back is never called committed', async ($, on) => {
+  const clock = world(on, 190_000, {}, {
+    'session-1': { state: 'committed', at: AT(START + 4000), own_left: [], other_left: [], staged_left: ['wiki/Running.md'], nested_left: [], reason: '' },
+  })
+  await $.session.start({ cwd: '/vault', surface: 'desktop', isInteractive: true })
+  await $.turn.complete(reply)
+  await clock.advance(75 * MIN)
+  const { cold } = await commitText($)
+  expect(cold).toBe(true)
+  const report = await askCache($)
+  expect(report.text).toMatch(/1 thing in the wiki was left alone and is not saved yet\./)
+  expect(report.text).not.toMatch(/Everything from this conversation is committed/)
+})
+
+// (0.18.4) Files the commit check stopped and things left alone in the same reply: both are said,
+// each in a whole sentence, whichever files were stopped and however the commit ended.
+const MIXED: [string, Record<string, unknown>, string][] = [
+  ['another file stopped, one thing left alone', { state: 'blocked', own_left: [], other_left: ['wiki/A.md'], staged_left: ['wiki/B.md'] },
+    '1 other file in the wiki is not committed: the commit check stopped it. 1 thing in the wiki was left alone and is not saved yet. In a new conversation, say "what in my wiki is not saved yet, and why?".'],
+  ["this conversation's own files stopped, two things left alone", { state: 'blocked', own_left: ['wiki/A.md', 'wiki/B.md'], other_left: [], staged_left: ['wiki/C.md'], nested_left: ['apps/x'] },
+    '2 files this conversation edited are not committed: the wiki\'s commit check stopped them. 2 things in the wiki were left alone and are not saved yet. In a new conversation, say "what in my wiki is not saved yet, and why?".'],
+  ['another file stopped, one folder held only as a pointer', { state: 'blocked', own_left: [], other_left: ['wiki/A.md'], staged_left: [], nested_left: [], markers: ['apps/x'] },
+    '1 other file in the wiki is not committed: the commit check stopped it. 1 thing in the wiki was left alone and is not saved yet. In a new conversation, say "what in my wiki is not saved yet, and why?".'],
+  ['a commit that did not finish, one thing left alone', { state: 'error', own_left: [], other_left: [], nested_left: ['apps/x'], reason: 'git was busy' },
+    'The automatic commit after the last reply did not finish (git was busy). 1 thing in the wiki was left alone and is not saved yet. In a new conversation, say "what in my wiki is not saved yet, and why?".'],
+  ['other files stopped, nothing left alone', { state: 'blocked', own_left: [], other_left: ['wiki/A.md', 'wiki/B.md'] },
+    'Everything this conversation edited is committed. 2 other files in the wiki are not committed: the commit check stopped them. In a new conversation, say "commit what the last conversation left".'],
+]
+for (const [what, record, said] of MIXED) {
+  test(`the band says all of what is not saved: ${what}`, async ($, on) => {
+    const clock = world(on, 190_000, {}, { 'session-1': { at: AT(START + 4000), reason: '', ...record } })
+    await $.session.start({ cwd: '/vault', surface: 'desktop', isInteractive: true })
+    await $.turn.complete(reply)
+    await clock.advance(75 * MIN)
+    const { line } = await commitText($)
+    expect(line).toBe(said)
+  })
+}
+
 test('a record from an earlier reply, or none at all, adds nothing to the band', async ($, on) => {
   const clock = world(on, 190_000, {}, { 'session-1': { state: 'committed', at: AT(START - 10 * MIN), own_left: [], other_left: [], reason: '' } })
   await $.session.start({ cwd: '/vault', surface: 'desktop', isInteractive: true })

@@ -109,6 +109,7 @@ case_happy() {
   same "$(cat "$SBX/VERSION" 2>/dev/null)" "$(cat "$PACKAGE_ROOT/VERSION")" "the wiki is on this version"
   local diary="$HOME_DIR/.config/moblee/install-diary.txt"
   has   "$diary" "=== Moblee install finished ===" "the diary records a finish"
+  has   "$diary" "  wiki: $(python3 "$PACKAGE_ROOT/scripts/wiki-place.py" "$SBX" | sed -n 2p)" "and says which wiki it was for, by its mark"
   hasnt "$diary" "NOT COMMITTED" "and does not report a refused commit"
   ( cd "$SBX" && git log -1 --format=%s ) > "$HOME_DIR/last-subject.txt" 2>/dev/null
   has   "$HOME_DIR/last-subject.txt" "moblee: safety layer" "the install committed its own settings"
@@ -406,6 +407,21 @@ case_engine_app() {
   has   "$out" "$MODS_YES_SENTENCE" "and the screen says the band is in place"
 }
 
+# (0.18.4) No Claude at all: said as that, never as a Claude that is too old.
+case_engine_absent() {
+  start engine_absent
+  local was_path="$PATH"
+  PATH="$HOME_DIR/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+  run_install "$HOME_DIR" "$SBX" claude
+  PATH="$was_path"
+  local out="$HOME_DIR/install-output.txt" diary="$HOME_DIR/.config/moblee/install-diary.txt"
+  same  "$RC" "0" "the installer finishes cleanly with no Claude on the Mac"
+  hasnt "$out" "older than the band" "nothing says the Claude there is too old, there being none"
+  has   "$out" "Moblee found no Claude on this Mac" "the screen says no Claude was found"
+  has   "$out" "The next time Moblee updates your wiki after that, it adds the band" "and when the band comes"
+  has   "$diary" "Moblee found no Claude on this Mac" "and the diary says the same"
+}
+
 # Branch three: no Claude on this Mac is new enough. One plain sentence, in the
 # same words on the screen and in the diary, the mods still laid into the wiki,
 # and an install that finishes cleanly — nothing else depends on the band.
@@ -568,9 +584,32 @@ case_gate_frontmatter() {
 }
 
 # --------------------------------------------------------------------------
+# (0.18.4) A wiki already at the chosen place, on a newer Moblee than this one.
+# The installer hands an existing wiki to the updater, or finishes it "from the
+# top" where its own note says an install of it stopped; either way an older
+# Moblee put its own version back over the newer one.
+case_newer() {
+  start newer
+  local note
+  for note in no yes; do
+    SBX="$ROOT/newer/wiki-$note"
+    mkdir -p "$SBX/wiki"
+    printf '# Index\n' > "$SBX/wiki/Index.md"
+    printf '# Rules\n' > "$SBX/CLAUDE.md"
+    printf '99.0.0\n' > "$SBX/VERSION"
+    if [[ "$note" == yes ]]; then printf '%s\n' "$SBX" > "$HOME_DIR/.config/moblee/in-progress"; fi
+    run_install "$HOME_DIR" "$SBX" claude
+    same  "$(cat "$SBX/VERSION")" "99.0.0" "unfinished install on record: $note. The wiki keeps its newer version"
+    same  "$(ls "$SBX" | wc -l | tr -d ' ')" "3" "and nothing is added to it"
+    has   "$HOME_DIR/install-output.txt" "Update the Moblee app on this Mac" "the screen says what to do"
+    has   "$HOME_DIR/install-output.txt" '"why":"wiki-newer"' "the app is told why it stopped"
+    hasnt "$HOME_DIR/install-output.txt" '"step":"done"' "and never that it finished"
+  done
+}
+
 printf '\n  Moblee install test — %s\n  scratch: %s\n' "$(cat "$PACKAGE_ROOT/VERSION")" "$ROOT"
-for c in happy refused skills skills_failed engine_path engine_app engine_none \
-         gate_names gate_csv gate_frontmatter; do
+for c in happy refused skills skills_failed engine_path engine_app engine_none engine_absent \
+         gate_names gate_csv gate_frontmatter newer; do
   if wanted "$c"; then "case_$c"; fi
 done
 

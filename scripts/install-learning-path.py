@@ -55,6 +55,7 @@ def read(p: Path) -> str:
 
 
 def write_atomic(p: Path, text: str) -> None:
+    p = p.resolve()   # the file itself, where it is a link
     tmp = p.with_name(p.name + ".moblee-tmp")
     tmp.write_text(text, encoding="utf-8")
     os.replace(tmp, p)
@@ -249,6 +250,10 @@ def schedule_reminder(vault: Path, script: Path, hour: int | None) -> int:
                 unchanged = plistlib.load(fh) == job
         except Exception:
             unchanged = False
+    if not PLIST.exists():
+        # (0.18.4) the Mac's own notice names bash and never Moblee
+        print("Your Mac may show a notice that \u201cbash\u201d can run in the background.")
+        print("That is the evening reminder about your lesson, and it is meant to be there.")
     if unchanged:
         print(f"evening reminder already scheduled for {hour:02d}:00")
     else:

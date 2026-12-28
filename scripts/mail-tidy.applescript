@@ -7,6 +7,8 @@
 -- Never pass an empty file: Mail stops with "End of file error (-39)". Skip that account.
 -- Prints "<mode> <account>: N of M"; N equal to M means every listed message was found.
 -- From the Moblee Hub recipe "Orient, the morning pass" 1.0.0.
+-- The timeout lines let Mail take up to an hour over one question. AppleScript's own limit is two
+-- minutes, which a very large inbox goes past ("AppleEvent timed out (-1712)").
 on run argv
 	set mode to item 1 of argv
 	set acctName to item 2 of argv
@@ -17,6 +19,7 @@ on run argv
 		if (p as text) is not "" then set end of targetIds to (p as integer)
 	end repeat
 	set done to 0
+	with timeout of 3600 seconds
 	tell application "Mail"
 		set mb to mailbox "INBOX" of account acctName
 		if mode is "news" then
@@ -49,5 +52,6 @@ on run argv
 			error "The first word must be read or news."
 		end if
 	end tell
+	end timeout
 	return mode & " " & acctName & ": " & done & " of " & (count of targetIds)
 end run

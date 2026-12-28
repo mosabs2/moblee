@@ -33,10 +33,12 @@ import datetime
 import json
 import os
 import platform
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
+import textwrap
 import time
 from pathlib import Path
 
@@ -865,23 +867,41 @@ def load_settings() -> dict:
 
 
 def add_deny_rules(rules: list, kind: str = "deny") -> bool:
-    """Add permission rules ('deny' blocks a tool, 'ask' makes Claude ask every time)."""
+    """Add permission rules ('deny' blocks a tool, 'ask' makes Claude ask every time).
+
+    (0.18.4) Written by the safety step's own change_json, as memory search's
+    installer does: a linked file stays a link, a private one stays private,
+    and a change Claude makes in the meantime is kept."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("moblee_install_safety", PACKAGE_ROOT / "safety" / "install-safety.py")
+    safety = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(safety)
+
+    def add(data: dict) -> bool:
+        """Put the missing ones in; whether there were any."""
+        perms = data.setdefault("permissions", {})
+        listed = perms.setdefault(kind, []) if isinstance(perms, dict) else None
+        if not isinstance(listed, list):
+            raise ValueError("permissions is not in the usual shape")
+        missing = [r for r in rules if r not in listed]
+        listed.extend(missing)
+        return bool(missing)
+
     try:
         data = load_settings()
-    except json.JSONDecodeError:
+        if not isinstance(data, dict):
+            raise ValueError("not a settings object")
+        if not add(data):
+            return True
+        backup(SETTINGS)
+        safety.change_json(SETTINGS, add)
+    except safety.ChangedMeanwhile:
+        say("  Claude's settings kept changing while the safety rules were being added, so they were not added.")
+        say("  Quit Claude, then press Try again in Moblee.")
+        return False
+    except (OSError, ValueError):
         say("  ~/.claude/settings.json could not be read, so the safety rules were not added.")
         return False
-    listed = data.setdefault("permissions", {}).setdefault(kind, [])
-    missing = [r for r in rules if r not in listed]
-    if not missing:
-        return True
-    backup(SETTINGS)
-    listed.extend(missing)
-    SETTINGS.parent.mkdir(parents=True, exist_ok=True)
-    new_text = json.dumps(data, indent=2) + "\n"
-    json.loads(new_text)  # prove it parses before anything is written
-    SETTINGS.write_text(new_text)
-    json.loads(SETTINGS.read_text())
     return True
 
 
@@ -1474,6 +1494,36 @@ def vault_path() -> Path | None:
     return None
 
 
+# What the app shows on the card. It keeps 160 characters of a reason, and the
+# sentence below, for Terminal, was cut there in the middle of what to do.
+NEWER_WIKI_CARD = ("This wiki is on a newer Moblee than this Mac. Nothing was added. In the Moblee menu at the "
+                   "top of the screen, choose Check for Updates.")
+
+
+def newer_wiki() -> str | None:
+    """(0.18.4) What to tell the owner when the wiki is on a newer Moblee than
+    this one, put there from another Mac: an item added from here could put
+    this Moblee's older files over the newer ones. None when it is not. Only two
+    plain version numbers are compared, as in scripts/update.sh, which carries
+    the same test."""
+    v = vault_path()
+    try:
+        wiki = (v / "VERSION").read_text(encoding="utf-8").strip() if v is not None else ""
+        pack = (PACKAGE_ROOT / "VERSION").read_text(encoding="utf-8").strip()
+    except (OSError, ValueError):
+        return None
+    plain = re.compile(r"[0-9]{1,3}(\.[0-9]{1,4}){1,3}")
+    if not plain.fullmatch(wiki) or not plain.fullmatch(pack):
+        return None
+    a, b = ([int(n) for n in (x.split(".") + ["0", "0", "0"])[:4]] for x in (wiki, pack))
+    if a <= b:
+        return None
+    return (f"This wiki is on Moblee {wiki}, which is newer than the Moblee on this Mac ({pack}). "
+            "Nothing was added, and nothing in the wiki was changed. "
+            "Update the Moblee app on this Mac: open Moblee and choose Check for Updates… "
+            "in the Moblee menu at the top of the screen.")
+
+
 def check_weekly():
     agent = HOME / "Library" / "LaunchAgents" / "com.moblee.weekly-lint.plist"
     if not agent.exists():
@@ -1789,6 +1839,30 @@ def add_fence_rules(fence_file: Path, rules: list) -> None:
     fence_file.write_text(json.dumps(fence, indent=2) + "\n", encoding="utf-8")
 
 
+# (0.18.4) macOS tells the owner when a job is first set, naming the program the
+# job starts with and never Moblee, which cannot be changed for Apple's own
+# programs. So each item that sets a job says so beforehand: here in Terminal,
+# and in the app, which reads the same words from --list --json.
+JOB_NOTICES = {"weekly": ("bash", "Moblee's Saturday check"),
+               "tidy": ("python3", "Moblee's weekly tidy"),
+               "morning": ("python3", "your morning page"),
+               "recall": ("bash", "Moblee's memory search, refreshing each night"),
+               "lessons": ("bash", "the evening reminder about your lesson")}
+
+
+def job_notice(key: str) -> str:
+    if key not in JOB_NOTICES:
+        return ""
+    program, job = JOB_NOTICES[key]
+    return (f"Your Mac may show a notice that \u201c{program}\u201d can run in the background. "
+            f"That is {job}, and it is meant to be there.")
+
+
+def say_job_notice(key: str) -> None:
+    for line in textwrap.wrap(job_notice(key), 76):
+        say("  " + line)
+
+
 def install_thinking_thing(name: str, title: str, prompt_file: Path, when: list, what: str,
                            rules: list | None = None) -> bool:
     """Lay the thing down with the build skill's scaffold, give it Moblee's own
@@ -1846,6 +1920,7 @@ def install_tidy():
     rule("The weekly tidy")
     say("  After the Saturday check, Claude puts right what can safely be put right and")
     say("  lists the rest for you on one short page. One run a week of your allowance.")
+    say_job_notice("tidy")
     return install_thinking_thing("moblee-tidy", "Weekly tidy", PACKAGE_ROOT / "scripts" / "cadence" / "tidy-prompt.md",
                                   ["--weekday", "6", "--hour", "9", "--minute", "30"],
                                   "The weekly tidy: what the Saturday check found, put right where it safely can be, and the rest listed for the owner.",
@@ -1869,6 +1944,7 @@ def install_morning():
     say("  Each morning, at half past six or the first wake after it, Claude writes you a")
     say("  page: what is on today, what moved, what is waiting, one thing worth doing.")
     say("  One run a day of your allowance.")
+    say_job_notice("morning")
     return install_thinking_thing("moblee-morning", "Morning page", PACKAGE_ROOT / "scripts" / "cadence" / "morning-prompt.md",
                                   ["--hour", "6", "--minute", "30"],
                                   "The morning page: what matters today, from what the wiki holds, written before the owner is up.")
@@ -2017,6 +2093,7 @@ def install_recall():
     say("  wiki closest to it are put in front of Claude before it reads your message,")
     say("  as leads to check. A small model (Ollama, about 300 MB) runs on this Mac for")
     say("  it; nothing leaves the Mac, and the index is a disposable copy outside the wiki.")
+    say_job_notice("recall")
     say("")
     v = vault_path()
     if not v:
@@ -2620,9 +2697,8 @@ def check_hub():
             return None, ("the hub folder points at " + remote + ", not the address the Hub gives; Moblee could "
                           "not reach GitHub just now to ask whether that is the Hub's old address")
         if not now or now.lower() != new.lower():
-            return False, ("the hub folder points somewhere other than the address the Hub itself gives; if GitHub "
-                           "confirms the Hub has moved, choosing this item again points your copy at "
-                           + (address or "it"))
+            return False, ("the hub folder does not point at the address the Hub gives; if the Hub has moved, "
+                           "choose this item again to point it at " + (address or "it"))
         old_address = "; your copy still uses the Hub's old address, which GitHub forwards (choosing this item again updates it)"
     me = hub_me(folder)
     if me is None:
@@ -2931,6 +3007,19 @@ def hub_join(folder: Path, v: Path, name_hint: str | None) -> str | None:
     return mid
 
 
+def hub_sticker_line(folder: Path, mid: str) -> str | None:
+    """(0.18.4) The Hub's members page shows a letter where a member has no
+    picture yet, and the Hub's own join note says how the assistant makes one.
+    Said only when this copy of the Hub has that step and there is none yet."""
+    try:
+        note = (folder / "join" / "JOIN.md").read_text(encoding="utf-8")
+    except (OSError, ValueError):
+        return None
+    if "sticker" not in note.lower() or (folder / "app" / "stickers" / f"{mid}.svg").exists():
+        return None
+    return "  Say 'make my sticker' to your assistant for a picture of your own on the Hub's members page."
+
+
 def hub_safety():
     """(0.17.0) scripts/hub-safety.py, which keeps the private words, the
     copy's own git identity, the check before every send and the record of the
@@ -3100,6 +3189,9 @@ def install_hub():
     patcher = PACKAGE_ROOT / "scripts" / "patch-claude-md.py"
     run([sys.executable, str(patcher), "--blocks-only", "--vault", str(v)], timeout=120)
     say(f"  You are in the Hub as {mid}. Say 'open the hub' or 'check the hub' to your assistant.")
+    sticker = hub_sticker_line(folder, mid)
+    if sticker:
+        say(sticker)
     return True
 
 
@@ -3716,7 +3808,7 @@ def _save_state(status: dict, results: list, checked, extra: dict) -> None:
 # the parts the installer always puts in, as the owner knows them. Each says what
 # it is for and, where there is one, what to say to the assistant to use it.
 # `open` names a part the app can open itself. These are not on the checklist:
-# a part that is missing is put back by the app's Repair, which runs the updater.
+# a part that is missing is put back by the app's Put back, which runs the updater.
 CORE_PARTS = [
     {"key": "guard", "title": "The safety guard",
      "what": "Stops your assistant deleting or overwriting your files.", "say": "", "open": ""},
@@ -4068,7 +4160,9 @@ def main() -> int:
                            "steps": CLICKS.get(it.key, []),
                            # (0.17.0) works with any assistant, and the owner's own steps after a Terminal window
                            "any_assistant": it.key in EVERY_ASSISTANT, "owner_steps": OWNER_STEPS.get(it.key, []),
-                           "new": is_new(it.key)}
+                           "new": is_new(it.key),
+                           # (0.18.4) what the Mac's own notice about its job will say
+                           "notice": job_notice(it.key)}
                           for it in items], indent=2))
         return 0
     if args.list:
@@ -4136,6 +4230,19 @@ def main() -> int:
         say(f"\nThe result is saved at {path}")
         # "cannot see" is not a failure: only something seen to be broken is
         return 0 if all(ok is not False for _, ok, _ in results) else 1
+
+    # (0.18.4) Every item starts here, so this is asked once, for all of them,
+    # before anything is written.
+    why = newer_wiki()
+    if why is not None:
+        say("")
+        say(why)
+        named = {k.strip() for k in (args.only or "").split(",")}
+        for it in items:
+            if it.key in named:
+                emit(it.key, "fail", detail=NEWER_WIKI_CARD)
+        emit("done", "ok", restart=False)
+        return 1
 
     # so skills and the owner's Claude can find the pack to point back at it
     CONFIG_DIR.mkdir(parents=True, exist_ok=True)

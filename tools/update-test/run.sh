@@ -121,6 +121,7 @@ case_happy() {
   same "$rc" "0" "the updater exits cleanly"
   same "$(cat "$SBX/VERSION")" "$(cat "$PACKAGE_ROOT/VERSION")" "the wiki is on the new version"
   has   "$HOME_DIR/.config/moblee/install-diary.txt" "=== Moblee update finished ===" "the diary records a finish"
+  has   "$HOME_DIR/.config/moblee/install-diary.txt" "  wiki: $(python3 "$PACKAGE_ROOT/scripts/wiki-place.py" "$SBX" | sed -n 2p)" "and says which wiki it was for, by its mark"
   hasnt "$HOME_DIR/.config/moblee/install-diary.txt" "NOT COMMITTED" "and does not report a refused commit"
   ( cd "$SBX" && git log -1 --format=%s ) | tee "$HOME_DIR/last-subject.txt" >/dev/null
   has   "$HOME_DIR/last-subject.txt" "moblee: updated" "the update committed itself"
@@ -163,6 +164,11 @@ case_refused() {
   has   "$HOME_DIR/update-output.txt" "closing commit was refused" "the screen says so too"
   local staged; staged=$(cd "$SBX" && git diff --cached --name-only | wc -l | tr -d ' ')
   if [[ "$staged" -gt 0 ]]; then ok "the work is staged, not lost ($staged files)"; else bad "nothing staged"; fi
+  # (0.18.4) not saved, so not said to be on the new version, on the disk or in
+  # what the next save after a reply would take in
+  same "$(cat "$SBX/VERSION")" "$(cat "$FIXTURES/old-wiki/VERSION")" "the wiki does not say it is on the new version"
+  same "$(cd "$SBX" && git status --porcelain -- VERSION | wc -l | tr -d ' ')" "0" "and its version is not left for another save to take in"
+  hasnt "$HOME_DIR/update-output.txt" "  Updated to" "nor does the screen"
 }
 
 # --------------------------------------------------------------------------
@@ -215,6 +221,17 @@ case_dashboard_kept() {
   has "$SBX/dashboard/settings.json" "read_aloud" "and so does the dashboard's settings file"
   has "$HOME_DIR/update-output.txt" "kept your own dashboard/dashboard-charts.json" "and the run says so"
   isfile "$SBX/dashboard/server.py" "while the dashboard's own code is still refreshed"
+  # (0.18.4) and through an update that stops while it copies the dashboard: a
+  # file of it cannot be written, then can
+  printf 'an older one\n' > "$SBX/dashboard/server.py"
+  chflags uchg "$SBX/dashboard/server.py"
+  run_update "$HOME_DIR" "$SBX"; local stopped=$RC
+  chflags nouchg "$SBX/dashboard/server.py"
+  if [[ $stopped -ne 0 ]]; then ok "a dashboard file that cannot be written stops the update"; else bad "a dashboard file that cannot be written stops the update"; fi
+  has "$SBX/dashboard/dashboard-charts.json" "A chart of my own" "and the owner's chart list is as it was"
+  run_update "$HOME_DIR" "$SBX"
+  has "$SBX/dashboard/dashboard-charts.json" "A chart of my own" "and still is after the update that finishes the job"
+  if cmp -s "$PACKAGE_ROOT/dashboard/server.py" "$SBX/dashboard/server.py"; then ok "which refreshes the file that would not copy"; else bad "which refreshes the file that would not copy"; fi
 }
 
 # --------------------------------------------------------------------------
@@ -589,12 +606,49 @@ case_owners_uncommitted() {
 case_staged_leftovers() {
   start staged_leftovers
   make_wiki "$HOME_DIR" "$SBX"
-  printf '\nStaged by an earlier update whose commit was refused.\n' >> "$SBX/CLAUDE.md"
+  # (0.18.4) what a refused update leaves in the rules file is what the patcher
+  # writes there, and no more: the owner's own words, staged, are the owner's
+  HOME="$HOME_DIR" python3 "$PACKAGE_ROOT/scripts/patch-claude-md.py" --vault "$SBX" > /dev/null 2>&1
   ( cd "$SBX" && git add -- CLAUDE.md ) >/dev/null 2>&1
+  if ( cd "$SBX" && git diff --cached --quiet -- CLAUDE.md ); then bad "the patcher changed nothing, so there is nothing to try"; fi
   run_update "$HOME_DIR" "$SBX"
   ( cd "$SBX" && git show --name-only --format= HEAD ) > "$HOME_DIR/committed.txt"
   has "$HOME_DIR/committed.txt" "CLAUDE.md" "a rules file left staged by a refused update is committed this time"
   hasnt "$HOME_DIR/update-output.txt" "CLAUDE.md held changes of yours" "and is not called the owner's"
+  start staged_owners
+  make_wiki "$HOME_DIR" "$SBX"
+  mkdir -p "$SBX/scripts"
+  printf '\nAlways call me by my first name.\n' >> "$SBX/CLAUDE.md"
+  printf 'mine\n' > "$SBX/scripts/my plan.py"
+  ( cd "$SBX" && git add -A ) >/dev/null 2>&1
+  run_update "$HOME_DIR" "$SBX"
+  has "$HOME_DIR/update-output.txt" "CLAUDE.md held changes of yours" "the owner's own words, staged and not saved, are named"
+  has "$HOME_DIR/update-output.txt" "scripts/my plan.py held changes of yours" "and a script of theirs"
+  ( cd "$SBX" && git log -p --format=%s ) > "$HOME_DIR/history.txt"
+  hasnt "$HOME_DIR/history.txt" "Always call me by my first name" "neither is in Moblee's save"
+  hasnt "$HOME_DIR/history.txt" "my plan.py" "nor by its name"
+  same "$(cat "$SBX/VERSION")" "$(cat "$PACKAGE_ROOT/VERSION")" "and the update is finished"
+}
+
+# --------------------------------------------------------------------------
+# (0.18.4) Pages kept in a folder elsewhere, with a link to it in the wiki: this
+# history cannot hold them, and the update finishes all the same. The rules
+# file, a link too, stays one.
+case_linked() {
+  start linked
+  make_wiki "$HOME_DIR" "$SBX"
+  mkdir -p "$SBX/wiki/Wiki Operations"
+  mv "$SBX/wiki/Wiki Operations" "$ROOT/linked/pages"
+  ln -s "$ROOT/linked/pages" "$SBX/wiki/Wiki Operations"
+  mv "$SBX/CLAUDE.md" "$ROOT/linked/rules.md"
+  ln -s "$ROOT/linked/rules.md" "$SBX/CLAUDE.md"
+  ( cd "$SBX" && git add -A && git commit -qm "kept elsewhere" ) >/dev/null 2>&1
+  run_update "$HOME_DIR" "$SBX"
+  same "$(cat "$SBX/VERSION")" "$(cat "$PACKAGE_ROOT/VERSION")" "a wiki whose pages are kept through a link is brought up to date"
+  hasnt "$HOME_DIR/update-output.txt" "One thing is not finished" "and the update says it is finished"
+  has "$HOME_DIR/update-output.txt" "wiki/Wiki Operations/ is a link to a folder kept somewhere else" "the pages kept elsewhere are named"
+  if [[ -L "$SBX/CLAUDE.md" ]]; then ok "a rules file that is a link stays one"; else bad "the link to the rules file was replaced by a plain file"; fi
+  has "$ROOT/linked/rules.md" "never deletes, empties or discards" "and the file it leads to has the new rules"
 }
 
 # --------------------------------------------------------------------------
@@ -944,7 +998,193 @@ case_old_job() {
   hasnt "$HOME_DIR/update-output.txt" "pinned Tide Times" "and has no old job left to pin"
 }
 
-for c in happy refused extras dashboard_kept recall_refreshed owners_pages partly backups index protected twice shrink owners_words gitignore name_clash owners_uncommitted staged_leftovers clash_keeps_safety second_mac chatgpt_memory saving moved_out old_job; do
+# --------------------------------------------------------------------------
+# (0.18.4) A wiki kept in step between two Macs, brought up to date on the
+# other one, and an older Moblee run on this one. Until 0.18.4 the older one put
+# its own scripts, dashboard and VERSION back over the newer ones and committed
+# that. The owner names a different assistant too, which must not be taken in.
+case_newer() {
+  start newer
+  make_wiki "$HOME_DIR" "$SBX"
+  printf '99.0.0\n' > "$SBX/VERSION"
+  printf '# a newer tool\n' > "$SBX/scripts/lint-v2.py"
+  ( cd "$SBX" && git add -A && git commit -qm "the wiki as a newer Moblee left it" ) >/dev/null 2>&1
+  local first; first=$(cd "$SBX" && git rev-parse HEAD)
+  run_update "$HOME_DIR" "$SBX" --assistant both --progress
+  local diary="$HOME_DIR/.config/moblee/install-diary.txt" out="$HOME_DIR/update-output.txt"
+  same  "$(cat "$SBX/VERSION")" "99.0.0" "the wiki keeps its newer version number"
+  has   "$SBX/scripts/lint-v2.py" "a newer tool" "and its newer scripts"
+  same  "$(cd "$SBX" && git rev-parse HEAD)" "$first" "nothing is committed"
+  same  "$(cd "$SBX" && git status --porcelain | wc -l | tr -d ' ')" "0" "and nothing in the wiki is changed"
+  has   "$out" "Update the Moblee app on this Mac" "the screen says what to do"
+  has   "$out" '"why":"wiki-newer"' "the app is told it stopped, and why"
+  hasnt "$out" '"step":"done"' "and never that it finished"
+  has   "$diary" "=== Moblee update not started ===" "the diary says no update started"
+  hasnt "$diary" "=== Moblee update begins ===" "so the check-up goes on speaking of the last one that did"
+  if [[ -e "$HOME_DIR/.config/moblee/assistant" ]]; then bad "the choice of assistant is left as it was"; else ok "the choice of assistant is left as it was"; fi
+}
+
+# --------------------------------------------------------------------------
+# (0.18.4) A lock file left behind by a git command that stopped part-way. Every
+# `git add` failed in silence, "nothing staged" read as "nothing new to commit",
+# and the diary, the app and the check-up all said the update had finished with
+# none of it in the history. Then the next update took the rules file, changed
+# by Moblee and never saved, for the owner's own work.
+case_locked() {
+  start locked
+  make_wiki "$HOME_DIR" "$SBX"
+  local first; first=$(cd "$SBX" && git rev-parse HEAD)
+  touch -t 202601010000 "$SBX/.git/index.lock"
+  run_update "$HOME_DIR" "$SBX" --progress
+  local diary="$HOME_DIR/.config/moblee/install-diary.txt" out="$HOME_DIR/update-output.txt"
+  same  "$(cd "$SBX" && git rev-parse HEAD)" "$first" "nothing could be saved"
+  has   "$diary" "NOT COMMITTED" "the diary says the update is not committed"
+  has   "$diary" "NOT MADE: an earlier save stopped part-way" "and why"
+  hasnt "$diary" "finish: done" "and does not mark the closing step done"
+  has   "$out" '"step":"finish","state":"needs-commit"' "the app is told so"
+  hasnt "$out" '"step":"done","state":"ok"' "and is not told it finished"
+  has   "$out" "could not be saved in the wiki's history" "the screen says so too"
+  hasnt "$out" "nothing new to commit" "and not that there was nothing to save"
+  isfile "$SBX/.git/index.lock" "the lock file is left where it was"
+  # put right as the field guide says (F49): moved aside, and the update run again
+  mv "$SBX/.git/index.lock" "$SBX/.git/index.lock.old"
+  run_update "$HOME_DIR" "$SBX" --progress
+  hasnt "$out" "CLAUDE.md held changes of yours" "the next update does not call Moblee's own change to the rules file the owner's"
+  ( cd "$SBX" && git log -1 --name-only --format=%s ) > "$HOME_DIR/committed.txt"
+  has   "$HOME_DIR/committed.txt" "moblee: updated" "and saves the update"
+  has   "$HOME_DIR/committed.txt" "CLAUDE.md" "with the rules file in it"
+  has   "$HOME_DIR/committed.txt" "scripts/orient-extras.sh" "and the owner's extras file it had laid down"
+  same  "$(cd "$SBX" && git status --porcelain | wc -l | tr -d ' ')" "0" \
+        "and leaves nothing it had written unsaved, in the pages either"
+}
+
+# --------------------------------------------------------------------------
+# (0.18.4) A history not on a branch: a commit made then is lost when the wiki
+# goes back to its branch, so none is made, and that is said.
+case_detached() {
+  start detached
+  make_wiki "$HOME_DIR" "$SBX"
+  ( cd "$SBX" && git checkout -q --detach ) >/dev/null 2>&1
+  local first; first=$(cd "$SBX" && git rev-parse HEAD)
+  run_update "$HOME_DIR" "$SBX" --progress
+  same  "$(cd "$SBX" && git rev-parse HEAD)" "$first" "no save is made where it would be lost"
+  same  "$(cd "$SBX" && git diff --cached --name-only | wc -l | tr -d ' ')" "0" "and nothing is staged"
+  has   "$HOME_DIR/.config/moblee/install-diary.txt" "the history is away from its main line" "the diary says why"
+  has   "$HOME_DIR/update-output.txt" '"step":"done","state":"needs-commit"' "and the app is told it is not saved"
+}
+
+# --------------------------------------------------------------------------
+# (0.18.4) The power goes part-way through an update, after the rules file was
+# brought up to date. What an update had changed was noted only at its end, so
+# the next one took all of that for the owner's own unsaved work, for good. The
+# owner has work of their own unsaved as well, which must stay theirs.
+case_killed() {
+  start killed
+  make_wiki "$HOME_DIR" "$SBX" old-wiki-0.9.3
+  printf 'print("mine")\n' > "$SBX/scripts/mine.py"
+  local out="$HOME_DIR/killed-output.txt" waited=0
+  touch "$out"
+  ( cd "$PACKAGE_ROOT" && HOME="$HOME_DIR" exec bash scripts/update.sh "$SBX" --progress ) < /dev/null >> "$out" 2>&1 &
+  local pid=$!
+  while ! grep -q '"step":"pages","state":"start"' "$out" && kill -0 "$pid" 2>/dev/null && [[ $waited -lt 1200 ]]; do
+    sleep 0.1; waited=$((waited+1))
+  done
+  kill -9 "$pid" 2>/dev/null; wait "$pid" 2>/dev/null
+  sleep 2   # whatever it had started ends by itself
+  hasnt "$out" '"step":"done"' "the update was stopped before its end"
+  ( cd "$SBX" && git status --porcelain ) > "$HOME_DIR/left.txt"
+  has   "$HOME_DIR/left.txt" " CLAUDE.md" "with the rules file changed and not saved"
+  run_update "$HOME_DIR" "$SBX"
+  hasnt "$HOME_DIR/update-output.txt" "CLAUDE.md held changes of yours" "the next update does not call that the owner's"
+  hasnt "$HOME_DIR/update-output.txt" "orient-extras.sh held changes of yours" "nor the extras file it had laid down"
+  has   "$HOME_DIR/update-output.txt" "scripts/mine.py held changes of yours" "it does say so of the owner's own script"
+  # a page written to in the moment before the power went is a page like any
+  # other: the save after a reply takes it in
+  same  "$(cd "$SBX" && git status --porcelain | grep -v ' "*wiki/')" "?? scripts/mine.py" "and saves everything but that"
+}
+
+# --------------------------------------------------------------------------
+# (0.18.4) One wiki on two Macs, kept in step by sync, with a history on each.
+# The other Mac updated first, and what it did arrived here as unsaved changes.
+# The pages are taken in by the save after a reply; the rules file and the
+# extras file were then called the owner's on this Mac, and never saved.
+case_by_sync() {
+  start by_sync
+  make_wiki "$HOME_DIR" "$SBX" old-wiki-0.9.3
+  local other="$ROOT/by_sync/other-mac"
+  mkdir -p "$other/home/.config/moblee"
+  cp -R "$SBX" "$other/wiki"
+  run_update "$other/home" "$other/wiki"
+  rsync -a --exclude .git "$other/wiki/" "$SBX/"
+  ( cd "$SBX" && git add -A -- wiki "Daily Notes" .moblee VERSION && git commit -qm "saved automatically: what arrived" ) >/dev/null 2>&1
+  ( cd "$SBX" && git status --porcelain ) > "$HOME_DIR/arrived.txt"
+  has   "$HOME_DIR/arrived.txt" " CLAUDE.md" "the other Mac's rules file arrives here unsaved"
+  has   "$HOME_DIR/arrived.txt" "orient-extras.sh" "and so does the extras file"
+  run_update "$HOME_DIR" "$SBX"
+  hasnt "$HOME_DIR/update-output.txt" "held changes of yours" "the update here calls neither the owner's"
+  same  "$(cd "$SBX" && git status --porcelain | wc -l | tr -d ' ')" "0" "and saves them both"
+  # one line of the owner's, written on the other Mac, makes it theirs
+  start by_sync_owner
+  make_wiki "$HOME_DIR" "$SBX" old-wiki-0.9.3
+  rsync -a --exclude .git "$other/wiki/" "$SBX/"
+  printf '\nA rule of my own, from the other Mac.\n' >> "$SBX/CLAUDE.md"
+  ( cd "$SBX" && git add -A -- wiki "Daily Notes" .moblee VERSION && git commit -qm "saved automatically: what arrived" ) >/dev/null 2>&1
+  run_update "$HOME_DIR" "$SBX"
+  has   "$HOME_DIR/update-output.txt" "CLAUDE.md held changes of yours" "with a line of the owner's in it, it is theirs"
+  has   "$SBX/CLAUDE.md" "A rule of my own, from the other Mac." "and is as they left it"
+}
+
+# --------------------------------------------------------------------------
+# (0.18.4) The Mail Pass page is added only where there is none, so an owner who
+# had it never got newer wording; and it holds the owner's answers, so it is
+# never replaced. The page is laid down here in its 0.18.3 words, by putting
+# them back into the page this pack ships.
+case_mail_pass() {
+  start mail_pass
+  make_wiki "$HOME_DIR" "$SBX"
+  local page="$SBX/wiki/Wiki Operations/Mail Pass.md" shipped="$PACKAGE_ROOT/vault-template/wiki/Wiki Operations/Mail Pass.md"
+  python3 "$FIXTURES/mail-pass-0183.py" "$shipped" "$page"
+  printf '\n- My own answer: leave everything from the school unread.\n' >> "$page"
+  cp "$page" "$HOME_DIR/page-before.md"
+  ( cd "$SBX" && git add -A && git commit -qm "the owner's mail pass" ) >/dev/null 2>&1
+  has "$page" "A Gmail move times out" "the page starts in its older words"
+  run_update "$HOME_DIR" "$SBX"
+  hasnt "$page" "- **A Gmail move times out**" "wording that is still Moblee's own is brought up to date"
+  has   "$page" "Marking read or a Gmail move times out" "to what this Moblee says"
+  cp "$shipped" "$HOME_DIR/page-wanted.md"
+  printf '\n- My own answer: leave everything from the school unread.\n' >> "$HOME_DIR/page-wanted.md"
+  if cmp -s "$page" "$HOME_DIR/page-wanted.md"; then ok "and nothing else on the page is changed, the owner's answer included"
+  else bad "and nothing else on the page is changed, the owner's answer included"; fi
+  if find "$HOME_DIR/.config/moblee/backups" -name 'Mail Pass.md' -exec cmp -s {} "$HOME_DIR/page-before.md" \; -print | grep -q .; then
+    ok "the page as it was is kept"; else bad "the page as it was is kept"; fi
+  ( cd "$SBX" && git log -1 --name-only --format=%s -- "wiki/Wiki Operations/Mail Pass.md" ) > "$HOME_DIR/mail-commit.txt"
+  has   "$HOME_DIR/mail-commit.txt" "moblee: updated" "and the change is in the update's own save"
+  cp "$page" "$HOME_DIR/page-after.md"
+  run_update "$HOME_DIR" "$SBX"
+  if cmp -s "$page" "$HOME_DIR/page-after.md"; then ok "a second update changes nothing on it"; else bad "a second update changes nothing on it"; fi
+
+  # a line the owner has edited, and a page with their work not yet saved
+  start mail_pass_edited
+  make_wiki "$HOME_DIR" "$SBX"
+  page="$SBX/wiki/Wiki Operations/Mail Pass.md"
+  python3 "$FIXTURES/mail-pass-0183.py" "$shipped" "$page" "Gmail accounts in Mail are slow." "Mine is slow on Mondays."
+  ( cd "$SBX" && git add -A && git commit -qm "the owner's mail pass" ) >/dev/null 2>&1
+  run_update "$HOME_DIR" "$SBX"
+  has   "$page" "Mine is slow on Mondays." "a line the owner has edited is left alone"
+  has   "$page" "Run it in the background and wait for it" "while the others are brought up to date"
+  start mail_pass_unsaved
+  make_wiki "$HOME_DIR" "$SBX"
+  page="$SBX/wiki/Wiki Operations/Mail Pass.md"
+  python3 "$FIXTURES/mail-pass-0183.py" "$shipped" "$page"
+  ( cd "$SBX" && git add -A && git commit -qm "the owner's mail pass" ) >/dev/null 2>&1
+  printf '\nhalf an answer\n' >> "$page"
+  cp "$page" "$HOME_DIR/page-before.md"
+  run_update "$HOME_DIR" "$SBX"
+  if cmp -s "$page" "$HOME_DIR/page-before.md"; then ok "a page with work of the owner's not yet saved is left as it is"
+  else bad "a page with work of the owner's not yet saved is left as it is"; fi
+}
+
+for c in happy refused extras dashboard_kept recall_refreshed owners_pages partly backups index protected twice shrink owners_words gitignore name_clash owners_uncommitted staged_leftovers linked clash_keeps_safety second_mac chatgpt_memory saving moved_out old_job newer locked detached killed by_sync mail_pass; do
   wanted "$c" && "case_$c"
 done
 

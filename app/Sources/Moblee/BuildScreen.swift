@@ -19,7 +19,8 @@ struct BuildScreen: View {
     static let rowsId = "build-list"
 
     var body: some View {
-        MacScreen(headline: Self.sentence(install.phase, items: install.items),
+        let said = LongSentence.split(Self.sentence(install.phase, items: install.items))
+        return MacScreen(headline: said.headline, lead: said.lead,
                   speech: Self.speech(install),
                   buttons: buttons, growsWindow: true) {
             VStack(spacing: Room.of(12, scale)) {
@@ -55,6 +56,10 @@ struct BuildScreen: View {
     private var buttons: [ScreenButton] {
         switch install.phase {
         case .idle, .running: return []
+        case .failed(why: "wiki-newer"):
+            // (0.18.4) Trying again changes nothing until the app is updated.
+            return [ScreenButton(id: "try-again", title: "Try again", kind: .secondary, action: act),
+                    ScreenButton(id: "main-button", title: HomeScreen.updateMobleeTitle, kind: .main) { HomeScreen.updateMoblee() }]
         case .failed(let why):
             return [ScreenButton(id: "show-details", title: Self.showDetails, kind: .secondary) { install.showDiary() },
                     ScreenButton(id: "main-button", title: why == "place-taken" ? "Change the name" : "Try again",
@@ -82,6 +87,7 @@ struct BuildScreen: View {
     static func buttonTitles(_ phase: InstallRun.Phase) -> [String] {
         switch phase {
         case .idle, .running: return []
+        case .failed(why: "wiki-newer"): return ["Try again", HomeScreen.updateMobleeTitle]
         case .failed(let why): return [showDetails, why == "place-taken" ? "Change the name" : "Try again"]
         case .finished: return ["Next"]
         case .needsCommit: return [HomeScreen.copyAndOpen("your assistant"), "Next"]
@@ -133,6 +139,8 @@ struct BuildScreen: View {
             // marked Done: what is done is kept, and Try again goes on from it.
             case "safety-layer": return "The safety guard could not switch on, so the build stopped part-way. Press Try again to finish it."
             case "no-pack", "pack-copy": return "This copy of Moblee is incomplete. Download it again."
+            // (0.18.4) install.sh stops before touching a wiki a newer Moblee has updated
+            case "wiki-newer": return HomeScreen.wikiNewerStopped
             default: return "Something stopped the build part-way. Press Try again to finish it."
             }
         }

@@ -31,7 +31,7 @@ One exception to `git add .`: when the commit is not an ingest, and a file is si
 
 **Claude in Cowork.** Two platform constraints block full autonomy today. The workspace bash mount uses a bindfs FUSE filesystem that blocks the `unlink` syscall, and git relies on unlinking `.git/index.lock` after every operation, even a read-only `git status`; attempting git in the sandbox leaves stale lock files behind. Terminal is also granted at tier "click" under Anthropic's app policy, so computer-use cannot type into it either.
 
-The workable mechanism is the **clipboard handoff**. Claude composes the full git command, including any stale-lock cleanup (`rm -f .git/index.lock .git/index.lock.stale`) if an earlier sandbox attempt left files behind, writes it to the owner's clipboard with `mcp__computer-use__write_clipboard` (which needs `clipboardWrite: true` in the `request_access` call), brings Terminal forward with `open_application` if needed, and asks the owner to paste and press Return. Two keystrokes, with nothing to remember.
+The workable mechanism is the **clipboard handoff**. Claude composes the full git command, including, if an earlier sandbox attempt left a stale lock behind and nothing else is using the wiki, moving it aside (`mv .git/index.lock .git/index.lock.old`), writes it to the owner's clipboard with `mcp__computer-use__write_clipboard` (which needs `clipboardWrite: true` in the `request_access` call), brings Terminal forward with `open_application` if needed, and asks the owner to paste and press Return. Two keystrokes, with nothing to remember.
 
 A Cowork session that cannot commit leaves its work unsaved and notes what it changed in its `wiki/log.md` entry, which is the audit trail. It does not stay unsaved: the end-of-reply save below picks it up, as changes found in the wiki, at the end of the next reply in any conversation. Some owners also have a `vault` shell function installed on their machine, which commits everything accumulated at the start of their next Claude Code session.
 
@@ -41,12 +41,13 @@ From v0.10.0 the wiki has a second way of being saved, and it needs nobody to as
 
 **This is a backstop, not a replacement for the commits above.** The assistant still saves each piece of work itself, under its own description, because that is the message the owner reads months later. The end-of-reply save only catches what is left over. That matters most when the owner walks away mid-task: without it, their next message in that conversation has to be "save everything", which is the dearest message of the day, because the assistant re-reads the whole conversation before it can do anything.
 
-The commit gate runs on it exactly as on any other save. When the gate stops a part, every file in that part is offered again on its own, so one unhappy file cannot hold back the rest. The files the gate still stops are left unsaved and named in the record. The save never pushes, never deletes and never gets round the gate.
+The commit gate runs on it exactly as on any other save. When the gate stops a part, the part is offered again in halves until the unhappy file is found, so it cannot hold back the rest. The files the gate still stops are left unsaved and named in the record. The save never pushes, never deletes and never gets round the gate.
 
-**What it leaves alone, and names in the record instead.** Three things, and none of them is a fault:
+**What it leaves alone, and names in the record instead.** Four things:
 
 - **The owner's own uncommitted work**, which is this hook's business to leave: the rules file, `AGENTS.md`, `.gitignore`, and anything in `scripts/`, `dashboard/` or `.claude/`. It is left for the owner's own next commit, exactly as `scripts/update.sh` leaves it, and for the same reason: an update can print "nothing of yours was committed" and a reply can end seconds later, and the two must not contradict each other.
 - **A file somebody has staged and changed again since.** Naming a path in a commit takes what is on the disk, which would throw away the snapshot they staged on purpose.
+- **A folder with a history (a `.git`) of its own.** Git would record it as a bare pointer with none of its files, so it is left out and named in `nested_left`. Your own `git add .` can make that pointer too: before adding such a folder, ask the owner whether its files should be in the wiki's history, or whether the folder should live outside the wiki.
 - **The whole wiki while its history is not on a branch** (git's detached HEAD — an older version of a page being looked at, a bisect). A save made then belongs to no branch and is gone from the wiki the moment it goes back to one.
 
 **Nobody is told any of this by itself.** The hook's own output goes nowhere, and nothing puts the record into the next reply. So the record is the thing to read, and reading it is the assistant's job:
@@ -58,7 +59,7 @@ Read it, and say plainly what is in it. Never let the owner believe work was sav
 
 Where the record is kept:
 
-- `~/.config/moblee/state/turn-end-commit.json` — one record per conversation: what was saved, what the gate stopped (`own_left`, `other_left`), what was left for the owner's own commit (`yours_left`, `staged_left`). Kept for 30 days.
+- `~/.config/moblee/state/turn-end-commit.json` — one record per conversation (and, on a Mac with two wikis, one for each wiki; `wiki` says which): what was saved, what the gate stopped (`own_left`, `other_left`, each with its reason in `left_reasons`), what was left for the owner's own commit (`yours_left`), and what is not saved yet and needs a look (`staged_left`, `nested_left`, and `markers`, the folders the history holds only as a pointer). `git_refused` names the files that git itself would not take, for a reason that is not the gate's, and `gate_crashed` the ones the gate failed on without judging them; `trouble` says `disk` when the disk was full, and `history` or `index` when git could not read its own files (field guide F77). Kept for 30 days.
 - `~/.config/moblee/logs/turn-end-commit.log` — one line per run.
 
 **A leftover `index.lock`.** While `.git/index.lock` sits in the wiki, nothing can be saved at all — not this hook, not your own commits — and nothing in git ever clears it. The hook does not clear it either: it records that it found one, and the check-up tells the owner (field guide F49). Clearing it is a person's decision, because a lock that really does belong to a running git command must not be taken away behind its back. So: make sure nothing else is using the wiki, then move the file aside — `mv .git/index.lock .git/index.lock.old` — rather than deleting it, and try the commit again.

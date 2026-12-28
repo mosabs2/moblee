@@ -39,17 +39,19 @@ The first time a script talks to Mail, macOS asks whether the assistant's app ma
 
 ## The steps
 
-1. **List.** `osascript scripts/mail-list-unread.applescript > "<scratch folder>/unread.txt"`. Each line is account, id, sender, subject and date, separated by tabs, and the end has one `# account: N unread; mailboxes: ...` line per account. It changes nothing. Use the session's scratch folder, never the wiki.
+1. **List.** `osascript scripts/mail-list-unread.applescript > "<scratch folder>/unread.txt"`. Each line is account, id, sender, subject and date, separated by tabs, and the end has one `# account: N unread; mailboxes: ...` line per account. It changes nothing. Use the session's scratch folder, never the wiki. Run it in the background and wait for it: a very large inbox can take many minutes, and the assistant's own limit on a command is shorter than that.
 2. **Sort only what is new.** Anything still unread from an earlier pass was left unread on purpose. Sort only what arrived since the last pass, unless the owner asks for a full re-sort.
 3. **Write the ids.** For each account, one file of ids to mark read and one of ids to file as news, one id per line, in the scratch folder. Never pass an empty file (the script stops with `End of file error`); skip that account instead.
-4. **Act.** Mark read: `osascript scripts/mail-tidy.applescript read "<account>" none "<file>"`. News: `osascript scripts/mail-tidy.applescript news "<account>" "News" "<file>"`, which makes the mailbox first if the account has none. Each prints `read <account>: N of M`; N should equal M. Write account names exactly as the list prints them, in quotes. At most four `osascript` calls in one command.
+4. **Act.** Mark read: `osascript scripts/mail-tidy.applescript read "<account>" none "<file>"`. News: `osascript scripts/mail-tidy.applescript news "<account>" "News" "<file>"`, which makes the mailbox first if the account has none. Each prints `read <account>: N of M`; N should equal M. Write account names exactly as the list prints them, in quotes. At most four `osascript` calls in one command, and in the background when the lists are long.
 5. **Report** one line, `Unread N (was M): people P, money Q, action R`, then the action items, one short line each, and add them to the top of today's Plan.
 
 **The first pass is different:** show the owner the counts per group and per account, and every message that would stay unread as action, and act only on their yes. After that the pass runs at every orient without asking.
 
 ## When it breaks
 
-- **A Gmail move times out** ("AppleEvent timed out"). Gmail accounts in Mail are slow. Run the same command again: it only acts on messages still unread in the inbox.
+- **The list stops with "AppleEvent timed out (-1712)"**, usually as an `# <account>: ERROR` line. Mail was asked for the unread messages of a very large inbox and did not answer in time. The scripts wait up to an hour for each answer, so if it still times out, Mail is probably still loading the account: leave Mail open, look at Window, Activity in Mail, and try again the next day.
+- **Marking read or a Gmail move times out** ("AppleEvent timed out"). Gmail accounts in Mail are slow, and slower while an account is still loading. Put 50 ids in a file at a time, and run the same command again: it is safe to repeat, because marking a read message read changes nothing and a moved one is no longer in the inbox.
+- **`Can't get id of {message … of mailbox "[Gmail]/All Mail" …}`.** Gmail keeps every message in All Mail and the inbox only points at them, so asking Mail for the ids of the whole list in one go fails. The list script reads the messages one at a time for this reason; do not rewrite it to go faster.
 - **`End of file error (-39)`.** The id file was empty. Skip that account.
 - **`Can't get account "…" (-1728)`.** The account name is wrong or was renamed. List again and copy the name exactly as printed.
 - **An account is missing from the list.** Mail lists only accounts switched on in its settings. If an account shows `ERROR`, open Mail, let it finish syncing, and list again.

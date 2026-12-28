@@ -16,7 +16,7 @@ Choose **The Moblee Hub** in the Moblee app, or tell your assistant you want to 
 2. Wait while it knocks at the Hub's door. The door is a public page, so the knock carries your GitHub name and nothing else. The keeper lets you in with one approval, and the window accepts the invitation by itself. This can take a while, depending on the keeper; you can close the window and choose the item again later.
 3. Say the name the group calls you, agree a short id, and type the words that must never leave your Mac in anything you share: your surname, your family's names, the names of a coach, doctor or friend in your wiki. Those words stay on your Mac.
 
-Then the window says you are in. Your wiki's history and Obsidian both leave the `hub/` folder alone, and your wiki's rules gain a short section about the Hub.
+Then the window says you are in, and that you can say "make my sticker" to your assistant for a picture of your own on the Hub's members page. Your wiki's history and Obsidian both leave the `hub/` folder alone, and your wiki's rules gain a short section about the Hub.
 
 ## Using it
 

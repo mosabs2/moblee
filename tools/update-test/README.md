@@ -25,7 +25,7 @@ path is the last line.
 | Case | What it proves |
 |---|---|
 | `happy` | An ordinary update finishes, commits itself, records a finish in the diary, leaves nothing staged, and does not touch the owner's own content. Its rules file is nothing the v0.9.4 section engine recognises, so it also proves that such a file keeps every word of itself and still gains the never-delete and shell rules. |
-| `refused` | When git refuses the closing commit, the diary, the screen and the step state all say so, the closing step is not marked done, and the work is staged rather than lost. |
+| `refused` | When git refuses the closing commit, the diary, the screen and the step state all say so, the closing step is not marked done, and the work is staged rather than lost. (0.18.4) The wiki goes on saying it is on the version it was on, until an update is saved. |
 | `extras` | `scripts/orient-extras.sh` is created, the preflight runs it, and a second update leaves the owner's own edits to it exactly as they were. |
 | `index` | An Index that already keeps a Wiki Operations line does not gain a second one. |
 | `protected` | A wiki inside the owner's Desktop is told that macOS blocks scheduled jobs there, that they may never have run, and that nothing has been moved. |
@@ -34,6 +34,20 @@ path is the last line.
 | `owners_words` | A v0.9.3 wiki whose owner has written in their rules file in three places keeps all three, word for word; the two sections they wrote in are reported as left alone; the ones they never touched are still brought up to date; and the file as it was before the run is kept. |
 | `gitignore` | A wiki that already has a `.gitignore`, which is every wiki installed before v0.9.4, gains the missing lines at the end of it: the owner's own lines stay where they are, the app's queue file is ignored, the weekly card is let into git, the screen says what was added, and a second update adds nothing a second time. |
 | `name_clash` | An owner who already keeps a page called `Readwise` of their own is told so, in plain words, with the path of the page and what to do about it. Moblee's `Readwise` page is not added, the Index is not pointed at the owner's page, and the rules file is left exactly as it is, so nothing that would have moved to that page is dropped. Renaming the owner's page and running the updater again finishes the job. |
+| `newer` | (0.18.4) A wiki on a newer Moblee than this one keeps its version, its scripts and its history exactly as they were; the screen says to update the app, the app is told why, and no update is recorded as begun. |
+| `locked` | (0.18.4) A lock file left behind in `.git` stops the closing commit, and the screen, the diary and the app all say so. The lock is never taken away. With it moved aside, the next update saves everything and does not call Moblee's own change to the rules file the owner's. |
+| `detached` | (0.18.4) With the wiki's history not on a branch, no commit is made that would be lost, nothing is staged, and that is said. |
+| `dashboard_kept` | The owner's chart list and dashboard settings come through an update as they were; (0.18.4) also through one that stops while it copies the dashboard, and the one after it. |
+| `killed` | (0.18.4) An update killed after it brought the rules file up to date has already noted what it changed: the next one saves all of that, and names only the owner's own unsaved script as theirs. |
+| `by_sync` | (0.18.4) Two Macs share a wiki by sync, each with its own history. What the other Mac's update did to the rules file and the extras file is saved here as Moblee's; one line of the owner's in the rules file makes it theirs. |
+| `linked` | (0.18.4) A wiki whose pages are kept in a folder elsewhere, through a link, is brought up to date and the update finishes: it says once that those pages are not in this wiki's history. A rules file that is a link stays one. |
+| `staged_leftovers` | What a refused update left staged in the rules file is saved this time. (0.18.4) The owner's own words and scripts, staged and not yet saved, are named and left to them. |
+| `mail_pass` | (0.18.4) A Mail Pass page in its 0.18.3 words gets the newer ones line by line, only where a line is still Moblee's own; the owner's answers and edited lines stay byte for byte, the old page is kept, the change goes in the update's own save, a second update changes nothing, and a page with unsaved work in it is left alone. |
+
+`python3 tools/update-test/test-pieces.py` tries the same decisions one part at
+a time, taken word for word out of `scripts/update.sh` and `scripts/install.sh`,
+with many more shapes of version number and of git state than a whole update has
+time for. `--update <file>` points it at another copy of the updater.
 
 Two of the cases run against a second fixture, `fixtures/old-wiki-0.9.3/`, whose
 `CLAUDE.md` is the real v0.9.3 template, word for word as it shipped. It has to

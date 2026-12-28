@@ -16,7 +16,9 @@
 #   4. Writes a short log to ~/.config/moblee/logs/weekly-lint-YYYY-MM-DD.log.
 #   5. Moves logs older than 90 days into ~/.config/moblee/logs/archive/.
 #      Nothing is ever deleted.
-# It makes no network calls, never commits, and never writes into wiki/. The
+#   6. (0.18.4) When it cannot finish, tells the owner through Moblee's launcher
+#      (a notification on the Mac, and the phone if they chose alerts there).
+# Apart from that one line to the phone it makes no network calls, never commits, and never writes into wiki/. The
 # weekly tidy, which acts on this report, is a separate thing the owner
 # switches on from the Moblee app (apps/moblee-tidy/), and runs after it.
 set -u
@@ -30,6 +32,27 @@ LOG="$LOG_DIR/weekly-lint-$TODAY.log"
 
 log() {
   echo "$(date '+%Y-%m-%d %H:%M') $*" >> "$LOG"
+}
+
+# --- 6 (0.18.4): how the run ended, told by the launcher that tells a
+# switched-on job's failures (once a day at most, off with job-alerts-off).
+# Whatever becomes of it, this run's own outcome is unchanged.
+tell() {
+  local root="$HOME/Library/Application Support/Moblee/runtime" version launcher="" py=/usr/bin/python3
+  [ -x "$py" ] || py=python3
+  while IFS= read -r version; do
+    if grep -q -e '"--tell"' "$root/$version/moblee-run.py" 2>/dev/null; then
+      launcher="$root/$version/moblee-run.py"
+    fi
+  done < <(ls "$root" 2>/dev/null | grep -E '^[0-9]+(\.[0-9]+)+$' | sort -t. -k1,1n -k2,2n -k3,3n)
+  [ -n "$launcher" ] && "$py" "$launcher" --tell weekly-check "$1" >/dev/null 2>&1
+  return 0
+}
+
+failed() {
+  log "FAILED: $1"
+  tell failed
+  exit "${2:-1}"
 }
 
 # --- 5 (done first so it runs even when the lint is skipped): archive old logs.
@@ -59,8 +82,7 @@ if [ -z "$VAULT" ]; then
   done
 fi
 if [ -z "$VAULT" ]; then
-  log "FAILED: could not find the vault. Set MOBLEE_VAULT, or write the vault's full path into ~/.config/moblee/vault-path (the installer normally does this)."
-  exit 1
+  failed "could not find the vault. Set MOBLEE_VAULT, or write the vault's full path into ~/.config/moblee/vault-path (the installer normally does this)."
 fi
 
 # --- interpreter: launchd's PATH is minimal, so resolve python3 explicitly.
@@ -71,14 +93,12 @@ elif [ -x /opt/homebrew/bin/python3 ]; then
 elif [ -x /usr/bin/python3 ]; then
   PY=/usr/bin/python3
 else
-  log "FAILED: no python3 found on PATH, at /opt/homebrew/bin/python3, or at /usr/bin/python3."
-  exit 1
+  failed "no python3 found on PATH, at /opt/homebrew/bin/python3, or at /usr/bin/python3."
 fi
 
 LINT="$VAULT/scripts/lint-v2.py"
 if [ ! -f "$LINT" ]; then
-  log "FAILED: $LINT is missing. Copy lint-v2.py from the Moblee pack's scripts/ folder into the vault's scripts/ folder."
-  exit 1
+  failed "$LINT is missing. Copy lint-v2.py from the Moblee pack's scripts/ folder into the vault's scripts/ folder."
 fi
 
 # --- 2: idempotent skip.
@@ -110,17 +130,16 @@ fi
 
 # --- 3: run the lint from inside the vault.
 log "weekly lint starting in $VAULT"
-cd "$VAULT" || { log "FAILED: could not enter $VAULT"; exit 1; }
+cd "$VAULT" || failed "could not enter $VAULT"
 "$PY" "$LINT" >> "$LOG" 2>&1
 rc=$?
 if [ "$rc" -ne 0 ]; then
-  log "FAILED: lint exited $rc (see the lines above)"
-  exit "$rc"
+  failed "lint exited $rc (see the lines above)" "$rc"
 fi
 if [ -e "$REPORT" ]; then
   log "done: report written to $REPORT"
+  tell ok
 else
-  log "lint exited 0 but no report appeared at $REPORT; check the lines above"
-  exit 1
+  failed "lint exited 0 but no report appeared at $REPORT; check the lines above"
 fi
 exit 0

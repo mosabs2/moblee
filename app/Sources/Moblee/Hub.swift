@@ -49,6 +49,20 @@ enum Hub {
         return Linked(folder: folder, name: name, me: me, meName: meName, keeper: keeper, keeperName: keeperName)
     }
 
+    /// (0.18.4) What the black window says when the join has finished, for the
+    /// Added panel too: only when this copy of the Hub has the step in its own
+    /// join note and the member has no sticker yet (`hub_sticker_line` in
+    /// scripts/moblee-setup.py, which says the same).
+    static func stickerLine(vault: URL?) -> String? {
+        guard let hub = linked(vault: vault), let me = hub.me,
+              let note = try? String(contentsOf: hub.folder.appendingPathComponent("join/JOIN.md"), encoding: .utf8),
+              note.lowercased().contains("sticker"),
+              !FileManager.default.fileExists(atPath: hub.folder.appendingPathComponent("app/stickers/\(me).svg").path)
+        else { return nil }
+        return stickerWords
+    }
+    static let stickerWords = "Say \u{201C}make my sticker\u{201D} to your assistant for a picture of your own on the Hub's members page."
+
     static func validId(_ s: String) -> String? {
         !s.isEmpty && s.count <= 24 && s.allSatisfy({ idCharacters.contains($0) }) ? s : nil
     }

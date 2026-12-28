@@ -612,7 +612,7 @@ MOBLEE_SCRIPTS = {
     # (0.18.3) the copy of the wiki's history outside the wiki: its --restore
     # moves .git aside, and the refresh already runs outside Claude, from the
     # post-commit hook, so an unattended run never needs it
-    "history-copy.py",
+    "history-copy.py", "wiki-place.py",
 }
 
 

@@ -20,6 +20,7 @@ from __future__ import annotations
 import importlib.util
 import os
 import re
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -559,6 +560,19 @@ def test_the_new_wording_survives_the_whole_script() -> None:
     check(twice == out, "and the whole script run twice changes nothing the second time")
 
 
+def test_a_rules_file_that_is_a_link_stays_one() -> None:
+    v = vault_with(rules_at_0_9_6())
+    away = v / "kept elsewhere.md"
+    (v / "CLAUDE.md").rename(away)
+    away.chmod(0o600)
+    (v / "CLAUDE.md").symlink_to(away)
+    r = subprocess.run([sys.executable, str(HERE / "patch-claude-md.py"), "--vault", str(v)], capture_output=True, text=True,
+                       env=dict(os.environ, HOME=str(ROOT), MOBLEE_BACKUP=str(ROOT / "kept")))
+    check(r.returncode == 0 and (v / "CLAUDE.md").is_symlink(), "a rules file that is a link is still a link afterwards", r.stderr[-200:])
+    check(TURN_END_MARK in away.read_text(encoding="utf-8"), "and the file it leads to has the new wording")
+    check(away.stat().st_mode & 0o777 == 0o600, "with the permissions it had")
+
+
 # ------------------------------------------------- the pages the content moves to
 # scripts/add-reference-pages.py is the other half of this: the updater runs it
 # first, and a section may only be dropped once the page carrying it is there.
@@ -713,6 +727,7 @@ def main() -> int:
                test_the_old_wording_is_still_in_the_corpus,
                test_the_changed_section_is_replaced_not_added,
                test_the_new_wording_survives_the_whole_script,
+               test_a_rules_file_that_is_a_link_stays_one,
                test_pages_arrive, test_pages_are_never_overwritten,
                test_no_link_to_a_page_that_is_not_there,
                test_a_page_of_the_owners_own_blocks_the_name,

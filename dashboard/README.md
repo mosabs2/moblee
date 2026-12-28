@@ -25,8 +25,10 @@ it is leaving. A browser that closes a tab without letting the page say so
 (the browser pane inside the Claude app is one) leaves the server running
 until it has heard nothing for thirty minutes, and then it stops by itself.
 
-Requirements: Python 3.8+ (standard library only, nothing to install) and the
-`claude` CLI on your PATH for the Ask tab.
+Requirements: Python 3.8+ (standard library only, nothing to install) and
+Claude on this Mac for the Ask tab. The server uses the copy inside the Claude
+app, or else a `claude` you installed yourself; it says so plainly when it
+finds neither.
 
 **With Claude:** Every ask, every quick action and the History tab run on
 Claude Code.

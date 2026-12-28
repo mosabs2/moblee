@@ -79,6 +79,12 @@ chmod +x "$RUNNER_DST"
 echo "Runner copied to $RUNNER_DST"
 
 # ----- 2. the launchd agent --------------------------------------------------
+# (0.18.4) The Mac's own notice names bash and never Moblee, so it is said
+# beforehand, the first time only: an update comes through here every time.
+if [[ ! -e "$PLIST_DST" ]]; then
+  echo "Your Mac may show a notice that “bash” can run in the background. That is Moblee's Saturday check,"
+  echo "and it is meant to be there."
+fi
 sed "s|__HOME__|$HOME|g" "$PLIST_SRC" > "$PLIST_DST"
 echo "Schedule written to $PLIST_DST"
 

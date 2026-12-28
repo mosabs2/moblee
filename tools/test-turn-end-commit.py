@@ -63,6 +63,24 @@ The groups:
              file. No file is ever deleted, here or anywhere.
   safety     Read from the script's own text: no way of deleting a file, no
              bypassing of the commit gate, nothing sent anywhere.
+  slow       (0.18.4) A save that takes longer than any limit is never cut short,
+             and a git command that is stopped is asked to stop, so that it
+             takes its own lock file away.
+  nested     (0.18.4) A folder in the wiki with a history of its own: left out
+             of the save and named, never recorded as a bare pointer.
+  halves     (0.18.4) One bad page among many is found by halving, not by one
+             save for every page.
+  stopped    (0.18.4) A save stopped part-way, and the first save of all: no
+             page is left staged, so none is held back afterwards.
+  check-up   (0.18.4) What the check-up then says about each of these, read
+             from the record a real run left.
+  two wikis  (0.18.4) Two wikis saved by one conversation: a record for each.
+  crash      (0.18.4) The gate's own program failing, which stops no page.
+  walk       (0.18.4) A folder that goes while the gate lists the wiki's pages.
+  disk       (0.18.4) A full disk, called a full disk.
+  damage     (0.18.4) A history, or git's list of what to save, that git cannot
+             read: called that, and the next save after it is mended works.
+  folder     (0.18.4) A page replaced by a folder of the same name.
   by hand    --status, --help, an unknown switch, and a folder that is not a
              wiki with a history.
   outside    (0.17.0) The save run through Moblee's launcher outside the wiki:
@@ -81,20 +99,24 @@ Prints a pass/fail table and exits non-zero on any failure.
 import datetime
 import fcntl
 import getpass
+import hashlib
 import importlib.util
 import json
 import os
 import re
 import shlex
+import signal
 import subprocess
 import sys
 import tempfile
 import time
+import unicodedata
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 PACK = HERE.parent
 SCRIPT = PACK / "scripts" / "turn-end-commit.py"
+DOCTOR = PACK / "scripts" / "moblee-doctor.py"
 GATE = PACK / "scripts" / "vault-gate.py"
 HOOK = PACK / "scripts" / "hooks" / "pre-commit"
 RUNTIME_INSTALLER = PACK / "scripts" / "install-runtime.py"
@@ -494,14 +516,15 @@ def test_owners_own_work():
     saved_files = sorted(f for s in saves[2:] for f in s["files"])
     held = sorted(record.get("yours_left") or [])
     check("yours", "the owner's own unsaved work is left for their own next commit",
-          held == [".gitignore", "AGENTS.md", "CLAUDE.md", "dashboard/notes.txt",
+          [h for h in held if h != "VERSION"]
+          == [".gitignore", "AGENTS.md", "CLAUDE.md", "dashboard/notes.txt",
                    "scripts/a tool of my own.py"], held)
     check("yours", "not one of those files is in any save this run made",
-          saved_files == ["VERSION", "wiki/Roof.md"], saved_files)
+          saved_files == ["wiki/Roof.md"], saved_files)
     check("yours", "and what the owner had written is still there on the disk, word for word",
           (vault / "CLAUDE.md").read_text(encoding="utf-8") == mine_was)
-    check("yours", "the file Moblee writes itself is still saved, not mistaken for theirs",
-          "VERSION" in saved_files, saved_files)
+    check("yours", "and VERSION waits for the files in Moblee's folders (test_version_waits)",
+          "VERSION" in held, held)
     check("yours", "the page something else wrote is still saved, as changes found",
           [s["subject"] for s in saves[2:]] == [FOUND_SUBJECT],
           [s["subject"] for s in saves[2:]])
@@ -1287,6 +1310,22 @@ def test_outside():
     let_in = subprocess.run(["git", "-C", str(vault), "commit", "-q", "-m", "a plain page"],
                             capture_output=True, text=True, env=env, timeout=120)
     check("outside", "and lets an ordinary commit through", let_in.returncode == 0, let_in.stderr.strip()[-60:])
+    # (0.18.4) pages in a folder kept elsewhere, with links that lead nowhere new
+    elsewhere = vault.parent / "kept elsewhere"
+    write(elsewhere / "deep" / "Kept There.md", "# Kept There\n")
+    write(vault.parent / "beside the wiki" / "Beside It.md", "# Beside It\n")
+    (elsewhere / "round").symlink_to(elsewhere)
+    (elsewhere / "on").symlink_to(vault.parent / "beside the wiki")
+    (vault / "wiki" / "Shared").symlink_to(elsewhere)
+    (vault / "wiki" / "Up").symlink_to(vault.parent)
+    for page, comes_in in (("Kept There", True), ("Beside It", False)):
+        write(vault / "wiki" / "Linked.md", "# Linked\n\nSee [[%s]].\n" % page)
+        g(vault, vhome, "add", "wiki/Linked.md")
+        said = subprocess.run(["git", "-C", str(vault), "commit", "-q", "-m", "a link", "--", "wiki/Linked.md"],
+                              capture_output=True, text=True, env=env, timeout=120)
+        check("outside", "a page in a linked folder is a page that exists" if comes_in
+              else "    and one that is only beside the wiki, or a link further on, is not",
+              (said.returncode == 0) == comes_in, said.stderr.strip()[-90:])
 
     # Only Moblee's own scripts, named under a wiki's scripts/ folder.
     done = launch(launcher, vault / "scripts" / "lint-v2.py", home, {})
@@ -1413,6 +1452,944 @@ def test_moved_out():
           and "nothing to change" in again.stdout, again.stdout[-60:])
 
 
+def in_wiki(mod, vault, what):
+    """Run something of the script's own with this practice wiki as the wiki."""
+    was = os.environ.get("MOBLEE_VAULT")
+    os.environ["MOBLEE_VAULT"] = str(vault)
+    try:
+        return what()
+    finally:
+        if was is None:
+            os.environ.pop("MOBLEE_VAULT", None)
+        else:
+            os.environ["MOBLEE_VAULT"] = was
+
+
+def test_interrupted():
+    """(0.18.4 data review) A save stopped part-way, as a restart stops it.
+
+    The save staged its files before it committed them. Stopped between the
+    two, it left them staged; a page changed after that read as a snapshot
+    somebody had made on purpose, and was held back for good.
+    """
+    vault, home, _ = new_wiki("interrupted", with_gate=False)
+    hook = vault / ".git" / "hooks" / "pre-commit"
+    began, go = vault.parent / "began", vault.parent / "go"
+    write(hook, "#!/bin/sh\n[ -e '%s' ] && exit 0\necho began > '%s'\nsleep 20\nexit 0\n" % (go, began))
+    hook.chmod(0o755)
+    page, index = vault / "wiki" / "Cellar.md", vault / "wiki" / "Index.md"
+    write(page, "# Cellar\n\nDry.\n")
+    write(index, "# Index\n\nOne line per page. Cellar.\n")
+    running = subprocess.Popen([sys.executable, str(SCRIPT), "--now"], stdin=subprocess.PIPE,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                               env=sandbox_env(vault, home), start_new_session=True)
+    running.stdin.write(json.dumps({"session_id": "s-stopped", "hook_event_name": "Stop"}).encode())
+    running.stdin.close()
+    waited = 0
+    while not began.exists() and waited < 150:
+        time.sleep(0.1)
+        waited += 1
+    os.killpg(running.pid, signal.SIGTERM)
+    running.wait()
+    time.sleep(0.5)
+    check("stopped", "the save really was stopped while the gate was looking, with nothing saved",
+          began.exists() and len(history(vault, home)) == 1 and not (vault / ".git" / "index.lock").exists())
+    check("stopped", "and has left no version of any page staged",
+          g(vault, home, "diff", "--cached", "--name-only").stdout == "", dirty(vault, home))
+    write(page, "# Cellar\n\nDry, and swept.\n")
+    write(index, "# Index\n\nOne line per page. Cellar, swept.\n")
+    write(go, "")
+    done, record = run_script(vault, home, {"session_id": "s-after", "hook_event_name": "Stop"})
+    check("stopped", "pages changed since are saved by the next reply, none held back",
+          record.get("state") == "committed" and record.get("staged_left") == [] and dirty(vault, home) == "",
+          "%s %s" % (record.get("state"), record.get("staged_left")))
+
+
+def test_first_save_ever():
+    """(0.18.4 data review) A wiki with no save yet, and a page the gate stops:
+    git cannot unstage where there is no last save to go back to."""
+    root = Path(tempfile.mkdtemp(prefix="turn-end-first-", dir=os.environ.get("TMPDIR") or None))
+    WIKIS.append(root)
+    vault, home = root / "Practice Wiki", root / "home"
+    home.mkdir()
+    write(vault / "wiki" / "Index.md", "# Index\n\nOne line per page.\n")
+    write(vault / "wiki" / "A bad one.md", "# A bad one\n\nSee [[A page nobody wrote]].\n")
+    hook = vault / ".git" / "hooks" / "pre-commit"
+    g(root, home, "init", "-q", "-b", "main", str(vault))
+    g(vault, home, "config", "user.email", "practice@example.invalid")
+    g(vault, home, "config", "user.name", "Practice Wiki")
+    write(hook, "#!/bin/sh\nexec '%s' '%s'\n" % (sys.executable, GATE))
+    hook.chmod(0o755)
+    done, record = run_script(vault, home, {"session_id": "s-first", "hook_event_name": "Stop"})
+    check("stopped", "the first save of all leaves the bad page out and takes the other",
+          record.get("other_left") == ["wiki/A bad one.md"] and len(record.get("commits") or []) == 1,
+          record.get("other_left"))
+    check("stopped", "and the bad page is not left staged",
+          g(vault, home, "diff", "--cached", "--name-only").stdout == "", dirty(vault, home))
+    write(vault / "wiki" / "A bad one.md", "# A bad one\n\nMended.\n")
+    done, record = run_script(vault, home, {"session_id": "s-second", "hook_event_name": "Stop"})
+    check("stopped", "mended, it is saved by the next reply and not held back",
+          record.get("state") == "committed" and dirty(vault, home) == "", record.get("state"))
+
+
+def test_words_in_a_title():
+    """(0.18.4 data review) git's words were looked for in everything printed,
+    the gate's lines included, and those name pages."""
+    vault, home, _ = new_wiki("words")
+    write(vault / "wiki" / "There is nothing to commit.md", "# There is\n\nSee [[A page nobody wrote]].\n")
+    write(vault / "wiki" / "Pond.md", "# Pond\n\nFrogs.\n")
+    write(vault / "wiki" / "Rockery.md", "# Rockery\n\nAlpines.\n")
+    done, record = run_script(vault, home, {"session_id": "s-words", "hook_event_name": "Stop"})
+    check("nothing", "a page named with git's own words does not read as nothing to save",
+          record.get("state") == "blocked" and record.get("other_left") == ["wiki/There is nothing to commit.md"]
+          and "Pond" not in dirty(vault, home), "%s %s" % (record.get("state"), record.get("commits")))
+
+
+def test_never_committed_with_nothing(mod):
+    """(0.18.4 data review) "committed" is written only over a commit."""
+    vault, home, _ = new_wiki("no-commits")
+    write(vault / "wiki" / "Pond.md", "# Pond\n\nFrogs.\n")
+    real = mod.commit
+    mod.commit = lambda *a, **k: ([], [], "")    # another run saved it all in between
+    try:
+        record = in_wiki(mod, vault, lambda: mod.run({"session_id": "s-none", "hook_event_name": "Stop"}))
+    finally:
+        mod.commit = real
+    check("nothing", "a run that made no commit is never recorded as committed",
+          record.get("state") == "clean" and record.get("commits") == [], record.get("state"))
+
+
+def test_git_itself_refuses(mod):
+    """(0.18.4 data review) A refusal that is git's own and the same for every
+    page is not looked for in halves, down to each page, at every reply."""
+    vault, home, _ = new_wiki("no-name")
+    g(vault, home, "config", "--unset", "user.email")
+    g(vault, home, "config", "user.useConfigOnly", "true")
+    names = ["wiki/Imported/Page %02d.md" % n for n in range(32)]
+    for name in names:
+        write(vault / name, "# A page\n\nWords.\n")
+    real, commits = mod.git, []
+
+    def counting(where, *args, **kw):
+        if args[0] == "commit":
+            commits.append(1)
+        return real(where, *args, **kw)
+    mod.git, was_home = counting, os.environ.get("HOME")
+    os.environ["HOME"], os.environ["GIT_CONFIG_NOSYSTEM"] = str(home), "1"
+    try:
+        record = in_wiki(mod, vault, lambda: mod.run({"session_id": "s-no-name", "hook_event_name": "Stop"}))
+        mod.write_record("s-no-name", record)
+    finally:
+        mod.git = real
+        os.environ["HOME"] = was_home
+        os.environ.pop("GIT_CONFIG_NOSYSTEM", None)
+    check("halves", "git's own refusal, the same for every page, is tried three times and no more",
+          len(commits) == 3, "%d tries" % len(commits))
+    check("halves", "every page is named as not saved, with git's reason",
+          record.get("state") == "blocked" and record.get("other_left") == names
+          and record.get("git_refused") == names and "fatal" in record.get("reason", ""),
+          "%s %s" % (record.get("state"), record.get("reason")))
+    check("halves", "and nothing is left staged",
+          g(vault, home, "diff", "--cached", "--name-only").stdout == "", dirty(vault, home)[:60])
+    rows = [r for r in checkup(vault, home) if "32 files" in r["text"]]
+    check("check-up", "the check-up says it was git that refused, not the commit gate",
+          len(rows) == 1 and rows[0]["guide"] == "F45" and "gate" not in rows[0]["text"]
+          and "git" in rows[0]["text"], rows)
+    # One page git cannot read is still found among the rest.
+    g(vault, home, "config", "user.email", "practice@example.invalid")
+    (vault / names[5]).chmod(0)
+    done, record = run_script(vault, home, {"session_id": "s-unread", "hook_event_name": "Stop"})
+    (vault / names[5]).chmod(0o644)
+    check("halves", "one page git cannot read is still found by halving, and the rest go in",
+          record.get("other_left") == [names[5]] and len(record.get("commits") or []) <= 6,
+          "%s %s" % (record.get("other_left"), len(record.get("commits") or [])))
+
+
+def test_marker_left_alone():
+    """(0.18.4 data review) The marker the history holds for a folder is left
+    where it was, and files that are in no history at all are said to be so."""
+    vault, home, _ = new_wiki("marker")
+    seeds = vault / "apps" / "seeds"
+    write(seeds / "server.py", "print('seeds')\n")
+    own_history(seeds, home)
+    g(vault, home, "add", "apps/seeds")
+    g(vault, home, "commit", "-q", "-m", "saved as a pointer by an earlier Moblee")
+    was = g(vault, home, "ls-tree", "HEAD", "apps/seeds").stdout
+    write(seeds / "server.py", "print('two')\n")
+    g(seeds, home, "add", "-A")
+    g(seeds, home, "-c", "user.email=practice@example.invalid", "-c", "user.name=Practice",
+      "commit", "-q", "-m", "its own second save")
+    write(vault / "wiki" / "Pond.md", "# Pond\n\nFrogs.\n")
+    done, record = run_script(vault, home, {"session_id": "s-marker", "hook_event_name": "Stop"})
+    check("nested", "a save does not move the marker of a folder with its own history",
+          g(vault, home, "ls-tree", "HEAD", "apps/seeds").stdout == was
+          and history(vault, home)[-1]["files"] == ["wiki/Pond.md"], history(vault, home)[-1]["files"])
+    check("nested", "and the record names it", record.get("markers") == ["apps/seeds"], record.get("markers"))
+    # The owner takes the folder's own history out of it.
+    os.rename(seeds / ".git", vault.parent / "seeds-history")
+    done, record = run_script(vault, home, {"session_id": "s-orphan", "hook_event_name": "Stop"})
+    check("nested", "with its own history taken out, its files are not called saved",
+          record.get("state") == "held" and record.get("markers") == ["apps/seeds"], record.get("state"))
+    rows = [r for r in checkup(vault, home) if "in no history at all" in r["text"]]
+    check("check-up", "and the check-up says those files are in no history at all, at PROBLEM with F45",
+          len(rows) == 1 and rows[0]["level"] == "PROBLEM" and rows[0]["guide"] == "F45"
+          and "seeds" not in rows[0]["text"], rows)
+
+
+def test_slow_commit(mod):
+    """(0.18.4) A save that outlasts the limit.
+
+    Every git command had a limit of 120 seconds, and running out of it ended
+    git with a signal it cannot catch, so git left .git/index.lock behind and
+    every later save in the wiki did nothing. A large import, or a slow disk,
+    was enough. Here the commit gate takes three seconds and the limit, however
+    the script spells it, is shortened to one.
+    """
+    vault, home, _ = new_wiki("slow-commit", with_gate=False)
+    hook = vault / ".git" / "hooks" / "pre-commit"
+    write(hook, "#!/bin/sh\nsleep 3\nexit 0\n")
+    hook.chmod(0o755)
+    write(vault / "wiki" / "Attic.md", "# Attic\n\nBoarded out.\n")
+    was_vault, was_run = os.environ.get("MOBLEE_VAULT"), mod.subprocess.run
+    was_limit = getattr(mod, "GIT_READ_SECONDS", None)
+
+    def short(*args, **kw):
+        if kw.get("timeout"):
+            kw["timeout"] = 1
+        return was_run(*args, **kw)
+    os.environ["MOBLEE_VAULT"] = str(vault)
+    mod.subprocess.run, mod.GIT_READ_SECONDS = short, 1
+    try:
+        try:
+            state = mod.run({"session_id": "s-slow", "hook_event_name": "Stop"}).get("state")
+        except Exception as e:  # what the old code did
+            state = type(e).__name__
+    finally:
+        mod.subprocess.run, mod.GIT_READ_SECONDS = was_run, was_limit
+        if was_vault is None:
+            os.environ.pop("MOBLEE_VAULT", None)
+        else:
+            os.environ["MOBLEE_VAULT"] = was_vault
+    check("slow", "a save slower than the limit is left to finish", state == "committed", state)
+    check("slow", "and leaves no lock file behind to stop every later save",
+          not (vault / ".git" / "index.lock").exists())
+    check("slow", "the page is in the history", dirty(vault, home) == "", dirty(vault, home)[:60])
+
+
+def test_stopped_politely(mod):
+    """(0.18.4) A git command that only reads does have a limit, and git takes
+    the same lock file for a moment while it reads. Stopped, it must be asked,
+    which lets it take the lock away. A stand-in git, which tidies up when it
+    is asked to stop, as git does."""
+    root = Path(tempfile.mkdtemp(prefix="turn-end-polite-", dir=os.environ.get("TMPDIR") or None))
+    WIKIS.append(root)
+    lock = root / "index.lock"
+    fake = root / "bin" / "git"
+    write(fake, "#!/bin/sh\nL='%s'\ntrap 'mv \"$L\" \"$L.finished\"; exit 143' TERM\n"
+                "echo held > \"$L\"\nn=0\n"
+                "while [ $n -lt 100 ]; do sleep 0.1; n=$((n+1)); done\n" % lock)
+    fake.chmod(0o755)
+    was_path, was_run = os.environ.get("PATH", ""), mod.subprocess.run
+    was_limit = getattr(mod, "GIT_READ_SECONDS", None)
+
+    def short(*args, **kw):
+        if kw.get("timeout"):
+            kw["timeout"] = 1
+        return was_run(*args, **kw)
+    os.environ["PATH"] = str(fake.parent) + os.pathsep + was_path
+    mod.subprocess.run, mod.GIT_READ_SECONDS = short, 1
+    said = "finished"
+    try:
+        mod.git(root, "status")
+    except Exception as e:
+        said = type(e).__name__
+    finally:
+        os.environ["PATH"] = was_path
+        mod.subprocess.run, mod.GIT_READ_SECONDS = was_run, was_limit
+    check("slow", "a reading command that runs out of time is stopped, and said to be",
+          said == "TimeoutExpired", said)
+    check("slow", "and was asked to stop, so it took its own lock file away",
+          not lock.exists() and (root / "index.lock.finished").exists(),
+          sorted(q.name for q in root.iterdir()))
+
+
+def test_lock_file_says_since(mod):
+    """(0.18.4) With no limit on a save, the lock it holds says since when, and
+    a run that only waits for it does not change that."""
+    vault, home, _ = new_wiki("since")
+    write(vault / "wiki" / "Loft.md", "# Loft\n\nInsulated.\n")
+    path = vault / ".git" / "turn-end-commit.lock"
+    write(path, "")
+    hours_ago = time.time() - 5 * 3600
+    os.utime(path, (hours_ago, hours_ago))
+    before = time.time() - 2
+    run_script(vault, home, {"session_id": "s-since", "hook_event_name": "Stop"})
+    check("slow", "the save's own lock file is dated when the save that holds it began",
+          path.stat().st_mtime >= before, path.stat().st_mtime - before)
+    os.utime(path, (hours_ago, hours_ago))
+    held = path.open("r+")
+    fcntl.flock(held, fcntl.LOCK_EX)
+    was_wait, was_vault = mod.LOCK_WAIT_SECONDS, os.environ.get("MOBLEE_VAULT")
+    mod.LOCK_WAIT_SECONDS = 1
+    os.environ["MOBLEE_VAULT"] = str(vault)
+    try:
+        mod.run({"session_id": "s-waits", "hook_event_name": "Stop"})
+    finally:
+        mod.LOCK_WAIT_SECONDS = was_wait
+        if was_vault is None:
+            os.environ.pop("MOBLEE_VAULT", None)
+        else:
+            os.environ["MOBLEE_VAULT"] = was_vault
+    check("slow", "and a run that waits for it leaves that as it was",
+          abs(path.stat().st_mtime - hours_ago) < 2, path.stat().st_mtime - hours_ago)
+    rows = checkup(vault, home)
+    long = [r for r in rows if "still running" in r["text"]]
+    check("check-up", "a save that has been running for hours is a LOOK carrying F49",
+          len(long) == 1 and long[0]["level"] == "LOOK" and long[0]["guide"] == "F49",
+          [r["text"][:40] for r in rows])
+    # While that save runs, git's lock file is its own, however old it looks.
+    lock = vault / ".git" / "index.lock"
+    write(lock, "held by the save\n")
+    long_ago = time.time() - 3 * 3600
+    os.utime(lock, (long_ago, long_ago))
+    rows = checkup(vault, home)
+    check("check-up", "and git's lock file is not called left behind while a save is using it",
+          not [r for r in rows if "left behind" in r["text"]], [r["text"][:40] for r in rows])
+    fcntl.flock(held, fcntl.LOCK_UN)
+    held.close()
+    rows = checkup(vault, home)
+    check("check-up", "with no save running, the same lock file is called left behind",
+          len([r for r in rows if "left behind" in r["text"]]) == 1
+          and not [r for r in rows if "still running" in r["text"]], [r["text"][:40] for r in rows])
+
+
+def checkup(vault, home):
+    """What the check-up says about saving in this practice wiki, with the
+    practice home as the only home it knows."""
+    was = os.environ.get("HOME")
+    os.environ["HOME"] = str(home)
+    try:
+        spec = importlib.util.spec_from_file_location("doctor_for_saving", DOCTOR)
+        doctor = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(doctor)
+        # Whether the script is in the wiki is not the question here, and a
+        # stand-in for it would be one more unsaved file in the practice wiki.
+        doctor.TURN_END_IN_VAULT = ("CLAUDE.md",)
+        f = doctor.Findings()
+        doctor.check_saving(f, vault, "claude")
+        return f.rows
+    finally:
+        if was is None:
+            os.environ.pop("HOME", None)
+        else:
+            os.environ["HOME"] = was
+
+
+def own_history(folder, home, commit=True):
+    """Give a folder inside a practice wiki a history of its own."""
+    g(folder, home, "init", "-q", "-b", "main")
+    if commit:
+        g(folder, home, "add", "-A")
+        g(folder, home, "-c", "user.email=practice@example.invalid", "-c", "user.name=Practice",
+          "commit", "-q", "-m", "its own first save")
+
+
+def pointers(vault, home):
+    return [l.split("\t", 1)[1] for l in g(vault, home, "ls-files", "-s").stdout.splitlines()
+            if l.startswith("160000")]
+
+
+def test_nested():
+    """(0.18.4) A folder in the wiki with a history of its own.
+
+    git records such a folder as a bare pointer. The save said "committed",
+    and not one file of the folder was in the wiki's history or its copy.
+    """
+    vault, home, _ = new_wiki("nested")
+    write(vault / "apps" / "seeds" / "server.py", "print('seeds')\n")
+    own_history(vault / "apps" / "seeds", home)
+    write(vault / "apps" / "just begun" / "server.py", "print('begun')\n")
+    own_history(vault / "apps" / "just begun", home, commit=False)
+    write(vault / "hub" / "recipe.md", "shared\n")
+    own_history(vault / "hub", home)
+    write(vault / "wiki" / "Orchard.md", "# Orchard\n\nTwo plums.\n")
+    done, record = run_script(vault, home, {"session_id": "s-nested", "hook_event_name": "Stop"})
+    saves = history(vault, home)
+    check("nested", "a folder with a history of its own is not recorded as a bare pointer",
+          pointers(vault, home) == [], pointers(vault, home))
+    check("nested", "it is named in the record, and the Hub's folder is not",
+          record.get("nested_left") == ["apps/just begun", "apps/seeds"], record.get("nested_left"))
+    check("nested", "the page beside it goes in, in one save, with nothing called stopped",
+          len(saves) == 2 and saves[-1]["files"] == ["wiki/Orchard.md"]
+          and record.get("state") == "committed" and record.get("other_left") == [],
+          "%s %s" % (record.get("state"), [s["files"] for s in saves[1:]]))
+    check("nested", "and nothing in the folder is touched",
+          (vault / "apps" / "seeds" / "server.py").read_text(encoding="utf-8") == "print('seeds')\n"
+          and g(vault / "apps" / "seeds", home, "status", "--porcelain").stdout == "")
+    rows = [r for r in checkup(vault, home) if "a history of their own" in r["text"]
+            or "a history of its own" in r["text"]]
+    check("check-up", "the check-up names it in plain words, at LOOK with F45, counting two",
+          len(rows) == 1 and rows[0]["level"] == "LOOK" and rows[0]["guide"] == "F45"
+          and "2 folders" in rows[0]["text"] and "Ask your assistant" in rows[0]["text"],
+          rows[0]["text"] if rows else "nothing said")
+    check("check-up", "and prints no folder's name", rows and "seeds" not in rows[0]["text"]
+          and "begun" not in rows[0]["text"])
+
+    # Nothing else to save: that is not a wiki with nothing left to save.
+    done, record = run_script(vault, home, {"session_id": "s-nested-2", "hook_event_name": "Stop"})
+    check("nested", "with nothing else changed the record does not say 'clean'",
+          record.get("state") == "held" and record.get("commits") == [], record.get("state"))
+    told = " ".join(r["text"] for r in checkup(vault, home))
+    check("check-up", "and the check-up does not say nothing was left to save",
+          "found nothing left to save" not in told and "work of your own" not in told, told[:70])
+
+    # Staged by somebody's `git add .` and not yet in the history: still a
+    # folder the save must not turn into a pointer.
+    g(vault, home, "add", "apps/seeds")
+    write(vault / "wiki" / "Orchard.md", "# Orchard\n\nThree plums.\n")
+    done, record = run_script(vault, home, {"session_id": "s-nested-3", "hook_event_name": "Stop"})
+    in_head = g(vault, home, "ls-tree", "-r", "HEAD").stdout
+    check("nested", "one somebody staged is not saved as a pointer either",
+          "160000" not in in_head and "apps/seeds" in (record.get("markers") or []),
+          record.get("markers"))
+
+
+def test_nested_already_tracked():
+    """(0.18.4) A folder the wiki's history already holds as a pointer: the
+    history is left as it is, and the check-up says what is not in it."""
+    vault, home, _ = new_wiki("nested-tracked")
+    write(vault / "apps" / "seeds" / "server.py", "print('seeds')\n")
+    own_history(vault / "apps" / "seeds", home)
+    g(vault, home, "add", "apps/seeds")
+    g(vault, home, "commit", "-q", "-m", "saved as a pointer by an earlier Moblee")
+    before = history(vault, home)
+    write(vault / "apps" / "seeds" / "server.py", "print('changed')\n")
+    done, record = run_script(vault, home, {"session_id": "s-tracked", "hook_event_name": "Stop"})
+    check("nested", "changed files inside one are not called saved: nothing it could save, no save",
+          record.get("state") == "held" and history(vault, home) == before, record.get("state"))
+    rows = [r for r in checkup(vault, home) if "only a marker" in r["text"]]
+    check("check-up", "the check-up says the history holds only a marker for it, at LOOK with F45",
+          len(rows) == 1 and rows[0]["level"] == "LOOK" and rows[0]["guide"] == "F45"
+          and "1 folder" in rows[0]["text"] and "seeds" not in rows[0]["text"],
+          rows[0]["text"] if rows else "nothing said")
+
+
+def test_halves():
+    """(0.18.4) One page the gate stops among many.
+
+    The whole part was offered again one file at a time, so 2,000 imported
+    pages with one bad link became 1,999 saves.
+    """
+    vault, home, _ = new_wiki("halves")
+    for n in range(64):
+        write(vault / "wiki" / "Imported" / ("Page %02d.md" % n), "# Page %02d\n\nWords.\n" % n)
+    write(vault / "wiki" / "Imported" / "Page 37.md", "# Page 37\n\nSee [[A page nobody wrote]].\n")
+    write(vault / "wiki" / "log.md", (vault / "wiki" / "log.md").read_text(encoding="utf-8")
+          + "\n## [2026-10-14] note | An entry with no time on it\n\nBody.\n")
+    done, record = run_script(vault, home, {"session_id": "s-halves", "hook_event_name": "Stop"},
+                              timeout=600)
+    saves = history(vault, home)[1:]
+    check("halves", "two bad files among 65 cost a handful of saves, not one for every page",
+          0 < len(saves) <= 12, "%d saves" % len(saves))
+    saved = sorted(f for s in saves for f in s["files"])
+    check("halves", "every page the gate is happy with is in, once",
+          len(saved) == 63 and len(set(saved)) == 63, len(saved))
+    bad = ["wiki/Imported/Page 37.md", "wiki/log.md"]
+    check("halves", "only the two bad ones are left, and named", record.get("other_left") == bad,
+          record.get("other_left"))
+    whys = record.get("left_reasons") or {}
+    check("halves", "each with the gate's own reason for that file",
+          sorted(whys) == bad and "does not exist" in whys[bad[0]] and "G1" in whys[bad[1]], whys)
+    check("halves", "and neither is left staged",
+          all(l[0] in " ?" for l in dirty(vault, home).splitlines()), dirty(vault, home)[:60])
+
+
+def test_held_back_said():
+    """(0.18.4) A page staged and then changed again is held back, and was
+    called "work of your own" at OK, for ever."""
+    vault, home, _ = new_wiki("held-back")
+    page = vault / "wiki" / "Workshop.md"
+    write(page, "# Workshop\n\nStaged.\n")
+    g(vault, home, "add", "wiki/Workshop.md")
+    write(page, "# Workshop\n\nStaged, and changed again.\n")
+    done, record = run_script(vault, home, {"session_id": "s-held", "hook_event_name": "Stop"})
+    check("staged", "with only that page unsaved, the record says held and not the owner's own",
+          record.get("state") == "held" and record.get("yours_left") == [], record.get("state"))
+    rows = checkup(vault, home)
+    said = [r for r in rows if "not saved yet" in r["text"]]
+    check("check-up", "the check-up says it is not saved yet, at LOOK with F45, and what to ask",
+          len(said) == 1 and said[0]["level"] == "LOOK" and said[0]["guide"] == "F45"
+          and "1 page or file" in said[0]["text"] and "Ask your assistant" in said[0]["text"],
+          said[0]["text"] if said else [r["text"][:40] for r in rows])
+    check("check-up", "and never that it is work of the owner's own, nor its name",
+          not [r for r in rows if "of your own" in r["text"] or "Workshop" in r["text"]],
+          [r["text"][:60] for r in rows])
+
+
+def test_whose_record():
+    """(0.18.4) Two wikis on one Mac. Every save hook runs at the end of every
+    reply, with the one message, so both wikis are saved for one conversation:
+    each keeps a record of its own, and the check-up reads its own wiki's."""
+    alpha, home, _ = new_wiki("alpha")
+    beta, _, _ = new_wiki("beta")
+    write(alpha / "wiki" / "Bad.md", "# Bad\n\n[[A page nobody wrote]]\n")
+    message = {"session_id": "s-both", "hook_event_name": "Stop", "cwd": str(alpha)}
+    where = {str(alpha.resolve()): "blocked", str(beta.resolve()): "clean"}
+    for order in ((alpha, beta), (beta, alpha), (alpha, beta)):
+        for vault in order:
+            run_script(vault, home, message)
+        kept = records(home)
+        name = "then ".join(v.parent.name.split("-")[2] + " " for v in order).strip()
+        check("two wikis", "each wiki has one record of its own (%s)" % name,
+              sorted((v.get("wiki"), v.get("state")) for v in kept.values()) == sorted(where.items()),
+              sorted((str(v.get("wiki"))[-22:], v.get("state")) for v in kept.values()))
+        check("two wikis", "the conversation's plain name keeps the wiki it is held in (%s)" % name,
+              (kept.get("s-both") or {}).get("wiki") == str(alpha.resolve()), sorted(k[:20] for k in kept))
+        rows = checkup(beta, home)
+        check("check-up", "the clean wiki is not told of the other's page (%s)" % name,
+              not [r for r in rows if "gate stopped" in r["text"]]
+              and [r for r in rows if "nothing left to save" in r["text"]], [r["text"][:50] for r in rows])
+        rows = checkup(alpha, home)
+        check("check-up", "and the one with a page stopped is told (%s)" % name,
+              len([r for r in rows if "gate stopped 1 file" in r["text"]]) == 1, [r["text"][:50] for r in rows])
+    done, _ = run_script(beta, home, {}, args=("--status", "s-both"))
+    check("two wikis", "--status, asked from one wiki, answers for that wiki",
+          json.loads(done.stdout or "{}").get("wiki") == str(beta.resolve()), done.stdout[:60])
+    # The same wiki, its capitals typed another way, where the disk takes them for one.
+    typed = beta.parent / beta.name.upper()
+    if typed.is_dir():
+        run_script(typed, home, dict(message, cwd=str(typed)))
+        kept = [v for v in records(home).values() if "alpha" not in str(v.get("wiki"))]
+        check("two wikis", "one wiki spelt two ways is not two",
+              [r for r in checkup(beta, home) if "nothing left to save" in r["text"]]
+              and all(os.path.samefile(v["wiki"], beta) for v in kept), [str(v.get("wiki"))[-22:] for v in kept])
+    # A record from before this has no wiki in it, and is read as it was, until the wiki has one of its own.
+    gamma, home2, _ = new_wiki("gamma")
+    old = {"session": "s-old", "title": "Old", "at": datetime.datetime.now().astimezone().isoformat(timespec="seconds"),
+           "state": "blocked", "commits": [], "own_left": ["wiki/A.md"], "other_left": [], "reason": ""}
+    write(state_file(home2), json.dumps({"s-old": old}))
+    check("check-up", "a record with no wiki in it is read as before",
+          len([r for r in checkup(gamma, home2) if "gate stopped 1 file" in r["text"]]) == 1)
+    run_script(gamma, home2, {"session_id": "s-new", "hook_event_name": "Stop"})
+    check("check-up", "until the wiki has one of its own",
+          not [r for r in checkup(gamma, home2) if "gate stopped" in r["text"]])
+
+
+BROKEN_GATE = """import sys
+from pathlib import Path
+seen = Path(__file__).resolve().parent.parent.parent / "gate-runs.txt"
+with seen.open("a") as f:
+    f.write("run\\n")
+if len(seen.read_text().splitlines()) <= %d:
+    raise FileNotFoundError(2, "No such file or directory", ".git/objects/ab")
+"""
+
+
+def test_gate_that_crashes():
+    """(0.18.4) The gate's own program ending in an error is not the gate
+    stopping a page, and is not about any page."""
+    vault, home, _ = new_wiki("gate-crash", with_gate=False)
+    hook = vault / "scripts" / "hooks" / "pre-commit"
+    write(hook, HOOK.read_text(encoding="utf-8"))
+    hook.chmod(0o755)
+    write(vault / "scripts" / "vault-gate.py", BROKEN_GATE % 10000)
+    g(vault, home, "add", "-A")
+    g(vault, home, "commit", "-q", "-m", "a gate that always fails")
+    g(vault, home, "config", "core.hooksPath", "scripts/hooks")
+    names = ["wiki/Imported/Page %02d.md" % n for n in range(16)]
+    for name in names:
+        write(vault / name, "# A page\n\nWords.\n")
+    done, record = run_script(vault, home, {"session_id": "s-crash", "hook_event_name": "Stop"})
+    seen = vault.parent / "gate-runs.txt"
+    check("crash", "a gate that fails for every page alike is tried three times and no more",
+          len(seen.read_text().splitlines()) == 3, len(seen.read_text().splitlines()))
+    check("crash", "every page is named as not saved, and by the gate's fault",
+          record.get("other_left") == names and record.get("gate_crashed") == names and not record.get("git_refused"),
+          record.get("gate_crashed"))
+    check("crash", "the reason kept is the last line, which says what went wrong",
+          "FileNotFoundError" in record.get("reason", "") and "Traceback" not in json.dumps(record), record.get("reason"))
+    check("crash", "it is told apart from a page being stopped, for the band above the prompt too",
+          record.get("state") == "error", record.get("state"))
+    rows = [r for r in checkup(vault, home) if "16 files" in r["text"]]
+    check("check-up", "the check-up says the gate failed, and not that it stopped the pages",
+          len(rows) == 1 and rows[0]["guide"] == "F45" and "gate stopped" not in rows[0]["text"]
+          and "fault in the gate, not in your pages" in rows[0]["text"] and "FileNotFound" not in rows[0]["text"], rows)
+    # One that fails once: every page still goes in.
+    write(vault / "scripts" / "vault-gate.py", BROKEN_GATE % 0)
+    g(vault, home, "commit", "-q", "-am", "a gate that works")
+    for pages in (names[:1], names):
+        runs = len(seen.read_text().splitlines())
+        for name in pages:
+            write(vault / name, "# A page\n\nWords and more, %d.\n" % runs)
+        write(vault / "scripts" / "vault-gate.py", BROKEN_GATE % (runs + 1))
+        g(vault, home, "-c", "core.hooksPath=/dev/null", "commit", "-q", "-m", "fails once more", "scripts/vault-gate.py")
+        done, record = run_script(vault, home, {"session_id": "s-once", "hook_event_name": "Stop"})
+        check("crash", "a gate that fails once holds back none of %d" % len(pages),
+              record.get("state") == "committed" and not record.get("other_left")
+              and "Imported" not in dirty(vault, home), "%s %s" % (record.get("state"), record.get("other_left")))
+
+
+VANISHING = """import os, runpy, sys
+real, gone = os.scandir, sys.argv[1]
+def scandir(*args):   # pathlib of 3.9 calls it as a method of its own
+    path = args[-1] if args else "."
+    if str(path).rstrip("/").endswith(gone):
+        raise FileNotFoundError(2, "No such file or directory", str(path))
+    return real(path)
+os.scandir = scandir
+sys.argv = [sys.argv[2]]
+runpy.run_path(sys.argv[0], run_name="__main__")
+"""
+
+
+def test_gate_walks():
+    """(0.18.4) The gate lists the wiki's pages to know which links lead
+    somewhere. It went through .git as well, where git's own tidying takes
+    folders away while it looks, and it ended in an error."""
+    vault, home, _ = new_wiki("gate-walk", with_gate=False)
+    write(vault / "wiki" / "Garden" / "Roses.md", "# Roses\n")
+    write(vault / "wiki" / "Shed" / "Tools.md", "# Tools\n")
+    write(vault / ".git-set-aside-2026-01-02" / "Old.md", "# Old\n")
+    g(vault, home, "add", "wiki")
+    g(vault, home, "commit", "-q", "-m", "pages")
+    runner = vault.parent / "vanishing.py"
+    write(runner, VANISHING)
+
+    def gate(gone):
+        env = sandbox_env(vault, home)
+        done = subprocess.run([sys.executable, str(runner), gone, str(GATE)], cwd=str(vault), env=env,
+                              capture_output=True, text=True, timeout=60)
+        return done.returncode, done.stdout + done.stderr
+
+    write(vault / "wiki" / "Pond.md", "# Pond\n\n[[Roses]], [[Garden]].\n")
+    g(vault, home, "add", "wiki/Pond.md")
+    folder = sorted(p.name for p in (vault / ".git" / "objects").iterdir() if len(p.name) == 2)[0]
+    code, said = gate(".git/objects/" + folder)
+    check("walk", "a folder git takes away while the gate looks does not end it",
+          code == 0 and "Traceback" not in said, said.strip()[-70:])
+    code, said = gate("wiki/Shed")
+    check("walk", "nor does one of the wiki's own", code == 0 and "Traceback" not in said, said.strip()[-70:])
+    check("walk", "a folder's name is still told apart from a page's", "W2" in said, said[:70])
+    write(vault / "wiki" / "Pond.md", "# Pond\n\n[[Old]] and [[Nowhere]].\n")
+    g(vault, home, "add", "wiki/Pond.md")
+    code, said = gate("nothing is gone")
+    check("walk", "a page in a history set aside is not one of the wiki's, and a link to nowhere is still stopped",
+          code == 1 and "[[Old]]" in said and "[[Nowhere]]" in said, said.strip()[-70:])
+
+
+def test_disk_full(mod):
+    """(0.18.4) A full disk is a full disk: not the gate, and not a page."""
+    vault, home, _ = new_wiki("disk-full")
+    names = ["wiki/Imported/Page %02d.md" % n for n in range(8)]
+    for name in names:
+        write(vault / name, "# A page\n\nWords.\n")
+    real = mod.git
+
+    def full(where, *args, **kw):
+        if args[0] == "commit":
+            return subprocess.CompletedProcess(args, 128, "", "fatal: sha1 file '.git/objects/pack/tmp' write error. "
+                                                              "Out of diskspace\n")
+        return real(where, *args, **kw)
+    mod.git, was_home = full, os.environ.get("HOME")
+    os.environ["HOME"] = str(home)
+    try:
+        record = in_wiki(mod, vault, lambda: mod.run({"session_id": "s-full", "hook_event_name": "Stop"}))
+        mod.write_record("s-full", record)
+    finally:
+        mod.git = real
+        os.environ["HOME"] = was_home
+    check("disk", "a full disk is recorded as one, with every page named",
+          record.get("trouble") == "disk" and record.get("other_left") == names and "full" in record.get("reason", ""),
+          "%s %s" % (record.get("state"), record.get("reason")))
+    rows = [r for r in checkup(vault, home) if "8 files" in r["text"]]
+    check("check-up", "the check-up says there was no room, that nothing is lost, and how to make some",
+          len(rows) == 1 and "no room left on the disk" in rows[0]["text"] and "still on the disk" in rows[0]["text"]
+          and "System Settings" in rows[0]["text"] and "gate" not in rows[0]["text"], rows)
+
+
+def test_history_that_does_not_read():
+    """(0.18.4) A history git cannot read is not one away from its branch, and
+    does not start again by itself."""
+    aside = {}
+    for what in ("objects", "HEAD", "one save", "index"):
+        vault, home, _ = new_wiki("unread-" + what.replace(" ", "-"))
+        write(vault / "wiki" / "Pond.md", "# Pond\n\nFrogs.\n")
+        git_dir = vault / ".git"
+        if what == "HEAD":
+            write(git_dir / "HEAD", "this is not what git keeps here\n")
+        elif what == "index":
+            os.rename(git_dir / "index", vault.parent / "index-aside")
+            write(git_dir / "index", "not a list git can read\n")
+        else:
+            part = git_dir / "objects"
+            if what == "one save":
+                part = part / g(vault, home, "rev-parse", "HEAD").stdout[:2]
+            aside[what] = (part, vault.parent / "taken")
+            os.rename(*aside[what])
+        done, record = run_script(vault, home, {"session_id": "s-unread", "hook_event_name": "Stop"})
+        wanted = "index" if what == "index" else "history"
+        check("damage", "%s: recorded as what it is" % what,
+              record.get("state") == "error" and record.get("trouble") == wanted
+              and "CalledProcessError" not in record.get("reason", ""),
+              "%s %s %s" % (record.get("state"), record.get("trouble"), record.get("reason")))
+        rows = checkup(vault, home)
+        said = [r for r in rows if "last end-of-reply save" in r["text"]]
+        check("check-up", "%s: no word of a branch, nor of starting again by itself" % what,
+              len(said) == 1 and "branch" not in said[0]["text"] and "by themselves" not in said[0]["text"]
+              and "nor will the next" in said[0]["text"] and "on the disk" in said[0]["text"],
+              said[0]["text"] if said else [r["text"][:40] for r in rows])
+        if what in aside:
+            os.rename(aside[what][1], aside[what][0])
+            said = [r for r in checkup(vault, home) if "last end-of-reply save" in r["text"]]
+            check("check-up", "%s: put right since, the line says so" % what,
+                  len(said) == 1 and said[0]["level"] == "OK" and "reads properly now" in said[0]["text"], said)
+            done, record = run_script(vault, home, {"session_id": "s-unread", "hook_event_name": "Stop"})
+            check("damage", "%s: and the next save takes what was left" % what,
+                  record.get("state") == "committed" and dirty(vault, home) == "", record.get("state"))
+
+
+def test_page_become_folder():
+    """(0.18.4) A page taken away and a folder made with its name: everything
+    was saved, and one file was said to be stopped by the gate."""
+    vault, home, _ = new_wiki("page-folder")
+    write(vault / "wiki" / "Walks.md", "# Walks\n")
+    write(vault / "wiki" / "Rides.md", "# Rides\n")
+    g(vault, home, "add", "-A")
+    g(vault, home, "commit", "-q", "-m", "pages")
+    for name in ("Walks.md", "Rides.md"):
+        os.rename(vault / "wiki" / name, vault.parent / name)
+        (vault / "wiki" / name).mkdir()
+    write(vault / "wiki" / "Walks.md" / "Coast.md", "# Coast\n")
+    write(vault / "wiki" / "Other.md", "# Other\n")
+    done, record = run_script(vault, home, {"session_id": "s-folder", "hook_event_name": "Stop"})
+    held = set(g(vault, home, "ls-tree", "-r", "--name-only", "HEAD").stdout.split())
+    check("folder", "the folder's page is saved and the old page's going with it",
+          "wiki/Walks.md/Coast.md" in held and "wiki/Walks.md" not in held and "wiki/Other.md" in held, sorted(held))
+    check("folder", "and nothing is said to be stopped",
+          record.get("state") == "committed" and record.get("other_left") == [] and not record.get("git_refused"),
+          "%s %s" % (record.get("state"), record.get("reason")))
+
+
+def test_moblees_own():
+    """(0.18.4) Moblee's own files, put in the wiki by an update that could not
+    be saved, are not work of the owner's own."""
+    vault, home, _ = new_wiki("moblees-own", with_gate=False)
+    shipped = (PACK / "scripts" / "lint-v2.py").read_bytes()
+    write(vault / "scripts" / "mine.py", "# mine\n")
+    (vault / "scripts" / "lint-v2.py").write_bytes(shipped)
+    write(vault / "scripts" / "orient-extras.sh", "# laid down by the update\n")
+    # The update's own note of what it left, as scripts/update.sh writes it:
+    # under the wiki's place, which scripts/wiki-place.py says.
+    wiki = subprocess.run([sys.executable, str(PACK / "scripts" / "wiki-place.py"), str(vault)],
+                          capture_output=True, text=True).stdout.split("\n")[0]
+
+    def print_of(data):
+        return hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()
+    left = (vault / "scripts" / "orient-extras.sh").read_bytes()
+    write(home / ".config" / "moblee" / "update-left" / print_of(wiki.encode("utf-8")),
+          wiki + "\n" + print_of(left) + "\tnone\tscripts/orient-extras.sh\n")
+    done, record = run_script(vault, home, {"session_id": "s-left", "hook_event_name": "Stop"})
+    check("yours", "all three are left", len(record.get("yours_left") or []) == 3, record.get("yours_left"))
+    rows = checkup(vault, home)
+    own = [r["text"] for r in rows if "held work of your own" in r["text"]]
+    moblees = [r["text"] for r in rows if "not yet in its history" in r["text"]]
+    check("check-up", "only the owner's own file is called theirs",
+          len(own) == 1 and "1 file held work of your own" in own[0], own)
+    check("check-up", "Moblee's two are called Moblee's, and what saves them is said",
+          len(moblees) == 1 and "2 files" in moblees[0] and "next update" in moblees[0], moblees)
+    write(vault / "scripts" / "orient-extras.sh", "# laid down by the update\n# and a word of the owner's\n")
+    run_script(vault, home, {"session_id": "s-left", "hook_event_name": "Stop"})
+    own = [r["text"] for r in checkup(vault, home) if "held work of your own" in r["text"]]
+    check("check-up", "one the owner has written in since is theirs again",
+          len(own) == 1 and "2 files held work of your own" in own[0], own)
+    # The wiki named in other capitals, which a Mac takes for the same folder.
+    write(vault / "scripts" / "orient-extras.sh", "# laid down by the update\n")
+    if (vault.parent / "practice wiki").exists():
+        run_script(vault.parent / "practice wiki", home, {"session_id": "s-left", "hook_event_name": "Stop"})
+        rows = checkup(vault.parent / "practice wiki", home)
+        check("check-up", "and the update's note is found however the wiki was named",
+              any("2 files of Moblee's own" in r["text"] for r in rows), [r["text"] for r in rows])
+
+
+def test_named_otherwise():
+    """(0.18.4) A Mac finds a file by any capitals, and by an accent made
+    either way, and git goes on using the name it first met. A page put in a
+    folder whose capitals had changed was not saved, and the record said that
+    nothing was left to save."""
+    def renamed(name, old, new, with_gate=False, page="Old.md"):
+        vault, home, _ = new_wiki(name, with_gate=with_gate)
+        write(vault / old / page, "# Old\n")
+        g(vault, home, "add", "-A")
+        g(vault, home, "commit", "-q", "-m", "before")
+        os.rename(vault / old, vault / (old + " away"))
+        os.rename(vault / (old + " away"), vault / new)
+        return vault, home
+
+    def reply(vault, home, edited=()):
+        message = {"session_id": "s-names", "hook_event_name": "Stop"}
+        if edited:
+            message["transcript_path"] = claude_transcript(home / "t.jsonl", "The golf notes", edited)
+        return run_script(vault, home, message)[1]
+
+    def held(vault, home):
+        return g(vault, home, "ls-tree", "-r", "-z", "--name-only", "HEAD").stdout.split("\0")
+
+    vault, home = renamed("capitals", "wiki/golf", "wiki/Golf")
+    if not (vault / "WIKI").exists():
+        check("names", "this disk tells capitals apart, so there is nothing to ask here", True)
+        return
+    write(vault / "wiki" / "Golf" / "New.md", "# New\n")
+    record = reply(vault, home)
+    check("names", "a new page in a folder whose capitals changed is saved by the same reply",
+          record.get("state") == "committed" and dirty(vault, home) == "" and "wiki/golf/New.md" in held(vault, home),
+          (record.get("state"), dirty(vault, home)))
+    check("names", "    under the one name the history has for that folder",
+          not [n for n in held(vault, home) if n.startswith("wiki/Golf/")], held(vault, home))
+    check("names", "    and the check-up says it was saved",
+          any("saved what the reply had left" in r["text"] for r in checkup(vault, home)))
+
+    # Where the gate stops the page, it is said to be left, never "nothing left".
+    vault, home = renamed("capitals-gate", "wiki/golf", "wiki/Golf", with_gate=True)
+    write(vault / "wiki" / "Golf" / "Bad.md", "# Bad\n\n[[Nowhere at all]]\n")
+    for n in range(3):
+        write(vault / "wiki" / "Golf" / ("Good %d.md" % n), "# Good\n")
+    record = reply(vault, home)
+    check("names", "one the gate stops is left and named, and the others are saved",
+          record.get("state") == "blocked" and record.get("other_left") == ["wiki/Golf/Bad.md"]
+          and len([n for n in held(vault, home) if "/Good " in n]) == 3, record)
+    check("names", "    with git's list of what to save next as it was found",
+          dirty(vault, home).split() == ["??", "wiki/Golf/Bad.md"], dirty(vault, home))
+
+    # What a conversation changed, by the name it used for it.
+    decomposed = unicodedata.normalize("NFD", "Caf\u00e9.md")
+    for what, old, new, page in (("capitals", "wiki/golf", "wiki/Golf", "Old.md"),
+                                 ("an accent", "wiki/tea", "wiki/tea", "Caf\u00e9.md")):
+        vault, home = renamed("edited", old, new, page=page)
+        named = vault / new / (decomposed if what == "an accent" else page)
+        write(vault / old / page, "# Old\n\nMore.\n")
+        record = reply(vault, home, [named])
+        check("names", "a page the conversation changed is saved as its own, named with other %s" % what
+              if what == "capitals" else "    and with %s made the other way" % what,
+              [s["subject"] for s in history(vault, home)][-1] == "saved automatically: The golf notes",
+              [s["subject"] for s in history(vault, home)][-1])
+    vault, home = renamed("edited-wiki", "wiki/golf", "wiki/golf")
+    write(vault / "wiki" / "golf" / "Old.md", "# Old\n\nMore.\n")
+    reply(vault, home, [vault.parent / "practice wiki" / "wiki" / "golf" / "Old.md"])
+    check("names", "    and with the wiki's own folder in other capitals",
+          [s["subject"] for s in history(vault, home)][-1] == "saved automatically: The golf notes",
+          [s["subject"] for s in history(vault, home)][-1])
+
+    # The owner's own work stays theirs in a folder given other capitals.
+    vault, home = renamed("owners-capitals", "scripts", "Scripts", page="mine.py")
+    write(vault / "Scripts" / "another of mine.py", "# half-written\n")
+    write(vault / "wiki" / "Roof.md", "# Roof\n")
+    record = reply(vault, home)
+    check("names", "a new file of the owner's in Scripts is left for them, as one in scripts is",
+          record.get("yours_left") == ["Scripts/another of mine.py"] and "wiki/Roof.md" in held(vault, home), record)
+
+    # An accent in one piece in the history and in two on the disk.
+    vault, home = renamed("accents", "wiki/Caf\u00e9", "wiki/" + unicodedata.normalize("NFD", "Caf\u00e9"))
+    write(vault / "wiki" / "Caf\u00e9" / "New.md", "# New\n")
+    record = reply(vault, home)
+    check("names", "a new page in a folder whose accent is made the other way is saved",
+          record.get("state") == "committed" and dirty(vault, home) == "", (record.get("state"), dirty(vault, home)))
+    vault, home = renamed("accent-capitals", "wiki/caf\u00e9", "wiki/CAF\u00c9")
+    write(vault / "wiki" / "CAF\u00c9" / "New.md", "# New\n")
+    record = reply(vault, home)
+    check("names", "    and so is one where the letter with the accent has other capitals",
+          record.get("state") == "committed" and dirty(vault, home) == "", (record.get("state"), dirty(vault, home)))
+
+
+def test_gate_names():
+    """(0.18.4) The gate compares what is typed in a page, and what git calls a
+    folder, with the names on the disk."""
+    apart = unicodedata.normalize("NFD", "Caf\u00e9")
+
+    def gate(vault, home):
+        g(vault, home, "add", "-A")
+        done = subprocess.run([sys.executable, str(GATE)], cwd=str(vault), env=sandbox_env(vault, home),
+                              capture_output=True, text=True, timeout=60)
+        return done.returncode, done.stdout + done.stderr
+    vault, home, _ = new_wiki("gate-names", with_gate=False)
+    write(vault / "wiki" / (apart + ".md"), "# A place\n")
+    write(vault / "wiki" / "Roof.md", "# Roof\n\n[[Caf\u00e9]]\n")
+    code, said = gate(vault, home)
+    check("gate", "a link to a page whose accent is made the other way on the disk is a good link", code == 0, said)
+    write(vault / "wiki" / "Private" / (apart + ".md"), "# Private\n")
+    g(vault, home, "commit", "-q", "-m", "pages")
+    os.rename(vault / "wiki" / (apart + ".md"), vault / "wiki" / "Another place.md")
+    write(vault / "wiki" / "Roof.md", "# Roof\n\n[[Caf\u00e9]] again\n")
+    code, said = gate(vault, home)
+    check("gate", "    and one into a restricted folder is still stopped", code == 1 and "G5" in said, said)
+
+    vault, home, _ = new_wiki("gate-cluster", with_gate=False)
+    write(vault / "wiki" / "golf Cluster Notes" / "2026-01-02 One.md", "# One\n\nSource: a book.\n")
+    g(vault, home, "add", "-A")
+    g(vault, home, "commit", "-q", "-m", "one")
+    os.rename(vault / "wiki" / "golf Cluster Notes", vault / "wiki" / "Golf Cluster Notes")
+    write(vault / "wiki" / "Golf Cluster Notes" / "2026-01-03 Two.md", "# Two\n\nNo word of where from.\n")
+    code, said = gate(vault, home)
+    if (vault / "WIKI").exists():
+        check("gate", "a cluster note with no source is stopped where its folder's capitals changed",
+              code == 1 and "G4" in said, said)
+
+
+def test_version_waits():
+    """(0.18.4) VERSION says which Moblee the wiki is on. Saved by itself, with
+    the scripts and the dashboard of that Moblee still unsaved, it made the
+    history name a version whose files it did not hold."""
+    def after_an_update(name, *files):
+        vault, home, _ = new_wiki(name, with_gate=False)
+        write(vault / "VERSION", "0.18.3\n")
+        write(vault / "scripts" / "tool.py", "# old\n")
+        g(vault, home, "add", "-A")
+        g(vault, home, "commit", "-q", "-m", "before")
+        write(vault / "VERSION", "0.18.4\n")
+        write(vault / "wiki" / "Roof.md", "# Roof\n")
+        for f in files:
+            write(vault / f, "# new\n")
+        return vault, home
+
+    def reply(vault, home, **more):
+        _, record = run_script(vault, home, dict({"session_id": "s-version", "hook_event_name": "Stop"}, **more))
+        return record, dirty(vault, home)
+
+    for name, files in (("scripts", ["scripts/tool.py"]), ("dashboard", ["dashboard/server.py"]),
+                        ("both", ["scripts/new.py", "dashboard/server.py"])):
+        vault, home = after_an_update("version-" + name, *files)
+        record, left = reply(vault, home)
+        check("version", "with Moblee's files in %s unsaved, VERSION waits for them" % name,
+              "VERSION" in left and "VERSION" in (record.get("yours_left") or []), left)
+        check("version", "    and the page is saved all the same", record.get("state") == "committed" and "Roof" not in left,
+              record)
+        record, left = reply(vault, home)
+        check("version", "    and the next reply finds nothing amiss", record.get("state") == "yours"
+              and not record.get("reason"), record)
+        rows = checkup(vault, home)
+        count = len(files)
+        check("version", "    nor does the check-up, which never calls VERSION the owner's",
+              not [r for r in rows if r["level"] in ("LOOK", "PROBLEM")
+                   and not r["text"].startswith("Claude does not save the wiki")]   # no hook in a practice home
+              and any("1 file of Moblee's own" in r["text"] for r in rows)
+              and any("%d file%s held work" % (count, "" if count == 1 else "s") in r["text"] for r in rows),
+              [(r["level"], r["text"][:90]) for r in rows])
+        g(vault, home, "add", "--", *files)
+        g(vault, home, "commit", "-q", "-m", "Moblee's files", "--", *files)
+        record, left = reply(vault, home)
+        check("version", "    and once they are saved, so is VERSION", left == "" and record.get("state") == "committed", left)
+
+    # One staged and changed again since is unsaved too, though it is not on the same list.
+    vault, home = after_an_update("version-staged", "scripts/tool.py")
+    g(vault, home, "add", "--", "scripts/tool.py")
+    write(vault / "scripts" / "tool.py", "# new, and changed again\n")
+    record, left = reply(vault, home)
+    check("version", "a script staged and changed again since holds VERSION back too", "VERSION" in left, left)
+    # Nothing of Moblee's unsaved: as before, whatever else of the owner's is.
+    vault, home = after_an_update("version-alone", "CLAUDE.md")
+    record, left = reply(vault, home)
+    check("version", "the rules file alone does not", "VERSION" not in left and "CLAUDE.md" in left, left)
+
+
 def main():
     print("Testing %s" % SCRIPT)
     mod = load_script()
@@ -1438,6 +2415,29 @@ def main():
     test_by_hand(payload_vault, payload_home)
     test_outside()
     test_moved_out()
+    test_slow_commit(mod)
+    test_stopped_politely(mod)
+    test_lock_file_says_since(mod)
+    test_version_waits()
+    test_named_otherwise()
+    test_gate_names()
+    test_nested()
+    test_nested_already_tracked()
+    test_halves()
+    test_held_back_said()
+    test_interrupted()
+    test_first_save_ever()
+    test_words_in_a_title()
+    test_never_committed_with_nothing(mod)
+    test_git_itself_refuses(mod)
+    test_marker_left_alone()
+    test_whose_record()
+    test_gate_that_crashes()
+    test_gate_walks()
+    test_disk_full(mod)
+    test_history_that_does_not_read()
+    test_page_become_folder()
+    test_moblees_own()
 
     width = max(len(r[2]) for r in ROWS)
     print("")

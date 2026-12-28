@@ -35,6 +35,11 @@ Written the same way as add-habits-page.py:
 
     python3 scripts/add-reference-pages.py --vault <path>
     python3 scripts/add-reference-pages.py --vault <path> --check   # say, change nothing
+
+(0.18.4) With --refresh-mail-pass it does one other thing and nothing above: the
+Mail Pass page, which the updater adds only where there is none, gets its newer
+wording. That page also holds the owner's own answers, so it is never replaced:
+see refresh_mail_pass(). --check works with it too.
 """
 from __future__ import annotations
 
@@ -50,12 +55,32 @@ PAGES = ("Wiki Conventions", "Git and Commits", "Tools and Connections", "Readwi
 PAGE_DIR = Path("wiki") / "Wiki Operations"
 
 
+# (0.18.4) The lines of the Mail Pass page that have newer wording, each as it
+# was from 0.16.0 to 0.18.3, with where its successor stands in the template:
+# from the line that starts one way, up to the line that starts the other (None
+# for that line alone). The new words are read from the template and not kept
+# here, so there is one copy of them.
+MAIL_PASS = PAGE_DIR / "Mail Pass.md"
+MAIL_PASS_OLD = (
+    (
+        '1. **List.** `osascript scripts/mail-list-unread.applescript > "<scratch folder>/unread.txt"`. Each line is account, id, sender, subject and date, separated by tabs, and the end has one `# account: N unread; mailboxes: ...` line per account. It changes nothing. Use the session\'s scratch folder, never the wiki.',
+        "1. **List.** ", None),
+    (
+        '4. **Act.** Mark read: `osascript scripts/mail-tidy.applescript read "<account>" none "<file>"`. News: `osascript scripts/mail-tidy.applescript news "<account>" "News" "<file>"`, which makes the mailbox first if the account has none. Each prints `read <account>: N of M`; N should equal M. Write account names exactly as the list prints them, in quotes. At most four `osascript` calls in one command.',
+        "4. **Act.** ", None),
+    (
+        '- **A Gmail move times out** ("AppleEvent timed out"). Gmail accounts in Mail are slow. Run the same command again: it only acts on messages still unread in the inbox.',
+        "- **The list stops with ", "- **`End of file error"),
+)
+
+
 def index_line(names) -> str:
     return ("- Wiki Operations: the reference pages the rules file links to on demand: "
             + ", ".join(f"[[{p}]]" for p in names) + "\n")
 
 
 def write_atomic(path: Path, text: str) -> None:
+    path = path.resolve()   # the file itself, where it is a link
     mode = path.stat().st_mode & 0o777 if path.exists() else 0o644
     fd, tmp = tempfile.mkstemp(dir=str(path.parent), prefix=".tmp-")
     with os.fdopen(fd, "w", encoding="utf-8") as fh:
@@ -165,15 +190,80 @@ def add_index_line(vault: Path, check: bool, linkable: list[str]) -> str:
     return "a line was added to wiki/Index.md for: " + ", ".join(missing)
 
 
+def refresh_mail_pass(vault: Path, check: bool) -> int:
+    """Give the Mail Pass page its newer wording, a line at a time.
+
+    A line is changed only where it is still Moblee's own, word for word, and
+    stands on the page once. A line the owner or the assistant has edited, and
+    everything else on the page, the owner's answers among it, stays exactly as
+    it is, line endings included. Prints "refreshed" when it changed the page,
+    so the updater knows to commit it."""
+    page = Path(os.path.realpath(vault / MAIL_PASS))
+    source = PACKAGE_ROOT / "vault-template" / MAIL_PASS
+    try:
+        before = page.read_bytes()
+        lines = before.decode("utf-8").splitlines(keepends=True)
+        template = source.read_text(encoding="utf-8").splitlines()
+    except (OSError, ValueError):
+        print("the Mail Pass page could not be read; left as it is")
+        return 1
+    changed = 0
+    for old, first, until in MAIL_PASS_OLD:
+        start = next((i for i, l in enumerate(template) if l.startswith(first)), None)
+        if start is None:
+            continue
+        end = start + 1
+        if until is not None:
+            end = next((i for i in range(start, len(template)) if template[i].startswith(until)), None)
+            if end is None:
+                continue
+        new = template[start:end]
+        at = [i for i, l in enumerate(lines) if l.rstrip("\r\n") == old]
+        if len(at) != 1 or new == [old]:
+            continue
+        ending = lines[at[0]][len(old):]
+        fresh = [l + (ending or "\n") for l in new]
+        if not ending:   # the page's last line, with no line ending of its own
+            fresh[-1] = new[-1]
+        lines[at[0]:at[0] + 1] = fresh
+        changed += 1
+    if not changed:
+        print("the Mail Pass page has no wording to bring up to date; left as it is")
+        return 0
+    if check:
+        print("would refresh Moblee's own wording on the Mail Pass page")
+        return 0
+    try:
+        page = page.resolve()   # the page itself, where it is a link
+        fd, tmp = tempfile.mkstemp(dir=str(page.parent), prefix=".tmp-")
+        with os.fdopen(fd, "wb") as fh:
+            fh.write("".join(lines).encode("utf-8"))
+        os.chmod(tmp, page.stat().st_mode & 0o777)
+        if page.read_bytes() != before:
+            os.unlink(tmp)   # this run's own copy; the page was saved meanwhile
+            print("the Mail Pass page was being changed just then; left as it is")
+            return 1
+        os.replace(tmp, page)
+    except OSError:
+        print("the Mail Pass page could not be written; left as it is")
+        return 1
+    print("refreshed Moblee's own wording on the Mail Pass page; your answers and changes there are as they were")
+    return 0
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="Add the four reference pages to an existing Moblee vault.")
     ap.add_argument("--vault", required=True)
     ap.add_argument("--check", action="store_true", help="say what would happen; change nothing")
+    ap.add_argument("--refresh-mail-pass", action="store_true",
+                    help="only give the Mail Pass page its newer wording, where it is still Moblee's own")
     args = ap.parse_args()
     vault = Path(os.path.expanduser(args.vault))
     if not (vault / "wiki").is_dir():
         print(f"No wiki/ folder at {vault}; nothing added.")
         return 1
+    if args.refresh_mail_pass:
+        return refresh_mail_pass(vault, args.check)
     clashing = collisions(vault)
     added, failed = add_pages(vault, args.check, clashing)
     here = {p for p in PAGES if (vault / PAGE_DIR / f"{p}.md").is_file()}

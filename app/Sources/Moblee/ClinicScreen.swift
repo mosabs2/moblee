@@ -268,7 +268,7 @@ struct ClinicScreen: View {
     /// so that one line is said for where they are. The report keeps the
     /// card's own words.
     static let openTheAppPrefix = "Open the Moblee app"
-    static let offeredAtHome = "Repair, or the update, is offered on the home screen when it can help."
+    static let offeredAtHome = "\(HomeScreen.repairTitle), or the update, is offered on the home screen when it can help."
     static func onThisScreen(_ action: String) -> String {
         action.hasPrefix(openTheAppPrefix) ? offeredAtHome : action
     }

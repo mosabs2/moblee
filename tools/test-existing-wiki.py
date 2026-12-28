@@ -230,8 +230,12 @@ def mac_side(home: Path) -> set:
                 # each script's own note of how its last run ended
                 if rel.split("/")[-1] in (".commit-refused", ".install-not-committed", "in-progress", "adopt-pending"):
                     continue
+                # (0.18.4) the updater's record of what its steps have changed,
+                # which an install has no use for
+                if rel.startswith(".config/moblee/update-left/"):
+                    continue
                 if rel.startswith(".claude/projects/"):
-                    rel = ".claude/projects/<wiki>/" + rel.split("/", 3)[-1]
+                    rel =".claude/projects/<wiki>/" + rel.split("/", 3)[-1]
                 # (0.18.3) the copy of the wiki's history: its folder is named
                 # from the wiki's path and its files are the wiki's own saves,
                 # so only that there is one is compared

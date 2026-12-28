@@ -138,7 +138,7 @@ struct UpdateScreen: View {
                                talksTo: String? = nil) -> String {
         switch phase {
         case .needsCommit:
-            return "Your wiki is updated, but the change was not saved into its history. \(saveWordsLead(talksTo))"
+            return "The new files are in place, but the update was not saved into your wiki's history. \(saveWordsLead(talksTo)) \(thenUpdateAgain)"
         case .finished:
             // (stage 4b, screens H3) The list marks the part that did not
             // finish, so the sentence points at it rather than at nine ticks.
@@ -150,6 +150,8 @@ struct UpdateScreen: View {
             return partial
                 ? "Your wiki is up to date, but part of the update did not finish. The list shows which."
                 : "Your wiki is up to date."
+        case .failed(why: "wiki-newer"):
+            return HomeScreen.wikiNewerStopped
         case .failed:
             return "The update stopped. Your pages were not touched."
         default:
@@ -163,6 +165,10 @@ struct UpdateScreen: View {
     /// opens the assistant in one press.
     /// (0.18.0 review) With the button's own name, and how to paste.
     static func saveWordsLead(_ talksTo: String?) -> String { HomeScreen.pasteSteps(talksTo) }
+    /// (0.18.4) The wiki stays on its old version until an update is saved, so
+    /// the home screen goes on offering it, and running it finishes the job. That
+    /// button is on the home screen, behind this screen's Done.
+    static let thenUpdateAgain = "When that is done, come back here, press Done, then press \(HomeScreen.updateTitle) to finish."
 
     /// The parts that did not finish, as a sentence says them: "its skills",
     /// "its skills and the learning path".
@@ -256,10 +262,9 @@ struct UpdateScreen: View {
 
     /// (v0.13.0) Every owner who updates is offered the two films, as a new
     /// owner is at the end of the install: see `filmsPlace`, below.
-    /// (next release) Where the films are offered on a finished update. An owner
-    /// whose home screen had a job paused behind the update met the films
-    /// first and the card only after Done (owner's report, 5 December 2026).
-    /// So when something waits, the films go quiet under the list, as they do
+    /// Where the films are offered on a finished update. With a job paused on
+    /// the home screen behind it, the films used to come first and the job's
+    /// card only after Done. So when something waits, the films go quiet under the list, as they do
     /// on a save that did not happen, and the main button goes to what waits.
     enum FilmsPlace: Equatable { case none, button, quiet }
     static func filmsPlace(phase: InstallRun.Phase, purpose: Purpose, needsYou: String?) -> FilmsPlace {
@@ -297,14 +302,21 @@ struct UpdateScreen: View {
             return [ScreenButton(id: "main-button", title: "Done", kind: .main) { backHome() }]
         }
         if failed {
-            return [
+            // (0.18.4) Trying again changes nothing until the app is updated.
+            let newer = purpose == .update && install.phase == .failed(why: "wiki-newer")
+            var out = [
                 // (stage 4c, cold review N7) No Escape: it puts the update off.
                 ScreenButton(id: "quiet", title: "Not now", kind: .quiet) {
                     if purpose == .update { home.updateSetAside = true }
                     backHome()
                 },
-                ScreenButton(id: "main-button", title: "Try again", kind: .main, enabled: !copying) { start() },
+                ScreenButton(id: newer ? Self.tryAgainId : "main-button", title: "Try again",
+                             kind: newer ? .secondary : .main, enabled: !copying) { start() },
             ]
+            if newer {
+                out.append(ScreenButton(id: "main-button", title: HomeScreen.updateMobleeTitle, kind: .main) { HomeScreen.updateMoblee() })
+            }
+            return out
         }
         guard done else { return [] }
         var out: [ScreenButton] = []

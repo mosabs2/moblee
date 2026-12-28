@@ -34,7 +34,7 @@ Each of these was learned by getting it wrong once. They apply to anything the a
 ## About the Mac
 
 - **Verify before acting on any belief about the machine, and give every step a branch for when the belief is false.** Which Python, whether Homebrew exists and where (`/opt/homebrew` on Apple silicon, `/usr/local` on Intel), whether the Desktop is in iCloud, how much disk is free.
-- **A stock Mac has `python3` and `pip3`, never bare `pip`, and no Homebrew.** Use the Mac's own tools first.
+- **A stock Mac has `python3` and `pip3`, never bare `pip`, and no Homebrew.** Use the Mac's own tools first. Homebrew comes from the Moblee app's Add more, never from your own command window, which cannot take the Mac's password; call its tools by full path (the build skill's step 5).
 - **A vault inside an iCloud-synced Desktop or Documents folder is at risk from anything that builds or syncs inside it.** Note it on the owner's page and keep generated files out of the vault.
 - **Shell commands are composed plainly**: no `$(...)`, no backticks, no heredocs. Logic goes in a script file under `scripts/`. With Claude those shapes prompt the owner every time, and a wiki that prompts constantly teaches its owner to click yes without reading.
 

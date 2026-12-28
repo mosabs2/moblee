@@ -92,8 +92,7 @@ struct AddMoreScreen: View {
 
     // MARK: the strip while something is being added
 
-    /// (0.18.1, from an owner's report of 4 December 2026: he added something
-    /// and could not tell anything was happening.) A tinted strip across the
+    /// (0.18.1: it was hard to tell that anything was happening.) A tinted strip across the
     /// top of the page, a wheel and what is being added, the pack's own line
     /// under it, and a bar: filling, with "2 of 4 done", when several things
     /// are being added, and moving without filling for one (see
@@ -319,6 +318,8 @@ struct AddMoreScreen: View {
                 // (0.18.1) "Could not check" offers Check again on its own row,
                 // where the owner is, rather than a link under the list.
                 let checks = words == AddMore.lookAgain
+                // (0.18.4) Its Add may set a job at once, so the row says it.
+                if !checks, let notice = tile?.notice, !notice.isEmpty { row.lines.append(notice) }
                 row.end = .buttons([ScreenButton(id: AddMore.buttonId(key), title: words, kind: .secondary,
                                                  enabled: !checks || home.canLookAgain) {
                     if checks { home.lookAgain() } else { home.addFromList(key) }

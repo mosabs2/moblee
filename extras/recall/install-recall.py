@@ -25,6 +25,7 @@ from __future__ import annotations
 import argparse
 import datetime
 import hashlib
+import importlib.util
 import json
 import os
 import shlex
@@ -62,6 +63,17 @@ def backup(path: Path, stamp: str) -> Path | None:
     dst.mkdir(parents=True, exist_ok=True)
     shutil.copy2(path, dst / path.name)
     return dst / path.name
+
+
+def load_safety():
+    """(0.18.4) The safety step's own way of changing Claude's settings: a
+    linked file stays a link, a private one stays private, and a change Claude
+    makes in the meantime is kept. One copy of it, in safety/install-safety.py."""
+    spec = importlib.util.spec_from_file_location("moblee_install_safety",
+                                                  HERE.parent.parent / "safety" / "install-safety.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
 
 
 def main() -> int:
@@ -105,26 +117,42 @@ def main() -> int:
     if not isinstance(settings, dict):
         say("  Claude's settings are not in the shape Claude expects; nothing was changed")
         return 1
-    hooks = settings.get("hooks")
-    if hooks is None:
-        hooks = settings["hooks"] = {}
-    if not isinstance(hooks, dict):
+
+    def entered(now: dict) -> tuple:
+        """(the list the hook goes in, whether it is there, any pointing at an
+        old place of the wiki); ValueError where that part is another shape."""
+        hooks = {} if now.get("hooks") is None else now["hooks"]
+        ups = hooks.get("UserPromptSubmit") if isinstance(hooks, dict) else False
+        if ups is None:
+            ups = []
+        if not isinstance(ups, list):
+            raise ValueError("not in the usual shape")
+        current, stale = False, []
+        for g in ups:
+            for h in (g.get("hooks") or []) if isinstance(g, dict) else []:
+                if isinstance(h, dict) and "recall-inject.py" in str(h.get("command", "")):
+                    if str(h.get("command")) == hook_cmd:
+                        current = True
+                    else:
+                        stale.append(h)
+        return ups, current, stale
+
+    def enter(now: dict) -> None:
+        ups, current, stale = entered(now)
+        for h in stale:
+            h["command"] = hook_cmd
+            h["timeout"] = 12
+        if not current and not stale:
+            ups.append({"hooks": [{"type": "command", "command": hook_cmd, "timeout": 12}]})
+        if now.get("hooks") is None:
+            now["hooks"] = {}
+        now["hooks"]["UserPromptSubmit"] = ups
+
+    try:
+        _ups, current, stale = entered(settings)
+    except ValueError:
         say("  the part of Claude's settings this goes in is not in the usual shape; nothing was changed")
         return 1
-    ups = hooks.get("UserPromptSubmit")
-    if ups is None:
-        ups = []
-    if not isinstance(ups, list):
-        say("  the part of Claude's settings this goes in is not in the usual shape; nothing was changed")
-        return 1
-    current, stale = False, []
-    for g in ups:
-        for h in (g.get("hooks") or []) if isinstance(g, dict) else []:
-            if isinstance(h, dict) and "recall-inject.py" in str(h.get("command", "")):
-                if str(h.get("command")) == hook_cmd:
-                    current = True
-                else:
-                    stale.append(h)
     if current and not stale:
         say("  already told; nothing to change")
     elif a.dry_run:
@@ -133,19 +161,16 @@ def main() -> int:
         b = backup(SETTINGS, stamp)
         if b:
             say(f"  previous settings kept at {b}")
-        for h in stale:
-            h["command"] = hook_cmd
-            h["timeout"] = 12
-        if not current and not stale:
-            ups.append({"hooks": [{"type": "command", "command": hook_cmd, "timeout": 12}]})
-        hooks["UserPromptSubmit"] = ups
-        text = json.dumps(settings, indent=2) + "\n"
-        json.loads(text)
-        SETTINGS.parent.mkdir(parents=True, exist_ok=True)
-        tmp = SETTINGS.with_name(SETTINGS.name + f".{os.getpid()}.tmp")
-        tmp.write_text(text, encoding="utf-8")
-        json.loads(tmp.read_text(encoding="utf-8"))
-        os.replace(tmp, SETTINGS)
+        safety = load_safety()
+        try:
+            safety.change_json(SETTINGS, enter)
+        except safety.ChangedMeanwhile:
+            say("  Claude's settings kept changing while this was being added, so they were left exactly as "
+                "they are. Quit Claude, then press Try again in Moblee")
+            return 1
+        except ValueError:
+            say("  Claude's settings changed into a shape this cannot be added to; they were left as they are")
+            return 1
         say("  corrected: Claude's link to it pointed at an old place of the wiki" if stale else
             "  told: the closest wiki sections are attached to a question before Claude reads it")
     say("The nightly refresh, at twenty to five or the next wake")

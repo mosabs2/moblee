@@ -20,6 +20,7 @@ Run from the Moblee folder: python3 tools/test-parts.py
 """
 from __future__ import annotations
 
+import ast
 import json
 import os
 import shutil
@@ -144,6 +145,17 @@ def test_methods(tmp: Path) -> None:
     home = tmp / "methods"
     home.mkdir()
     bare = listed_methods(home, "none")
+    # (0.18.4) The Mac names the program a job starts with, not Moblee: each
+    # item that sets a job says so beforehand, with the name the Mac will use.
+    starts = {"weekly": (PKG / "scripts" / "cadence" / "com.moblee.weekly-lint.plist.template", "/bin/bash"),
+              "lessons": (PKG / "scripts" / "install-learning-path.py", "/bin/bash"),
+              "recall": (PKG / "extras" / "recall" / "install-recall.py", "/bin/bash"),
+              "tidy": (PKG / "scripts" / "job-switch.py", "/usr/bin/python3"),
+              "morning": (PKG / "scripts" / "job-switch.py", "/usr/bin/python3")}
+    check(all(f"\u201c{Path(program).name}\u201d can run in the background. That is " in bare[k].get("notice", "")
+              and program in where.read_text() for k, (where, program) in starts.items()),
+          "every item that sets a job says which program the Mac's notice will name")
+    check(all(not i.get("notice") for k, i in bare.items() if k not in starts), "and no other item says it")
     brew = listed_methods(home, "homebrew node devtools")
     lean = ("videos", "documents", "audio", "pictures", "recall")
     check(all(bare[k]["how"] == "terminal" for k in lean + ("film",)),
@@ -327,10 +339,141 @@ def test_quiet(tmp: Path) -> None:
     try:
         quiet_cases(tmp)
         security_cases(tmp)
+        newer_wiki_cases(tmp)
+        detail_cases()
+        settings_cases(tmp)
     finally:
         if real_home is not None:
             os.environ["HOME"] = real_home
         os.environ.pop("MOBLEE_PRACTICE", None)
+
+
+def noted(cond: bool, what: str, note: str = "") -> None:
+    check(cond, what + ("" if cond or not note else " " + note))
+
+
+APP_LIMIT = 160   # HomeModel.swift: plain(e["detail"], limit: 160) for a "fail"
+
+
+def app_keeps(said: str) -> bool:
+    """Whether the app shows a sentence of the pack's whole: it cuts at its
+    limit, and drops any character it does not know (HomeModel.plain)."""
+    return len(said) <= APP_LIMIT and all(c.isalnum() or c in " .,;/'!?-:()&" for c in said)
+
+
+def detail_cases() -> None:
+    """(0.18.4) A refusal of 261 characters reached the card cut in the middle
+    of the word that said what to do. Every sentence a check can hand over is
+    read from the script itself, with 40 characters allowed for each value put
+    into it, and has to be one the app shows to its end."""
+    swift = PKG / "app" / "Sources" / "Moblee" / "HomeModel.swift"
+    if swift.is_file():
+        noted(f'case "fail": why = Self.plain(e["detail"] as? String ?? "", limit: {APP_LIMIT})' in swift.read_text(encoding="utf-8"),
+              "the app keeps as much of a reason as this suite thinks it does")
+
+    def longest(node) -> int:
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            return len(node.value)
+        if isinstance(node, ast.JoinedStr):
+            return sum(longest(v) for v in node.values)
+        if isinstance(node, ast.FormattedValue):
+            return longest(node.value)
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+            return longest(node.left) + longest(node.right)
+        if isinstance(node, ast.IfExp):
+            return max(longest(node.body), longest(node.orelse))
+        return 40
+
+    tree = ast.parse((PKG / "scripts" / "moblee-setup.py").read_text(encoding="utf-8"))
+    read, over = 0, []
+    for fn in ast.walk(tree):
+        if not isinstance(fn, ast.FunctionDef) or not fn.name.startswith(("check_", "sidebar_state")):
+            continue
+        for n in ast.walk(fn):
+            if isinstance(n, ast.Return) and isinstance(n.value, ast.Tuple) and len(n.value.elts) == 2:
+                first = n.value.elts[0]
+                if isinstance(first, ast.Constant) and first.value in (True, None):
+                    continue   # shown for a failure only
+                read += 1
+                if longest(n.value.elts[1]) > APP_LIMIT:
+                    over.append((fn.name, n.lineno, longest(n.value.elts[1])))
+    noted(read > 40 and not over, "every reason a check can give fits what the app shows of it", f"({read} read, too long: {over})")
+
+
+def newer_wiki_cases(tmp: Path) -> None:
+    """(0.18.4) A wiki another Mac has taken to a newer Moblee: nothing is added
+    to it from an older one, which would put its older files over the newer."""
+    home, vault = make_home(tmp / "newer-wiki")
+    m, rec = load_setup(home, practice=True, name="setup_newer_wiki")
+    pack = (PKG / "VERSION").read_text().strip()
+    note = home / ".config" / "moblee" / "package-path"
+    note_before = note.read_text() if note.exists() else None
+    was = (vault / "VERSION").read_text() if (vault / "VERSION").exists() else pack + "\n"
+    (vault / "VERSION").write_text("99.0.0\n")
+    code, events, said = run_main(m, ["--only", "recall,vault-fn", "--yes", "--progress"], mac="homebrew node")
+    failed = {e["step"]: e.get("detail", "") for e in events if e["state"] == "fail"}
+    noted(code == 1 and set(failed) == {"recall", "vault-fn"} and not any(e["state"] in ("start", "ok") and e["step"] != "done" for e in events)
+          and all("newer Moblee" in d and "Nothing was added" in d and d.endswith("choose Check for Updates.")
+                  and app_keeps(d) for d in failed.values()),
+          "a wiki on a newer Moblee: every item asked for is refused before it starts, saying to update the app",
+          f"(code {code}, {events[:4]})")
+    noted((note.read_text() if note.exists() else None) == note_before and not changed_the_mac(rec),
+          "and nothing is written or run")
+    code, events, said = run_main(m, [], mac="homebrew node")
+    noted(code == 1 and "which is newer than the Moblee on this Mac" in said,
+          "and the checklist in Terminal says the same, and stops", f"(code {code}, {said[-200:]})")
+    for version in (pack, "0.4", "before 0.5", "99.0.0-beta", ""):
+        (vault / "VERSION").write_text(version + "\n")
+        code, events, said = run_main(m, ["--only", "recall", "--yes", "--progress"], mac="homebrew node")
+        noted("newer than the Moblee" not in said and any("practice run" in e.get("detail", "") for e in events),
+              f"a wiki whose VERSION is {version!r} is added to as before", f"({events[:3]})")
+    (vault / "VERSION").write_text(was)
+
+
+def settings_cases(tmp: Path) -> None:
+    """(0.18.4) The rules an item adds to Claude's settings go in the way the
+    safety step's do: the link, the permissions and Claude's own saves kept."""
+    import contextlib
+    import io
+    home, _vault = make_home(tmp / "settings-writer")
+    m, _rec = load_setup(home, practice=True, name="setup_settings_writer")
+    kept_at = home / "my settings.json"
+    kept_at.write_text('{"theme": "dark"}')
+    kept_at.chmod(0o600)
+    m.SETTINGS.parent.mkdir(parents=True, exist_ok=True)
+    if m.SETTINGS.exists():
+        m.SETTINGS.rename(m.SETTINGS.with_name("settings-before.json"))
+    m.SETTINGS.symlink_to(kept_at)
+    own_backup = m.backup
+
+    def claude_saves(path):
+        done = own_backup(path)
+        kept_at.write_text('{"theme": "light", "saved": "meanwhile"}')
+        return done
+
+    m.backup = claude_saves
+    with contextlib.redirect_stdout(io.StringIO()):
+        added = m.add_deny_rules(["mcp__thing__send"], "ask")
+    data = json.loads(kept_at.read_text())
+    noted(added is True and data == {"theme": "light", "saved": "meanwhile", "permissions": {"ask": ["mcp__thing__send"]}},
+          "a rule added to Claude's settings keeps what Claude saved at that moment", f"({data})")
+    noted(m.SETTINGS.is_symlink() and oct(kept_at.stat().st_mode & 0o777) == "0o600", "and the link and the permissions")
+    m.backup = own_backup
+    m.SETTINGS.rename(m.SETTINGS.with_name("the-link"))
+    with contextlib.redirect_stdout(io.StringIO()):
+        added = m.add_deny_rules(["mcp__thing__send"])
+    noted(added is True and oct(m.SETTINGS.stat().st_mode & 0o777) == "0o600", "a settings file made for the first time is private",
+          f"({oct(m.SETTINGS.stat().st_mode & 0o777)})")
+    for text in ("not json", "[]", '{"permissions": []}', '{"permissions": {"deny": "all"}}'):
+        m.SETTINGS.write_text(text)
+        said = io.StringIO()
+        try:
+            with contextlib.redirect_stdout(said):
+                added = m.add_deny_rules(["mcp__thing__send"])
+        except (Exception, SystemExit) as exc:
+            added = repr(exc)
+        noted(added is False and m.SETTINGS.read_text() == text and "were not added" in said.getvalue(),
+              f"settings of another shape ({text}) are left as they are, and that is said", f"({added})")
 
 
 def quiet_cases(tmp: Path) -> None:

@@ -20,7 +20,8 @@
 # Clippings/, Daily Notes/, the log) is touched, and nothing is deleted:
 # every file that is replaced is first copied to ~/.config/moblee/backups/<stamp>/.
 #
-#   1. Checks the folder is a vault and reads its current version.
+#   1. Checks the folder is a vault and reads its current version. (0.18.4) A
+#      wiki on a newer Moblee than this one is left exactly as it is.
 #   2. Replaces the vault tooling in scripts/ and dashboard/ with the new copies,
 #      lays down Moblee's own code that runs on its own (the end-of-reply save,
 #      the first-week tour, the git hooks and Claude's own additions) in
@@ -86,6 +87,7 @@ if [[ $ASSISTANT_FLAG -eq 1 ]]; then
   esac
 fi
 USTEP=""; USTEP_N=0; USTEP_TOTAL=9
+RECORDING=0   # (0.18.4) 1 while what each step changed is noted as it closes; see record_what_is_left
 emit() {
   [[ $PROGRESS -eq 1 ]] || return 0
   printf '@@moblee {"step":"%s","state":"%s","n":%d,"of":%d}\n' "$1" "$2" "$USTEP_N" "$USTEP_TOTAL"
@@ -159,6 +161,7 @@ ustep_close() {
     diary "update step $USTEP_N of $USTEP_TOTAL, $USTEP: done"
   fi
   USTEP_NOTES=()
+  if [[ $RECORDING -eq 1 ]]; then record_what_is_left; fi
 }
 ustep() {
   # closes the step before, opens the next
@@ -171,6 +174,7 @@ on_exit() {
   if [[ $code -ne 0 ]]; then
     diary "the update stopped during \"${USTEP:-starting}\" with exit code $code; the wiki's own pages were not touched"
     if [[ -n "$USTEP" ]]; then emit "$USTEP" fail; emit "$USTEP" stopped; fi
+    if [[ $RECORDING -eq 1 ]]; then record_what_is_left || true; fi
   fi
 }
 trap on_exit EXIT
@@ -198,9 +202,70 @@ if [[ $IS_VAULT -eq 0 ]]; then
   echo "Could not find the vault. Run: bash scripts/update.sh <path to your vault>"
   exit 1
 fi
+# ----- one name for the wiki, and its mark in the diary (0.18.4) ---------------
+# scripts/wiki-place.py says what the two are and why. The diary is one for the
+# whole Mac, so each run says which wiki it was for, by the mark alone. It is
+# written straight into the diary: diary() blanks the wiki's folder name out of
+# every line, and a folder called "wiki" would blank this one.
+WIKI_SAID="$(python3 "$SCRIPT_DIR/wiki-place.py" "$VAULT" 2>/dev/null || true)"
+WIKI_PLACE="$(printf '%s\n' "$WIKI_SAID" | sed -n 1p)"
+WIKI_MARK="$(printf '%s\n' "$WIKI_SAID" | sed -n 2p)"
+if [[ -z "$WIKI_PLACE" ]]; then WIKI_PLACE="$(cd "$VAULT" && pwd -P)"; fi
+diary_wiki() {
+  [[ -n "$WIKI_MARK" ]] || return 0
+  printf '%s  wiki: %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$WIKI_MARK" >> "$DIARY" 2>/dev/null || true
+}
+
 OLD_VERSION="$(cat "$VAULT/VERSION" 2>/dev/null || echo 'before 0.5')"
+
+# ----- the wiki is on a newer Moblee than this one (0.18.4) --------------------
+# A wiki kept in step between two Macs is brought up to date by whichever Mac
+# updates first. An older Moblee run on the other one then put its own older
+# scripts, dashboard and VERSION back over the newer ones, and committed that.
+# It stops here instead, before a step has run and before the choice of
+# assistant is written.
+#
+# Only two plain version numbers are ever compared. "before 0.5", an empty or
+# unreadable VERSION and anything odd in one are never "newer": those wikis are
+# updated, as they always were. scripts/install.sh carries the same test.
+version_newer() {
+  # version_newer <a> <b> : succeeds when a is a later version than b
+  local plain='^[0-9]{1,3}(\.[0-9]{1,4}){1,3}$' i x y a b
+  [[ "$1" =~ $plain && "$2" =~ $plain ]] || return 1
+  local IFS=.
+  a=($1)
+  b=($2)
+  for i in 0 1 2 3; do
+    x=$((10#${a[$i]:-0})); y=$((10#${b[$i]:-0}))   # 10#: "08" is eight, not a bad octal number
+    if [[ $x -gt $y ]]; then return 0; fi
+    if [[ $x -lt $y ]]; then return 1; fi
+  done
+  return 1
+}
+WIKI_VERSION="$(printf '%s' "$OLD_VERSION" | tr -d ' \t\r')"
+if version_newer "$WIKI_VERSION" "$NEW_VERSION"; then
+  # The heading is not "update begins": no update began, and the check-up goes
+  # on speaking of the last one that did.
+  printf '\n' >> "$DIARY" 2>/dev/null || true
+  diary "=== Moblee update not started ==="
+  diary_wiki
+  diary "the wiki is on Moblee $WIKI_VERSION, which is newer than the Moblee on this Mac ($NEW_VERSION), so nothing in it was changed; update the Moblee app on this Mac"
+  echo ""
+  echo "This wiki is on Moblee $WIKI_VERSION, which is newer than the Moblee on this Mac ($NEW_VERSION)."
+  echo "The update did not start, and nothing in the wiki was changed."
+  echo "Update the Moblee app on this Mac: open Moblee and choose Check for Updates…"
+  echo "in the Moblee menu at the top of the screen."
+  # the app shows this as an update that stopped, with the wiki's pages not touched
+  if [[ $PROGRESS -eq 1 ]]; then
+    printf '@@moblee {"step":"starting","state":"fail","n":0,"of":%d,"why":"wiki-newer"}\n' "$USTEP_TOTAL"
+  fi
+  trap - EXIT
+  exit 1
+fi
+
 printf '\n' >> "$DIARY" 2>/dev/null || true
 diary "=== Moblee update begins ==="
+diary_wiki
 diary "from version $OLD_VERSION to $NEW_VERSION; macOS $(sw_vers -productVersion 2>/dev/null || echo unknown), chip $(uname -m); started from $([[ $PROGRESS -eq 1 ]] && echo 'the app' || echo 'Terminal')"
 
 # ----- which assistant the wiki is for (v0.9) ---------------------------------
@@ -294,6 +359,164 @@ if [[ "$ASSISTANT" != "claude" || $ASSISTANT_FLAG -eq 1 ]]; then
 fi
 echo ""
 
+# ----- can the wiki's history take a save just now? (0.18.4) -------------------
+# The closing commit used to be tried whatever state git was in. With another
+# program's lock in the way every `git add` failed, and each failure was
+# silenced, so nothing was staged, "nothing staged" read as "nothing new to
+# commit", and the update was reported as finished with none of it in the
+# history. In the middle of a merge or a rebase, or with the history not on a
+# branch, a commit would land inside the unfinished change or be lost
+# afterwards. These are the states scripts/turn-end-commit.py stands aside for.
+# A lock is waited for and never taken away: Moblee does not delete.
+GIT_LOCK_WAIT=20   # seconds; a git command in a wiki takes a moment
+# An end-of-reply save holds .git/turn-end-commit.lock for as long as it runs,
+# and one may run for an hour: git's own lock is then old and still in use, and
+# must never be called left behind. The file stays after a save, so what counts
+# is whether it is held, which only asking for it can tell.
+save_is_running() {
+  [[ -f "$VAULT/.git/turn-end-commit.lock" ]] || return 1
+  python3 - "$VAULT/.git/turn-end-commit.lock" <<'PY' 2>/dev/null
+import fcntl, sys
+with open(sys.argv[1]) as lock:
+    try:
+        fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+    except BlockingIOError:
+        sys.exit(0)
+sys.exit(1)
+PY
+}
+git_lock_gone() {
+  local lock="$VAULT/.git/index.lock" waited=0
+  while true; do
+    if ! save_is_running; then
+      if [[ ! -e "$lock" ]]; then return 0; fi
+      # one older than five minutes belongs to no running command, so waiting is no use
+      if [[ -n "$(find "$lock" -mmin +5 2>/dev/null)" ]]; then return 1; fi
+    fi
+    if [[ $waited -ge $GIT_LOCK_WAIT ]]; then return 1; fi
+    sleep 1
+    waited=$((waited+1))
+  done
+}
+# The reasons below are read by the owner, on the screen and in the check-up,
+# so they are in plain words; field guide F34 and F49 say what each one is.
+git_lock_why() {
+  if save_is_running; then
+    echo "your wiki was still being saved after a reply; run the update again when that has finished"
+  elif [[ -n "$(find "$VAULT/.git/index.lock" "$VAULT/.git/HEAD.lock" "$VAULT/.git/refs/heads" -name '*.lock' -mmin +5 2>/dev/null)" ]]; then
+    echo "an earlier save stopped part-way, and nothing more can be saved there until that is put right"
+  else
+    echo "another program was using the history at that moment; run the update again in a few minutes"
+  fi
+}
+history_not_ready() {
+  # prints why the history cannot take a save now, and succeeds; fails when it can
+  local m rc=0
+  for m in MERGE_HEAD rebase-merge rebase-apply CHERRY_PICK_HEAD REVERT_HEAD BISECT_LOG; do
+    if [[ -e "$VAULT/.git/$m" ]]; then
+      echo "an earlier change to the history was started and is not finished, so nothing can be saved there yet"
+      return 0
+    fi
+  done
+  git -C "$VAULT" symbolic-ref -q HEAD >/dev/null 2>&1 || rc=$?
+  if [[ $rc -eq 1 ]]; then
+    echo "the history is away from its main line at the moment, and a save made now could be lost"
+    return 0
+  elif [[ $rc -ne 0 ]]; then
+    echo "the history could not be read"
+    return 0
+  fi
+  if ! git_lock_gone; then git_lock_why; return 0; fi
+  return 1
+}
+# What an update that could not be saved leaves changed is Moblee's own work,
+# and the next update has to commit it rather than call it the owner's. Every
+# path the closing commit would have named, and exactly how each was left, is
+# written here: the wiki, then a line for each path with its fingerprint ("gone"
+# for one that is not there), the fingerprint of the copy in the history, and
+# its name. A path is taken for Moblee's only while both still match, so one
+# word of the owner's in it since makes it theirs. One record for each wiki,
+# named from its place, however the folder was typed: an owner with two may have
+# an unsaved update in both. It is written as each step closes, so an update
+# that is killed part-way has said what it had done by then.
+LEFT_FOLDER="$HOME/.config/moblee/update-left"
+LEFT_WIKI="$WIKI_PLACE"
+LEFT_RECORD="$LEFT_FOLDER/$(printf '%s' "$LEFT_WIKI" | git hash-object --stdin 2>/dev/null || echo wiki)"
+print_of() {
+  if [[ -e "$VAULT/$1" || -L "$VAULT/$1" ]]; then
+    git -C "$VAULT" hash-object --no-filters -- "$1" 2>/dev/null || true
+  else
+    echo gone
+  fi
+}
+print_in_history() { git -C "$VAULT" rev-parse -q --verify "HEAD:$1" 2>/dev/null || echo none; }
+# LEFT_LINES: the record as this run found it. LEFT_PATHS: the paths in it that
+# are still as they were left, asked now, before this run writes to any of them.
+LEFT_LINES=()
+LEFT_PATHS=()
+LEFT_TAB=$'\t'   # bash 3.2 does not read $'...' inside a quoted ${...}
+if [[ -d "$VAULT/.git" && -s "$LEFT_RECORD" && "$(head -n 1 "$LEFT_RECORD")" == "$LEFT_WIKI" ]]; then
+  while IFS=$'\t' read -r sum old name; do
+    if [[ -z "$name" ]]; then continue; fi
+    LEFT_LINES+=("$sum"$'\t'"$old"$'\t'"$name")
+    if [[ -n "$sum" && "$sum" == "$(print_of "$name")" && "$old" == "$(print_in_history "$name")" ]]; then
+      LEFT_PATHS+=("$name")
+    fi
+  done < <(tail -n +2 "$LEFT_RECORD")
+fi
+left_by_update() {
+  local q
+  for q in ${LEFT_PATHS[@]+"${LEFT_PATHS[@]}"}; do
+    if [[ "$q" == "$1" ]]; then return 0; fi
+  done
+  return 1
+}
+
+# Three files can be told for Moblee's own with no record at all (0.18.4): a wiki
+# kept in step between two Macs, each with its own history, meets on one Mac
+# what the other's update did, and an update may be killed before a step closes.
+# The rules file, where bringing it up to date gives, to the letter, what
+# bringing the last saved one up to date gives: whatever is unsaved in it is
+# then only what this update would have done to it. The owner's own checks and
+# the ignore list, where they are still, to the letter, the file Moblee lays
+# down and were never saved; and the ignore list where all that is unsaved in it
+# is lines of Moblee's own (below, in this file) added at its end.
+only_moblees_lines_added() {
+  # only_moblees_lines_added <the last saved copy of .gitignore>
+  local size
+  size="$(wc -c < "$1" | tr -d ' ')"
+  head -c "$size" "$VAULT/.gitignore" | cmp -s - "$1" || return 1
+  ! tail -c "+$((size + 1))" "$VAULT/.gitignore" | grep -v '^[[:space:]]*$' | grep -vxF -f <(
+    { sed -n "s/^ *'\(.*\)'.*$/\1/p" "$SCRIPT_DIR/update.sh" | sed "s/'\"'\"'/'/g"
+      cat "$PACKAGE_ROOT/vault-template/.gitignore"; } 2>/dev/null | grep -v '^[[:space:]]*$') >/dev/null
+}
+as_moblee_makes_it() {
+  local last shipped="$SCRIPT_DIR/orient-extras.sh.example"
+  case "$1" in
+    CLAUDE.md|AGENTS.md)
+      [[ "$1" == "$INSTR_NAME" && -f "$VAULT/$1" && ! -L "$VAULT/$1" ]] || return 1
+      last="$(mktemp)" || return 1
+      git -C "$VAULT" show "HEAD:$1" > "$last" 2>/dev/null || return 1
+      python3 "$SCRIPT_DIR/patch-claude-md.py" --vault "$VAULT" --assistant "$ASSISTANT" --same-as "$last" >/dev/null 2>&1 ;;
+    scripts/orient-extras.sh|.gitignore)
+      if [[ "$1" == .gitignore ]]; then
+        shipped="$PACKAGE_ROOT/vault-template/.gitignore"
+        last="$(mktemp)" || return 1
+        if [[ -f "$VAULT/$1" ]] && git -C "$VAULT" show "HEAD:$1" > "$last" 2>/dev/null; then
+          only_moblees_lines_added "$last"; return
+        fi
+      fi
+      [[ "$(print_in_history "$1")" == none ]] && cmp -s "$shipped" "$VAULT/$1" ;;
+    *) return 1 ;;
+  esac
+}
+
+# The version the wiki is coming from, where VERSION was put down by an update
+# that was killed before its save, is the last one saved (0.18.4).
+if left_by_update VERSION; then
+  OLD_VERSION="$(git -C "$VAULT" show HEAD:VERSION 2>/dev/null || echo 'before 0.5')"
+fi
+
 # (v0.9.1) The closing commit stages four pages the assistant is told to write
 # to, so an owner's half-finished work on any of them was being committed under
 # "moblee: updated from X to Y" — their words, in a commit message that names
@@ -301,12 +524,49 @@ echo ""
 # Recorded here, before any step runs, because "was it the owner's already?"
 # cannot be asked once the update has written to it. Two lists, one index apart,
 # rather than a map: this has to run under the bash 3.2 that ships with macOS.
+COMMITTED_PAGES=(wiki/Identity.md "wiki/Wiki Operations/Habits and Tools.md" "wiki/Wiki Operations/Moblee Learning Path.md"
+                 "wiki/Wiki Operations/Assistant Memory.md" "wiki/Wiki Operations/Wiki Conventions.md"
+                 "wiki/Wiki Operations/Git and Commits.md" "wiki/Wiki Operations/Tools and Connections.md"
+                 "wiki/Wiki Operations/Readwise.md" "wiki/Wiki Operations/What Your Wiki Can Do.md"
+                 "wiki/Wiki Operations/Mail Pass.md")
+# (0.18.4) A Mac finds a folder by any capitals, and git does not: with Scripts/
+# in the history, "git add scripts" takes in nothing and says nothing. Where the
+# history spells one of the names this script uses in other capitals, git is
+# told to take them by any, and the comparisons here do the same.
+any_capitals() {
+  shopt -s nocasematch
+  git() {
+    local a args=() ours=0 names=0
+    for a in "$@"; do
+      if [[ $names -eq 1 ]]; then
+        case "$a" in ":("*) a=":(icase,${a#??}" ;; *) a=":(icase)$a" ;; esac
+      elif [[ "$a" == "--" ]]; then names=$ours
+      else
+        case "$a" in add|status|diff|ls-files|commit|rm) ours=1 ;; esac
+      fi
+      args+=("$a")
+    done
+    command git "${args[@]}"
+  }
+}
+if [[ -d "$VAULT/.git" && "$(git -C "$VAULT" config --bool core.ignorecase 2>/dev/null || true)" == true ]]; then
+  NAMES=(VERSION CLAUDE.md AGENTS.md .gitignore .moblee/seed-state.json "Daily Notes/_TEMPLATE.md"
+         wiki/Index.md wiki/log.md wiki/_context.md "${COMMITTED_PAGES[@]}")
+  ANY_NAMES=(':(icase)scripts' ':(icase)dashboard' ':(icase).claude')
+  for p in "${NAMES[@]}"; do ANY_NAMES+=(":(icase)$p"); done
+  if git -C "$VAULT" -c core.quotepath=false ls-files -- "${ANY_NAMES[@]}" 2>/dev/null \
+     | grep -vE '^(scripts|dashboard|[.]claude)(/|$)' | grep -vxF -f <(printf '%s\n' "${NAMES[@]}") >/dev/null; then
+    any_capitals
+  fi
+fi
 OWNER_DIRTY=()
 OWNER_SUM=()
 if [[ -d "$VAULT/.git" ]]; then
-  for p in wiki/Identity.md "wiki/Wiki Operations/Habits and Tools.md" "wiki/Wiki Operations/Moblee Learning Path.md" "wiki/Wiki Operations/Assistant Memory.md" "wiki/Wiki Operations/Wiki Conventions.md" "wiki/Wiki Operations/Git and Commits.md" "wiki/Wiki Operations/Tools and Connections.md" "wiki/Wiki Operations/Readwise.md" "wiki/Wiki Operations/What Your Wiki Can Do.md" "wiki/Wiki Operations/Mail Pass.md"; do
+  for p in "${COMMITTED_PAGES[@]}"; do
     if git -C "$VAULT" ls-files --error-unmatch -- "$p" >/dev/null 2>&1; then
       if ! git -C "$VAULT" diff --quiet -- "$p" 2>/dev/null || ! git -C "$VAULT" diff --cached --quiet -- "$p" 2>/dev/null; then
+        # (0.18.4) unless it is just as an update that could not be saved left it
+        if left_by_update "$p"; then continue; fi
         OWNER_DIRTY+=("$p")
         OWNER_SUM+=("$(cksum < "$VAULT/$p" 2>/dev/null || true)")
       fi
@@ -319,14 +579,23 @@ fi
 # any of them was being committed under "moblee: updated from X to Y" (found by
 # the unanchored review of 27 September 2026, by running it). What counts as
 # the owner's: the rules file and .gitignore, and in Moblee's own folders any
-# file the pack does not ship, where either has work that is untracked or not
-# yet staged. Staged-only changes are not counted: they are what an update
-# whose commit was refused leaves behind, and the next run must commit them.
+# file the pack does not ship, where either has work that is not yet saved.
+# (0.18.4) Staged or not: work that was staged and no more used to be taken for
+# what an update whose commit was refused had left, and went into Moblee's save
+# without a word. What such an update left is known by its record, or by
+# as_moblee_makes_it.
 PRE_DIRTY=()
 owners_own_file() {
   case "$1" in
     CLAUDE.md|AGENTS.md|.gitignore) return 0 ;;
     VERSION|.claude/settings.local.json) return 1 ;;
+    # (0.18.4) a copy an update was stopped in the middle of; see put_file
+    *.moblee-new) return 1 ;;
+    # (0.18.4) the two files of the dashboard the owner's own choices are kept
+    # in: theirs from the moment they differ from what the pack ships
+    dashboard/dashboard-charts.json|dashboard/settings.json)
+      if cmp -s "$VAULT/$1" "$PACKAGE_ROOT/$1"; then return 1; fi
+      return 0 ;;
     # (v0.10.0) Claude's own additions are the one thing the pack ships under
     # one name and lays into the wiki under another: mods/ at the pack root
     # becomes scripts/claude-mods/ in the wiki. The test below asks whether the
@@ -337,20 +606,37 @@ owners_own_file() {
     scripts/claude-mods/*)
       if [[ -e "$PACKAGE_ROOT/mods/${1#scripts/claude-mods/}" ]]; then return 1; fi
       return 0 ;;
+    # (0.18.4) the same for memory search, which the pack keeps in extras/recall/
+    scripts/recall/*)
+      if [[ -e "$PACKAGE_ROOT/extras/recall/${1##*/}" ]]; then return 1; fi
+      return 0 ;;
   esac
   [[ -e "$PACKAGE_ROOT/$1" || -e "$PACKAGE_ROOT/vault-template/$1" ]] && return 1
   return 0
 }
-if [[ -d "$VAULT/.git" ]]; then
+own_files_changed() {
+  # the names of those files, each ended by a NUL
+  local entry
   while IFS= read -r -d '' entry; do
-    xy="${entry:0:2}"
-    q="${entry:3}"
-    case "$xy" in R*|C*) IFS= read -r -d '' _orig || true ;; esac
-    if [[ "$xy" == "??" || "${xy:1:1}" != " " ]] && owners_own_file "$q"; then
-      PRE_DIRTY+=("$q")
-    fi
-  done < <(git -C "$VAULT" status --porcelain -z --untracked-files=all -- scripts dashboard VERSION CLAUDE.md AGENTS.md .gitignore .claude "Daily Notes/_TEMPLATE.md" 2>/dev/null)
+    if owners_own_file "${entry:3}"; then printf '%s\0' "${entry:3}"; fi
+  done < <(git -C "$VAULT" status --porcelain -z --no-renames --untracked-files=all -- scripts dashboard VERSION CLAUDE.md AGENTS.md .gitignore .claude "Daily Notes/_TEMPLATE.md" 2>/dev/null)
+}
+EXTRAS_LEFT=0
+if [[ -d "$VAULT/.git" ]]; then
+  while IFS= read -r -d '' q; do
+    # (0.18.4) unless it is just as an update that could not be saved left it
+    if left_by_update "$q"; then continue; fi
+    if as_moblee_makes_it "$q"; then LEFT_PATHS+=("$q"); else PRE_DIRTY+=("$q"); fi
+  done < <(own_files_changed)
+  if left_by_update scripts/orient-extras.sh || as_moblee_makes_it scripts/orient-extras.sh; then EXTRAS_LEFT=1; fi
 fi
+pre_dirty() {
+  local q
+  for q in ${PRE_DIRTY[@]+"${PRE_DIRTY[@]}"}; do
+    if [[ "$q" == "$1" ]]; then return 0; fi
+  done
+  return 1
+}
 # owner_dirty_sum <path> : print what the file held before this run, and succeed,
 # if the owner had uncommitted work in it; fail silently if they did not.
 owner_dirty_sum() {
@@ -362,6 +648,108 @@ owner_dirty_sum() {
   return 1
 }
 
+# (0.18.4) What this run has changed so far that was not the owner's before it,
+# for the next update to know as Moblee's own (see left_by_update). The paths are
+# those the closing commit names, staged or not; a renamed file is two of them.
+# What a step has done to a page is known by these, which the steps set.
+EXTRAS_ADDED=0; RULES_DIRTY=0; RULES_RENAMED=0
+INDEX_CLEAN_BEFORE=0; INDEX_SUM_BEFORE=""; INDEX_SEEDED=0
+MAIL_PASS_ADDED=0; MAIL_PASS_REFRESHED=0; PLAN_PARTS_ADDED=0; DAILY_NOTES_ADDED=0
+STAMP_CLEAN=()
+not_the_owners() {
+  local c
+  if pre_dirty "$1" || owner_dirty_sum "$1" >/dev/null; then return 1; fi
+  if left_by_update "$1"; then return 0; fi
+  case "$1" in
+    CLAUDE.md) [[ $RULES_DIRTY -eq 0 ]] ;;
+    AGENTS.md) [[ $RULES_DIRTY -eq 0 && ( "$ASSISTANT" != "claude" || -L "$VAULT/AGENTS.md" || $RULES_RENAMED -eq 1 ) ]] ;;
+    scripts/orient-extras.sh) [[ $EXTRAS_ADDED -eq 1 ]] ;;
+    "Daily Notes/_TEMPLATE.md") [[ $DAILY_NOTES_ADDED -eq 1 || $PLAN_PARTS_ADDED -eq 1 ]] ;;
+    "wiki/Wiki Operations/Mail Pass.md") [[ $MAIL_PASS_ADDED -eq 1 || $MAIL_PASS_REFRESHED -eq 1 ]] ;;
+    wiki/Index.md|wiki/log.md|wiki/_context.md)
+      if [[ "$1" == "wiki/Index.md" ]]; then
+        if [[ $INDEX_SEEDED -eq 1 ]]; then return 0; fi
+        # not yet asked in full: a step has added its line to a clean Index
+        if [[ $INDEX_CLEAN_BEFORE -eq 1 && "$(cksum < "$VAULT/$1" 2>/dev/null || true)" != "$INDEX_SUM_BEFORE" ]]; then return 0; fi
+      fi
+      for c in ${STAMP_CLEAN[@]+"${STAMP_CLEAN[@]}"}; do
+        if [[ "$c" == "$1" ]]; then return 0; fi
+      done
+      return 1 ;;
+    *) return 0 ;;
+  esac
+}
+changed_now() {
+  # every path of those that differs from the last save, each ended by a NUL,
+  # with the fingerprint of the copy in the history before it ("none" for one
+  # that is not there) and a space between.
+  # Asked at every step, so without the lock git would take to tidy up as it
+  # looks: a save after a reply may be running, and would find it in its way.
+  local entry i
+  while IFS= read -r -d '' entry; do
+    case "$entry" in
+      "? "*) printf 'none %s\0' "${entry:2}" ;;
+      "1 "*)   # 1 XY sub mH mI mW <in the history> <staged> <path>
+        for i in 1 2 3 4 5 6; do entry="${entry#* }"; done
+        if [[ "${entry%% *}" =~ ^0+$ ]]; then printf 'none %s\0' "${entry#* * }"
+        else printf '%s %s\0' "${entry%% *}" "${entry#* * }"; fi ;;
+      "u "*)   # one in the middle of a merge: ten fields, then the path
+        for i in 1 2 3 4 5 6 7 8 9 10; do entry="${entry#* }"; done
+        printf '%s %s\0' "$(print_in_history "$entry")" "$entry" ;;
+    esac
+  done < <(git --no-optional-locks -C "$VAULT" status --porcelain=v2 -z --no-renames --untracked-files=all -- \
+             scripts dashboard VERSION CLAUDE.md AGENTS.md .gitignore .claude .moblee/seed-state.json "Daily Notes/_TEMPLATE.md" \
+             wiki/Index.md wiki/log.md wiki/_context.md "${COMMITTED_PAGES[@]}" 2>/dev/null)
+}
+note_what_is_left() {
+  local q old line i
+  local names=() olds=() prints=()
+  printf '%s\n' "$LEFT_WIKI"
+  while IFS= read -r -d '' q; do
+    old="${q%% *}"; q="${q#* }"
+    if ! not_the_owners "$q"; then
+      # an earlier run's line for a path the owner has changed since is kept
+      for line in ${LEFT_LINES[@]+"${LEFT_LINES[@]}"}; do
+        if [[ "${line#*$LEFT_TAB*$LEFT_TAB}" == "$q" ]]; then printf '%s\n' "$line"; fi
+      done
+    elif [[ -f "$VAULT/$q" && "$q" != '"'* && "$q" != *$'\n'* ]]; then
+      names+=("$q"); olds+=("$old")
+    else   # not there any more, or a name that git would not read as it is
+      printf '%s\t%s\t%s\n' "$(print_of "$q")" "$old" "$q"
+    fi
+  done < <(changed_now)
+  if [[ ${#names[@]} -eq 0 ]]; then return 0; fi
+  # their fingerprints asked for all at once: a Mac that is busy takes a while
+  # to start a program, and this is done at every step
+  while IFS= read -r line; do prints+=("$line"); done \
+    < <(printf '%s\n' "${names[@]}" | git -C "$VAULT" hash-object --no-filters --stdin-paths 2>/dev/null)
+  for ((i = 0; i < ${#names[@]}; i++)); do
+    # one that cannot be read ends git's answer there; then each is asked alone
+    if [[ ${#prints[@]} -eq ${#names[@]} ]]; then line="${prints[$i]}"; else line="$(print_of "${names[$i]}")"; fi
+    printf '%s\t%s\t%s\n' "$line" "${olds[$i]}" "${names[$i]}"
+  done
+}
+# After a run that was saved: a path in the record that is still not in the
+# history was left out because the owner has changed it since. That is said, and
+# its line is kept for as long as it is so.
+keep_what_is_skipped() {
+  local q line
+  printf '%s\n' "$LEFT_WIKI"
+  while IFS= read -r -d '' q; do
+    q="${q#* }"
+    for line in ${LEFT_LINES[@]+"${LEFT_LINES[@]}"}; do
+      if [[ "${line#*$LEFT_TAB*$LEFT_TAB}" == "$q" ]]; then printf '%s\n' "$line"; fi
+    done
+  done < <(changed_now)
+}
+write_record() {
+  # write_record <what prints it> : whole, or the old one stays
+  mkdir -p "$LEFT_FOLDER" 2>/dev/null || true
+  "$1" > "$LEFT_RECORD.new" 2>/dev/null && mv -f "$LEFT_RECORD.new" "$LEFT_RECORD" 2>/dev/null || true
+}
+record_what_is_left() { write_record note_what_is_left; }
+if [[ -d "$VAULT/.git" ]]; then RECORDING=1; fi
+
 keep_copy() {
   # keep_copy <path inside vault or home> : copy to the backup folder, keeping the relative name
   local src="$1"
@@ -369,8 +757,37 @@ keep_copy() {
     local rel="${src#$VAULT/}"
     rel="${rel#$HOME/}"
     mkdir -p "$BACKUP/$(dirname "$rel")"
-    cp -R "$src" "$BACKUP/$rel"
+    cp -RH "$src" "$BACKUP/$rel"   # -H: where it is a link, what it leads to
   fi
+}
+
+# (0.18.4) A file is put in place whole or not at all: copied beside its place
+# under a name of its own, then given the real name in one step. A copy straight
+# over it, stopped by a power cut or a full disk, leaves half a file, or an
+# empty one. A name left behind that way is used again by the next run. As with
+# a copy straight over it, a link stays a link and the file it leads to is
+# written, and one that could be run by its own name still can.
+put_file() {
+  # put_file <from> <to> [runs] : the last for one that is run by its own name
+  local to="$2"
+  if [[ -L "$to" ]]; then to="$(python3 -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$to")" || return 1; fi
+  cp "$1" "$to.moblee-new" || return 1
+  if [[ "${3:-}" == "runs" || -x "$to" ]]; then chmod +x "$to.moblee-new" 2>/dev/null || true; fi
+  mv -f "$to.moblee-new" "$to"
+}
+put_folder() {
+  # put_folder <from> <to> [names in it to leave alone] : the files that differ
+  local from="$1" to="$2" f rel n
+  shift 2
+  while IFS= read -r -d '' f; do
+    rel="${f#"$from"/}"
+    for n in "$@"; do
+      if [[ "$n" == "$rel" ]]; then continue 2; fi
+    done
+    if cmp -s "$f" "$to/$rel"; then continue; fi
+    mkdir -p "$(dirname "$to/$rel")"
+    put_file "$f" "$to/$rel"
+  done < <(find "$from" -name __pycache__ -prune -o -type f -print0)
 }
 
 # ----- 2. tooling --------------------------------------------------------------
@@ -388,15 +805,14 @@ mkdir -p "$VAULT/scripts"
 # every `git status` they run and would be swept into their own next `git add`
 # anyway. From then on it is theirs: no later commit of Moblee's stages it, so
 # what they write in it is never carried into "moblee: updated from X to Y".
-EXTRAS_ADDED=0
+EXTRAS_ADDED=$EXTRAS_LEFT   # (0.18.4) or laid down by an update that was not saved
 # A wiki being taken over on a second Mac (existing-wiki.py sets this) may
 # still be arriving by sync. This file is the owner's once it exists, so a
 # blank one made here could be carried back over the first Mac's own. It is not
 # made on that run; the next ordinary update makes it if there really is none.
 TAKING_OVER="${MOBLEE_TAKING_OVER:-0}"
 if [[ "$TAKING_OVER" != "1" && -f "$SCRIPT_DIR/orient-extras.sh.example" && ! -f "$VAULT/scripts/orient-extras.sh" ]]; then
-  cp "$SCRIPT_DIR/orient-extras.sh.example" "$VAULT/scripts/orient-extras.sh"
-  chmod +x "$VAULT/scripts/orient-extras.sh" 2>/dev/null || true
+  put_file "$SCRIPT_DIR/orient-extras.sh.example" "$VAULT/scripts/orient-extras.sh" runs
   EXTRAS_ADDED=1
   echo "   added scripts/orient-extras.sh (yours from here on; updates never change it)"
   diary "added scripts/orient-extras.sh, the owner's own orientation checks"
@@ -411,9 +827,7 @@ if [[ -f "$VAULT/scripts/recall/recall.py" ]]; then
     if [[ -f "$SCRIPT_DIR/../extras/recall/$tool" ]] && ! cmp -s "$SCRIPT_DIR/../extras/recall/$tool" "$VAULT/scripts/recall/$tool"; then
       [[ -f "$VAULT/scripts/recall/$tool" ]] && keep_copy "$VAULT/scripts/recall/$tool"
       # whole or not at all: a refresh running in the background never reads a half-written script
-      cp "$SCRIPT_DIR/../extras/recall/$tool" "$VAULT/scripts/recall/$tool.new"
-      chmod +x "$VAULT/scripts/recall/$tool.new" 2>/dev/null || true
-      mv -f "$VAULT/scripts/recall/$tool.new" "$VAULT/scripts/recall/$tool"
+      put_file "$SCRIPT_DIR/../extras/recall/$tool" "$VAULT/scripts/recall/$tool" runs
       echo "   refreshed scripts/recall/$tool (memory search) — if you had edited it, your copy is in ~${BACKUP#$HOME}"
       diary "refreshed scripts/recall/$tool"
     fi
@@ -448,7 +862,7 @@ for tool in lint-v2.py vault-gate.py vault-orient-preflight.sh log-append.py wee
     else
       continue   # identical already: not rewritten, so its date does not suggest a change that did not happen
     fi
-    cp "$SCRIPT_DIR/$tool" "$VAULT/scripts/$tool"
+    put_file "$SCRIPT_DIR/$tool" "$VAULT/scripts/$tool"
   fi
 done
 # (0.17.0) scripts/hooks is no longer refreshed in the wiki: git runs the hooks
@@ -465,8 +879,7 @@ for dir in wiki-galaxy; do
     else
       echo "   added scripts/$dir"
     fi
-    mkdir -p "$VAULT/scripts/$dir"
-    cp -R "$SCRIPT_DIR/$dir/." "$VAULT/scripts/$dir/"
+    put_folder "$SCRIPT_DIR/$dir" "$VAULT/scripts/$dir"
   fi
 done
 # (0.17.0) Moblee's own code that runs on its own (the end-of-reply save, the
@@ -508,26 +921,22 @@ if [[ -d "$PACKAGE_ROOT/dashboard" ]]; then
     # (0.12.0) The owner's own dashboard files survive the refresh: the chart
     # list their assistant adds to, and the settings the page writes (read
     # aloud on or off). One owner's read-aloud choice was undone by an update
-    # that replaced the page wholesale. Only a file that differs from what the
-    # pack ships is set aside, so a pack change to the shipped chart list
-    # still reaches an owner who never touched theirs.
+    # that replaced the page wholesale.
+    # (0.18.4) They are never written to, not even for a moment. They used to be
+    # copied over with the rest and put back afterwards, so an update that
+    # stopped in between left the shipped list, or an empty file, where theirs
+    # had been, and the next update took that for theirs and saved it.
     dash_kept=()
-    mkdir -p "$BACKUP/dashboard-kept"
     for f in dashboard-charts.json settings.json; do
       if [[ -f "$VAULT/dashboard/$f" ]] && ! cmp -s "$VAULT/dashboard/$f" "$PACKAGE_ROOT/dashboard/$f" 2>/dev/null; then
-        cp "$VAULT/dashboard/$f" "$BACKUP/dashboard-kept/$f"
         dash_kept+=("$f")
+        echo "   kept your own dashboard/$f (the update never replaces it)"
+        diary "kept the owner's own dashboard/$f through the refresh"
       fi
     done
-    mkdir -p "$VAULT/dashboard"
-    cp -R "$PACKAGE_ROOT/dashboard/." "$VAULT/dashboard/"
     # (the ${arr[@]+"${arr[@]}"} form: an empty array under `set -u` is an
-    # error on the Mac's bash 3.2, and this loop is empty for most owners)
-    for f in ${dash_kept[@]+"${dash_kept[@]}"}; do
-      cp "$BACKUP/dashboard-kept/$f" "$VAULT/dashboard/$f"
-      echo "   kept your own dashboard/$f (the update never replaces it)"
-      diary "kept the owner's own dashboard/$f through the refresh"
-    done
+    # error on the Mac's bash 3.2, and this list is empty for most owners)
+    put_folder "$PACKAGE_ROOT/dashboard" "$VAULT/dashboard" ${dash_kept[@]+"${dash_kept[@]}"}
   fi
 fi
 # ----- Claude's own additions (v0.10.0) ---------------------------------------
@@ -634,7 +1043,7 @@ rename_agents_to_claude() {
   if [[ -d "$VAULT/.git" ]] && git -C "$VAULT" ls-files --error-unmatch -- AGENTS.md >/dev/null 2>&1; then
     local dirty=0
     if ! git -C "$VAULT" diff --quiet -- AGENTS.md 2>/dev/null || ! git -C "$VAULT" diff --cached --quiet -- AGENTS.md 2>/dev/null; then
-      dirty=1
+      if ! left_by_update AGENTS.md; then dirty=1; fi
     fi
     # -f only where CLAUDE.md is the link, which the rename then takes the place of
     if [[ $over_link -eq 1 ]]; then
@@ -656,7 +1065,9 @@ rename_agents_to_claude() {
     # the file's history follows it plainly and none of the owner's other
     # staged work is swept in. If the commit does not go through, the rename
     # stays staged and goes into the updater's own commit at the end.
-    elif git -C "$VAULT" commit --quiet -m "moblee: AGENTS.md renamed to CLAUDE.md, so that Claude and ChatGPT read one file" -- AGENTS.md CLAUDE.md >/dev/null 2>&1; then
+    # (0.18.4) Not tried while the history cannot take a save.
+    elif ! history_not_ready >/dev/null \
+         && git -C "$VAULT" commit --quiet -m "moblee: AGENTS.md renamed to CLAUDE.md, so that Claude and ChatGPT read one file" -- AGENTS.md CLAUDE.md >/dev/null 2>&1; then
       echo "   AGENTS.md renamed to CLAUDE.md (its history goes with it; committed)"
     else
       echo "   AGENTS.md renamed to CLAUDE.md (its history goes with it; committed with the update below)"
@@ -820,6 +1231,8 @@ if [[ -f "$VAULT/wiki/Index.md" ]]; then
     if git -C "$VAULT" diff --quiet -- wiki/Index.md 2>/dev/null \
        && git -C "$VAULT" diff --cached --quiet -- wiki/Index.md 2>/dev/null; then
       INDEX_CLEAN_BEFORE=1
+    elif left_by_update wiki/Index.md; then
+      INDEX_CLEAN_BEFORE=1   # (0.18.4) changed, but only by an update that could not be saved
     else
       INDEX_DIRTY_BEFORE=1
     fi
@@ -912,13 +1325,46 @@ if [[ -z "$MAIL_PASS_ELSEWHERE" && -f "$PACKAGE_ROOT/vault-template/$MAIL_PASS_R
   # A page that cannot be written (a folder the owner locked) is noted and
   # the update goes on, as the Habits and Tools page is.
   if mkdir -p "$VAULT/wiki/Wiki Operations" 2>/dev/null \
-     && cp "$PACKAGE_ROOT/vault-template/$MAIL_PASS_REL" "$VAULT/$MAIL_PASS_REL" 2>/dev/null; then
+     && put_file "$PACKAGE_ROOT/vault-template/$MAIL_PASS_REL" "$VAULT/$MAIL_PASS_REL" 2>/dev/null; then
     MAIL_PASS_ADDED=1
     echo "   added $MAIL_PASS_REL (the morning mail pass; off until you say yes to it)"
     diary "added the Mail Pass page; the pass stays off until the owner says yes"
   else
     echo "   (Mail Pass page not added; ask $ASSISTANT_LABEL to create it from the template)"
     ustep_note "the Mail Pass page was not added"
+  fi
+fi
+# (0.18.4) A Mail Pass page already there gets the newer wording, line by line,
+# and only where a line is still Moblee's own word for word: the page also holds
+# the owner's answers. Not while the owner has unsaved work in it, nor while the
+# history cannot take a save, when the change would be left lying in their page;
+# the next update does it then. Not on a take-over either, where the page may
+# still be arriving by sync.
+MAIL_PASS_REFRESHED=0
+if [[ $MAIL_PASS_ADDED -eq 0 && "$TAKING_OVER" != "1" && -f "$VAULT/$MAIL_PASS_REL" ]]; then
+  MAIL_PASS_SAID="$(python3 "$SCRIPT_DIR/add-reference-pages.py" --vault "$VAULT" --refresh-mail-pass --check 2>/dev/null || true)"
+  if [[ "$MAIL_PASS_SAID" == "would refresh"* ]]; then
+    MAIL_PASS_STATE=""
+    if [[ -d "$VAULT/.git" ]]; then
+      MAIL_PASS_STATE="$(git -C "$VAULT" status --porcelain --untracked-files=all -- "$MAIL_PASS_REL" 2>/dev/null || echo unknown)"
+    fi
+    if [[ -n "$MAIL_PASS_STATE" ]]; then
+      echo "   $MAIL_PASS_REL has changes not yet saved in the wiki's history, so its newer wording waits for the next update"
+      diary "    the Mail Pass page held uncommitted work; its newer wording was left for the next update"
+    elif [[ -d "$VAULT/.git" ]] && history_not_ready >/dev/null; then
+      echo "   the newer wording for $MAIL_PASS_REL waits for the next update"
+    else
+      keep_copy "$VAULT/$MAIL_PASS_REL"
+      MAIL_PASS_SAID="$(python3 "$SCRIPT_DIR/add-reference-pages.py" --vault "$VAULT" --refresh-mail-pass 2>&1 || true)"
+      if [[ "$MAIL_PASS_SAID" == refreshed* ]]; then
+        MAIL_PASS_REFRESHED=1
+        echo "   $MAIL_PASS_SAID (old copy kept)"
+        diary "refreshed Moblee's own wording on the Mail Pass page"
+      else
+        echo "   (the Mail Pass page keeps its older wording; harmless)"
+        ustep_note "the Mail Pass page was not refreshed"
+      fi
+    fi
   fi
 fi
 # (0.16.0) The page of everything the wiki can do, generated from this pack's
@@ -930,7 +1376,7 @@ python3 "$SCRIPT_DIR/catalogue-page.py" --vault "$VAULT" --package "$PACKAGE_ROO
 if [[ ! -e "$VAULT/$CATALOGUE_REL" && -f "$PACKAGE_ROOT/vault-template/$CATALOGUE_REL" ]]; then
   # could not be generated here: the template's short page stands in, so the
   # links to it resolve, until the owner says "show me everything"
-  cp "$PACKAGE_ROOT/vault-template/$CATALOGUE_REL" "$VAULT/$CATALOGUE_REL" 2>/dev/null \
+  put_file "$PACKAGE_ROOT/vault-template/$CATALOGUE_REL" "$VAULT/$CATALOGUE_REL" 2>/dev/null \
     || ustep_note "the page of what the wiki can do was not added"
 fi
 # (0.16.0) The Plan's three parts in the daily note template: two subheadings
@@ -988,7 +1434,7 @@ echo "$PACKAGE_ROOT" > "$HOME/.config/moblee/package-path"
 DAILY_NOTES_ADDED=0
 if [[ ! -f "$VAULT/Daily Notes/_TEMPLATE.md" && -f "$PACKAGE_ROOT/vault-template/Daily Notes/_TEMPLATE.md" ]]; then
   mkdir -p "$VAULT/Daily Notes"
-  cp "$PACKAGE_ROOT/vault-template/Daily Notes/_TEMPLATE.md" "$VAULT/Daily Notes/_TEMPLATE.md"
+  put_file "$PACKAGE_ROOT/vault-template/Daily Notes/_TEMPLATE.md" "$VAULT/Daily Notes/_TEMPLATE.md"
   echo "   added Daily Notes/_TEMPLATE.md (the brain skill's daily patterns need it)"
   # (v0.9.1) Commit it with the update. Left out of the commit list, this
   # template arrived as an untracked folder and sat in every owner's working
@@ -1070,9 +1516,8 @@ fi
 # ----- 10. version and commit -------------------------------------------------
 ustep finish
 echo "9. Version and commit"
-echo "$NEW_VERSION" > "$VAULT/VERSION"
 if [[ ! -f "$VAULT/.gitignore" && -f "$PACKAGE_ROOT/vault-template/.gitignore" ]]; then
-  cp "$PACKAGE_ROOT/vault-template/.gitignore" "$VAULT/.gitignore"
+  put_file "$PACKAGE_ROOT/vault-template/.gitignore" "$VAULT/.gitignore"
   echo "   added .gitignore (keeps reports, editor state and caches out of git)"
 elif [[ -f "$VAULT/.gitignore" ]]; then
   # (v0.9.4) Every wiki installed before now already has a .gitignore, so the
@@ -1157,9 +1602,136 @@ elif [[ -f "$VAULT/.gitignore" ]]; then
     done
   fi
 fi
+# (0.18.4) Where the history cannot take a save, nothing is staged at all: an
+# add in the middle of a merge would mark the owner's own conflict as settled.
+NOT_SAVED_WHY=""
 if [[ -d "$VAULT/.git" ]]; then
+  NOT_SAVED_WHY="$(history_not_ready || true)"
+fi
+# VERSION is put down only with the save that holds the rest, and is put back
+# below where that save is not made (0.18.4). It used to be left on the new
+# number, the next end-of-reply save took it in by itself, and the history then
+# named a version whose scripts it did not hold. It also means the wiki goes on
+# asking for the update that finishes the job.
+VERSION_WAS="$(cat "$VAULT/VERSION" 2>/dev/null || true; echo .)"   # the dot keeps the line ends
+if left_by_update VERSION; then
+  # put down by an update that was killed before its save: the last saved one is meant
+  VERSION_WAS="$(git -C "$VAULT" show HEAD:VERSION 2>/dev/null || true; echo .)"
+fi
+if [[ -z "$NOT_SAVED_WHY" ]]; then echo "$NEW_VERSION" > "$VAULT/VERSION"; fi
+if [[ $RECORDING -eq 1 ]]; then
+  record_what_is_left
+  RECORDING=0   # from here on, only once it is known whether the update was saved
+fi
+if [[ -d "$VAULT/.git" && -z "$NOT_SAVED_WHY" ]]; then
   (
     cd "$VAULT"
+    # (0.18.4) What is the owner's is named to git as left out, both as the files
+    # are taken in and in the commit itself. It used to be taken in with the
+    # folder it is in and out again afterwards, so an update that was killed in
+    # between, or a lock in the way of the second half, left it staged, and the
+    # next update committed it as Moblee's without a word.
+    THEIRS=(${PRE_DIRTY[@]+"${PRE_DIRTY[@]}"})
+    leave_out() {
+      # leave_out <path ...> : into LEAVE, what of the owner's is inside these.
+      # Only what is inside: given one that is elsewhere, with a shorter name
+      # than the folder of the path it is to take in, git takes in nothing and
+      # says nothing. ("literal": a name with a * or a [ in it is that one file.)
+      local q p
+      LEAVE=()
+      for q in ${THEIRS[@]+"${THEIRS[@]}"}; do
+        for p in "$@"; do
+          if [[ "$q" == "$p/"* ]]; then LEAVE+=(":(exclude,literal)$q"); break; fi
+        done
+      done
+    }
+    # (0.18.4) What git says when a lock is in its way names the lock.
+    # LOCK_WHY is asked for at that moment: a save, or its lock, may well
+    # be over by the time it is told.
+    LOCK_WHY=""
+    a_lock_did_it() {
+      # a_lock_did_it <what git said>
+      if save_is_running || [[ -e .git/index.lock || "$1" == *".lock': File exists"* ]]; then
+        if [[ -z "$LOCK_WHY" ]] || save_is_running; then LOCK_WHY="$(git_lock_why)"; fi
+        return 0
+      fi
+      return 1
+    }
+    # (0.18.4) VERSION waits for the save, so a reason that never ends would
+    # have the wiki asking for this update for ever. There are two such kinds,
+    # and neither stops the save of the rest.
+    # One: a folder this history cannot hold, since it is a link to another
+    # place, or has a history of its own. Told once for each folder.
+    ELSEWHERE=()
+    kept_elsewhere() {
+      # kept_elsewhere <path>
+      local d="$1" e why=""
+      while :; do
+        if [[ -L "$d" && -d "$d" ]]; then why=link
+        elif [[ -d "$d" && -e "$d/.git" ]]; then
+          # unless this history holds the files in it all the same
+          e="$(git ls-files -- "$d" 2>/dev/null | sed -n 1p)"
+          if [[ "$e" != "$d/"* && "$e" != "\"$d/"* ]]; then why=own; fi
+        fi
+        if [[ -n "$why" ]]; then break; fi
+        if [[ "$d" != */* ]]; then return 1; fi
+        d="${d%/*}"
+      done
+      for e in ${ELSEWHERE[@]+"${ELSEWHERE[@]}"}; do
+        if [[ "$e" == "$why $d" ]]; then return 0; fi
+      done
+      ELSEWHERE+=("$why $d")
+    }
+    # Two: one file git will not take, where git itself can save. It may want a
+    # program this Mac does not have, or be told to leave that part alone.
+    git_can_save() {
+      printf 'moblee %s %s\n' "$$" "$(date +%s)" | git hash-object -w --stdin >/dev/null 2>&1 \
+        && git update-index --force-write-index >/dev/null 2>&1
+    }
+    UNTAKEN=()
+    UNTAKEN_SAID=""
+    one_by_one() {
+      # one_by_one <path> : what has changed in it, each by itself. LEAVE is set.
+      local f said
+      git_can_save || return 1
+      while IFS= read -r -d '' f; do
+        if said="$(git add -A -- ":(literal)$f" 2>&1)"; then continue; fi
+        if a_lock_did_it "$said"; then return 1; fi
+        UNTAKEN+=("$f")
+        UNTAKEN_SAID="${UNTAKEN_SAID:-$said}"
+        THEIRS+=("$f")   # left out of the save itself, as the owner's are
+      done < <(git ls-files -z -m -o --exclude-standard -- "$1" ${LEAVE[@]+"${LEAVE[@]}"} 2>/dev/null)
+    }
+    untaken() {
+      local f
+      for f in ${UNTAKEN[@]+"${UNTAKEN[@]}"}; do
+        if [[ "$f" == "$1" ]]; then return 0; fi
+      done
+      return 1
+    }
+    # stage <path> : fails where the save is not to name it. A path git is told
+    # to ignore is no failure. Any other is tried once more, when a lock that has
+    # just appeared is gone, and is then remembered. The first to fail settles
+    # it, so a lock that stays is waited for once and not for each path.
+    ADD_FAILED=()
+    stage() {
+      local said
+      if [[ ${#ADD_FAILED[@]} -gt 0 ]]; then return 0; fi
+      if kept_elsewhere "$1"; then return 1; fi
+      leave_out "$1"
+      if said="$(git add -A -- "$1" ${LEAVE[@]+"${LEAVE[@]}"} 2>&1)"; then return 0; fi
+      if git check-ignore -q -- "$1" 2>/dev/null; then return 0; fi
+      a_lock_did_it "$said" || true
+      if git_lock_gone && said="$(git add -A -- "$1" ${LEAVE[@]+"${LEAVE[@]}"} 2>&1)"; then return 0; fi
+      if ! a_lock_did_it "$said"; then
+        LOCK_WHY=""
+        if one_by_one "$1"; then
+          if untaken "$1"; then return 1; fi
+          return 0
+        fi
+      fi
+      ADD_FAILED+=("$1")
+    }
     # Only what the update touched is committed; the owner's own uncommitted
     # work stays uncommitted, for them and their Claude to commit as they see fit.
     # One path per git add: a single missing path makes git stage nothing at all.
@@ -1172,11 +1744,19 @@ if [[ -d "$VAULT/.git" ]]; then
     # the starting memories are written to for ChatGPT.
     # The commit names its paths, so anything else the owner had staged stays
     # staged for their own commit and is not swept into this one.
+    #
+    # (v0.9.1) scripts/orient-extras.sh is the owner's from the moment it lands.
+    # The list below names the whole scripts folder, so every update committed
+    # whatever the owner had written in it, under "moblee: updated from X to Y".
+    # Any run but the one that laid it down leaves it out. That run does commit
+    # its own stub: see the step that lays it down, further up this file.
+    if [[ $EXTRAS_ADDED -eq 0 ]]; then THEIRS+=(scripts/orient-extras.sh); fi
     COMMIT_PATHS=()
     for p in scripts dashboard VERSION CLAUDE.md AGENTS.md .gitignore .claude wiki/Identity.md "wiki/Wiki Operations/Moblee Learning Path.md" "wiki/Wiki Operations/Habits and Tools.md" "wiki/Wiki Operations/Assistant Memory.md" "Daily Notes/_TEMPLATE.md"; do
       # in a wiki for Claude alone, an AGENTS.md that is a file of its own is the
       # owner's, kept for some other tool, and is left for them to commit
       if [[ "$p" == "AGENTS.md" && "$ASSISTANT" == "claude" && ! -L "$p" ]]; then continue; fi
+      if [[ -e "$p" ]] && kept_elsewhere "$p"; then continue; fi
       # (v0.9.1) the Daily Notes template goes in only when this run added it,
       # so an owner's own notes folder is never swept into Moblee's commit
       # (0.16.0) or when it gained the Plan's two parts and was clean beforehand
@@ -1194,27 +1774,13 @@ if [[ -d "$VAULT/.git" ]]; then
         fi
         continue
       fi
+      if pre_dirty "$p"; then continue; fi   # the owner's; named to them below
       if [[ -e "$p" || -L "$p" ]]; then
-        git add -A -- "$p" 2>/dev/null || true
         # named in the commit only if git now knows it: a path git ignores
         # would otherwise make the whole commit fail
-        if git ls-files --error-unmatch -- "$p" >/dev/null 2>&1; then COMMIT_PATHS+=("$p"); fi
+        if stage "$p" && git ls-files --error-unmatch -- "$p" >/dev/null 2>&1; then COMMIT_PATHS+=("$p"); fi
       fi
     done
-    # (v0.9.1) scripts/orient-extras.sh is the owner's from the moment it lands.
-    # The line above stages the whole scripts folder, so every update committed
-    # whatever the owner had written in it, under "moblee: updated from X to Y".
-    # Any run but the one that created it therefore takes the file back out of
-    # the index, and out of the commit's own pathspec as well, because a commit
-    # that names its paths takes the working tree for them and would otherwise
-    # carry it in whatever the index said. The creating run does commit its own
-    # stub: see the step that lays it down, further up this file.
-    if [[ $EXTRAS_ADDED -eq 0 && -e scripts/orient-extras.sh ]]; then
-      git reset -q -- scripts/orient-extras.sh >/dev/null 2>&1 || true
-      if [[ ${#COMMIT_PATHS[@]} -gt 0 ]]; then
-        COMMIT_PATHS+=(":(exclude)scripts/orient-extras.sh")
-      fi
-    fi
     # AGENTS.md renamed above, its own commit not made and the link not made
     # either: the old name's removal belongs in this commit with the new name
     if [[ $RULES_RENAMED -eq 1 && $RULES_DIRTY -eq 0 && ! -e AGENTS.md && ! -L AGENTS.md ]] && ! git diff --cached --quiet -- AGENTS.md 2>/dev/null; then
@@ -1223,8 +1789,7 @@ if [[ -d "$VAULT/.git" ]]; then
     # (v0.9) the Index, where the starting memories step added its link and the
     # owner had no uncommitted work of their own in it beforehand
     if [[ $INDEX_SEEDED -eq 1 && -e wiki/Index.md ]]; then
-      git add -- wiki/Index.md 2>/dev/null || true
-      if git ls-files --error-unmatch -- wiki/Index.md >/dev/null 2>&1; then COMMIT_PATHS+=("wiki/Index.md"); fi
+      if stage wiki/Index.md && git ls-files --error-unmatch -- wiki/Index.md >/dev/null 2>&1; then COMMIT_PATHS+=("wiki/Index.md"); fi
     fi
     # (v0.9.4) the four reference pages, and only the ones THIS run laid down.
     # Once a page exists it is the owner's and the assistant's to add to, and a
@@ -1235,14 +1800,14 @@ if [[ -d "$VAULT/.git" ]]; then
     # present, never committed them. A page the owner has uncommitted work in
     # is still left for them.
     # (0.16.0) and the page of what the wiki can do, which the update writes
-    # whole each time; the Mail Pass page only on the run that added it.
+    # whole each time; the Mail Pass page only on the run that added it, or
+    # (0.18.4) that gave it newer wording.
     TOUR_PAGES=("wiki/Wiki Operations/What Your Wiki Can Do.md")
-    if [[ $MAIL_PASS_ADDED -eq 1 ]]; then TOUR_PAGES+=("wiki/Wiki Operations/Mail Pass.md"); fi
+    if [[ $MAIL_PASS_ADDED -eq 1 || $MAIL_PASS_REFRESHED -eq 1 ]]; then TOUR_PAGES+=("wiki/Wiki Operations/Mail Pass.md"); fi
     for p in "wiki/Wiki Operations/Wiki Conventions.md" "wiki/Wiki Operations/Git and Commits.md" "wiki/Wiki Operations/Tools and Connections.md" "wiki/Wiki Operations/Readwise.md" "${TOUR_PAGES[@]}"; do
       if owner_dirty_sum "$p" >/dev/null; then continue; fi
       if [[ -e "$p" ]]; then
-        git add -- "$p" 2>/dev/null || true
-        if git ls-files --error-unmatch -- "$p" >/dev/null 2>&1; then COMMIT_PATHS+=("$p"); fi
+        if stage "$p" && git ls-files --error-unmatch -- "$p" >/dev/null 2>&1; then COMMIT_PATHS+=("$p"); fi
       fi
     done
     # (v0.9.4) the record of which starting notes the owner has taken out, which
@@ -1250,34 +1815,68 @@ if [[ -d "$VAULT/.git" ]]; then
     # updater commits it; left untracked it would sit in the owner's wiki as a
     # change they never made, which is the fault v0.9.2 fixed for the Index.
     if [[ -e ".moblee/seed-state.json" ]]; then
-      git add -- ".moblee/seed-state.json" 2>/dev/null || true
-      if git ls-files --error-unmatch -- ".moblee/seed-state.json" >/dev/null 2>&1; then
+      if stage ".moblee/seed-state.json" && git ls-files --error-unmatch -- ".moblee/seed-state.json" >/dev/null 2>&1; then
         COMMIT_PATHS+=(".moblee/seed-state.json")
       fi
     fi
     # the starter pages the updater dated, where the owner had no uncommitted work of their own
     for p in ${STAMP_CLEAN[@]+"${STAMP_CLEAN[@]}"}; do
       if [[ -e "$p" ]]; then
-        git add -- "$p" 2>/dev/null || true
-        if git ls-files --error-unmatch -- "$p" >/dev/null 2>&1; then COMMIT_PATHS+=("$p"); fi
+        if stage "$p" && git ls-files --error-unmatch -- "$p" >/dev/null 2>&1; then COMMIT_PATHS+=("$p"); fi
+      fi
+    done
+    # (0.18.4) whatever an update that could not be saved left, still as it left
+    # it: the pages above among it, which are otherwise named only by the run
+    # that writes them
+    for p in ${LEFT_PATHS[@]+"${LEFT_PATHS[@]}"}; do
+      if [[ $RULES_DIRTY -eq 1 && ( "$p" == "CLAUDE.md" || "$p" == "AGENTS.md" ) ]]; then continue; fi
+      # a rename is saved whole or not at all: the old name is never taken out
+      # of the history while the new one is left for the owner
+      if [[ "$p" == "AGENTS.md" && ! -e "$p" && ! -L "$p" ]] && ! left_by_update CLAUDE.md; then continue; fi
+      if [[ -e "$p" || -L "$p" ]] || git ls-files --error-unmatch -- "$p" >/dev/null 2>&1; then
+        if ! stage "$p"; then continue; fi
+      fi
+      # known to git now, or gone from it since the last save
+      if git ls-files --error-unmatch -- "$p" >/dev/null 2>&1 || git cat-file -e "HEAD:$p" 2>/dev/null; then
+        COMMIT_PATHS+=("$p")
       fi
     done
     # (v0.9.6) Paths the owner had uncommitted work in before this run are
-    # theirs: taken back out of the index and out of the commit's pathspec, the
-    # way scripts/orient-extras.sh always has been. What the update wrote into
-    # them is left with their work for their own next commit, and they are told.
+    # theirs. What the update wrote into them is left with their work for their
+    # own next commit, and they are told.
+    leave_out ${COMMIT_PATHS[@]+"${COMMIT_PATHS[@]}"}
+    COMMIT_PATHS+=(${LEAVE[@]+"${LEAVE[@]}"})
     for q in ${PRE_DIRTY[@]+"${PRE_DIRTY[@]}"}; do
-      git reset -q -- "$q" >/dev/null 2>&1 || true
-      KEPT=()
-      for c in ${COMMIT_PATHS[@]+"${COMMIT_PATHS[@]}"}; do
-        [[ "$c" == "$q" ]] || KEPT+=("$c")
-      done
-      COMMIT_PATHS=(${KEPT[@]+"${KEPT[@]}"})
-      if [[ ${#COMMIT_PATHS[@]} -gt 0 ]]; then COMMIT_PATHS+=(":(exclude)$q"); fi
       echo "   $q held changes of yours that were not yet committed, so it is left for your own"
       echo "   next commit, with anything this update added to it; nothing of yours was committed."
       diary "    $q held uncommitted work of the owner's; left out of the update's commit"
     done
+    # (0.18.4) Something git would not take in. A commit without it would put
+    # the new version number in the history with part of the update missing, so
+    # none is made, and it is said the way a refused commit is.
+    if [[ ${#ADD_FAILED[@]} -gt 0 ]]; then
+      WHY="${LOCK_WHY:-${ADD_FAILED[0]}, or something in it, could not be added to the history}"
+      printf '@why %s\n' "$WHY" > "$COMMIT_REFUSED" 2>/dev/null || true
+      exit 0
+    fi
+    for q in ${ELSEWHERE[@]+"${ELSEWHERE[@]}"}; do
+      if [[ "$q" == "link "* ]]; then
+        echo "   ${q#* }/ is a link to a folder kept somewhere else, so what is in it is not kept in this"
+      else
+        echo "   ${q#* }/ has a history of its own, so what is in it is not kept in this"
+      fi
+      echo "   wiki's history. What this update changed there is in place."
+      diary "    ${q#* }/ is kept outside this wiki's history (${q%% *}); what the update changed there is not in its save"
+    done
+    if [[ ${#UNTAKEN[@]} -gt 0 ]]; then
+      echo "   git would not take these into the wiki's history. They are in place, but not saved there:"
+      for q in "${UNTAKEN[@]}"; do
+        echo "     - $q"
+        diary "    $q: git would not take it in; left out of the update's save"
+      done
+      echo "   The rest of the update is saved without them. Tell $ASSISTANT_LABEL what git said:"
+      printf '%s\n' "$UNTAKEN_SAID" | sed 's/^/     | /'
+    fi
     # (v0.9.6) The app's queue file, where git is already keeping it. The line
     # added to .gitignore above does nothing for a file git already tracks, and
     # a wiki whose assistant commits everything has been tracking this one since
@@ -1317,12 +1916,35 @@ if [[ -d "$VAULT/.git" ]]; then
       # never committed. It happened to a real owner on 21 September 2026, whose
       # CLAUDE.md had grown past the commit gate's size cap. The subshell cannot
       # set a variable the rest of the script will see, so it leaves a note.
-      if git commit --quiet -m "moblee: updated from $OLD_VERSION to $NEW_VERSION$STAMP_NOTE" -- "${COMMIT_PATHS[@]}"; then
+      # (0.18.4) A lock that appears just here is waited for once, and is told
+      # as the lock it is: the gate has refused nothing.
+      close_it() { git commit --quiet -m "moblee: updated from $OLD_VERSION to $NEW_VERSION$STAMP_NOTE" -- "${COMMIT_PATHS[@]}" 2>&1; }
+      SAID=""; CLOSED=0
+      if SAID="$(close_it)"; then CLOSED=1
+      elif [[ "$SAID" == *".lock': File exists"* ]] && a_lock_did_it "$SAID"; then
+        if git_lock_gone && SAID="$(close_it)"; then CLOSED=1; fi
+      fi
+      if [[ -n "$SAID" && ( $CLOSED -eq 1 || -z "$LOCK_WHY" ) ]]; then printf '%s\n' "$SAID"; fi
+      if [[ $CLOSED -eq 1 ]]; then
         echo "   committed: moblee: updated from $OLD_VERSION to $NEW_VERSION"
+      elif [[ -n "$LOCK_WHY" ]]; then
+        printf '@why %s\n' "$LOCK_WHY" > "$COMMIT_REFUSED" 2>/dev/null || true
       else
         echo "   the closing commit was refused; the update is staged but not committed"
-        printf '%s\n' "${COMMIT_PATHS[@]}" > "$COMMIT_REFUSED" 2>/dev/null || true
+        # the files by name, so that the number told is of files
+        git diff --cached --name-only -- "${COMMIT_PATHS[@]}" > "$COMMIT_REFUSED" 2>/dev/null || true
+        if [[ ! -s "$COMMIT_REFUSED" ]]; then printf '%s\n' "${COMMIT_PATHS[@]}" > "$COMMIT_REFUSED" 2>/dev/null || true; fi
       fi
+    fi
+    # (0.18.4) Looked at once more, so that nothing of Moblee's is called saved
+    # when it is not. What has been told above is not told again.
+    if [[ ! -s "$COMMIT_REFUSED" ]]; then
+      while IFS= read -r -d '' q; do
+        q="${q#* }"
+        if ! not_the_owners "$q" || untaken "$q" || kept_elsewhere "$q"; then continue; fi
+        echo "   $q is in place, but is not saved in the wiki's history yet."
+        diary "    $q: still not in the history after the update's save"
+      done < <(changed_now)
     fi
   )
 fi
@@ -1332,16 +1954,25 @@ fi
 # refreshes it. It never stops the update: one that cannot be made now is made
 # at the next save, and the check-up says so meanwhile (F77).
 # Judged by the script's last line, not its exit: one that was skipped, or
-# found another refresh running, exits 0 having made no copy.
+# found another refresh running, exits 0 having made no copy. (0.18.4) "busy"
+# is that other refresh, the one the save just above began: the copy is being
+# made as this is asked, and is there a moment later.
 if [[ -f "$SCRIPT_DIR/history-copy.py" && -d "$VAULT/.git" ]]; then
-  HISTORY_SAID="$(python3 "$SCRIPT_DIR/history-copy.py" --vault "$VAULT" 2>/dev/null | tail -n 1)" || true
+  HISTORY_OUT="$(python3 "$SCRIPT_DIR/history-copy.py" --vault "$VAULT" 2>/dev/null)" || true
+  HISTORY_SAID="$(printf '%s\n' "$HISTORY_OUT" | tail -n 1)"
+  HISTORY_WHY="$(printf '%s\n' "$HISTORY_OUT" | sed -n -e "s/^No copy of the wiki's history was made: //p" -e "s/^The copy of the wiki's history could not be refreshed: //p" | head -n 1)"
+  HISTORY_WHY="${HISTORY_WHY%.}"
   case "$HISTORY_SAID" in
     "@@moblee-history copied"|"@@moblee-history unchanged")
       echo "   a copy of the wiki's history is kept outside the wiki, refreshed after every save"
       diary "history copy: brought up to date outside the wiki" ;;
+    "@@moblee-history busy")
+      echo "   the copy of the wiki's history that is kept outside the wiki is being brought up to date now"
+      diary "history copy: being brought up to date outside the wiki at this moment" ;;
     *)
-      echo "   no copy of the wiki's history was made outside the wiki this time; the next save makes it (the update itself is fine)"
-      diary "history copy: NOT made this time (${HISTORY_SAID#@@moblee-history }); the next save makes it" ;;
+      echo "   the copy of the wiki's history outside the wiki was not made this time: ${HISTORY_WHY:-it did not say why}."
+      echo "   The next save tries again. (The update itself is fine.)"
+      diary "history copy: NOT made this time (${HISTORY_WHY:-it did not say why}); the next save tries again" ;;
   esac
 fi
 
@@ -1349,15 +1980,50 @@ fi
 # everywhere the owner or their assistant might look: the step state the app
 # shows, the diary the check-up reads, and the screen.
 COMMIT_WAS_REFUSED=0
-if [[ -s "$COMMIT_REFUSED" ]]; then
+if [[ -n "$NOT_SAVED_WHY" ]]; then
   COMMIT_WAS_REFUSED=1
+elif [[ -s "$COMMIT_REFUSED" ]]; then
+  COMMIT_WAS_REFUSED=1
+  # (0.18.4) a commit that was never tried leaves its reason, not a list of paths
+  NOT_SAVED_WHY="$(sed -n 's/^@why //p' "$COMMIT_REFUSED")"
   REFUSED_COUNT=$(wc -l < "$COMMIT_REFUSED" | tr -d ' ')
+fi
+# (0.18.4) not saved, so not on the new version yet: see VERSION_WAS above. A
+# wiki that had no VERSION keeps the one it was given: nothing is deleted.
+if [[ $COMMIT_WAS_REFUSED -eq 1 && "$VERSION_WAS" != "." && "$VERSION_WAS" != "$(cat "$VAULT/VERSION" 2>/dev/null || true; echo .)" ]]; then
+  printf '%s' "${VERSION_WAS%.}" > "$VAULT/VERSION"
+  git -C "$VAULT" add -- VERSION >/dev/null 2>&1 || true
+fi
+# What this run could not save is in the record already, and is put there once
+# more as the last look found it. After a run that was saved, the record keeps
+# only what was left out of it.
+if [[ $COMMIT_WAS_REFUSED -eq 1 ]]; then
+  record_what_is_left
+elif [[ -s "$LEFT_RECORD" ]]; then
+  write_record keep_what_is_skipped
+  while IFS=$'\t' read -r _sum _old q; do
+    if [[ -z "$q" || ! ( -e "$VAULT/$q" || -L "$VAULT/$q" ) ]]; then continue; fi
+    if left_by_update "$q"; then continue; fi   # nobody has changed it: git would not take it, and that is told
+    TOLD=0
+    for c in ${PRE_DIRTY[@]+"${PRE_DIRTY[@]}"}; do
+      if [[ "$c" == "$q" ]]; then TOLD=1; fi   # said as the commit was made
+    done
+    if [[ $TOLD -eq 0 ]]; then
+      echo "   $q has changed since the last update, which could not be saved, so it is left for"
+      echo "   your own next save, with what that update added to it."
+    fi
+    diary "    $q: changed since an update that was not saved; left out of this update's commit"
+  done < <(tail -n +2 "$LEFT_RECORD" 2>/dev/null)
 fi
 
 if [[ -n "$USTEP" ]]; then
   if [[ $COMMIT_WAS_REFUSED -eq 1 ]]; then
     emit "$USTEP" needs-commit
-    diary "update step $USTEP_N of $USTEP_TOTAL, $USTEP: the files are in place but the closing commit was REFUSED; $REFUSED_COUNT file(s) staged and not committed"
+    if [[ -n "$NOT_SAVED_WHY" ]]; then
+      diary "update step $USTEP_N of $USTEP_TOTAL, $USTEP: the files are in place but the closing commit was NOT MADE: $NOT_SAVED_WHY."
+    else
+      diary "update step $USTEP_N of $USTEP_TOTAL, $USTEP: the files are in place but the closing commit was REFUSED; $REFUSED_COUNT file(s) staged and not committed"
+    fi
     USTEP_NOTES=()
   else
     ustep_close
@@ -1381,9 +2047,26 @@ if [[ $COMMIT_WAS_REFUSED -eq 1 ]]; then
   diary "=== Moblee update finished, BUT THE UPDATE IS NOT COMMITTED ==="
   echo
   echo "   One thing is not finished."
-  echo "   The new files are all in place, but the closing commit was refused,"
-  echo "   so $REFUSED_COUNT file(s) are staged and not committed."
-  echo "   Tell $ASSISTANT_LABEL: \"the Moblee update did not commit, please look and commit it\"."
+  if [[ -n "$NOT_SAVED_WHY" ]]; then
+    echo "   The new files are all in place, but they could not be saved in the wiki's history:"
+    echo "   $NOT_SAVED_WHY."
+  else
+    echo "   The new files are all in place, but the closing commit was refused,"
+    echo "   so $REFUSED_COUNT file(s) are staged and not committed."
+  fi
+  if [[ "$NOT_SAVED_WHY" == *"run the update again"* ]]; then
+    # a save that was only still running: the reason has said what to do already
+    echo "   There is nothing to mend, and nothing to ask $ASSISTANT_LABEL."
+    if [[ "$OLD_VERSION" != "$NEW_VERSION" ]]; then
+      echo "   Until the update has been run again, your wiki goes on saying it is on version $OLD_VERSION."
+    fi
+  else
+    echo "   Tell $ASSISTANT_LABEL: \"the Moblee update did not commit, please look and commit it\"."
+    if [[ "$OLD_VERSION" != "$NEW_VERSION" ]]; then
+      echo "   Then run the update again. It finishes the job, and until it has, your wiki goes on"
+      echo "   saying it is on version $OLD_VERSION."
+    fi
+  fi
   echo
 else
   diary "=== Moblee update finished ==="
@@ -1426,7 +2109,11 @@ fi
 
 echo ""
 echo "==================================================================="
-echo "  Updated to $NEW_VERSION."
+if [[ $COMMIT_WAS_REFUSED -eq 1 ]]; then
+  echo "  The files of $NEW_VERSION are in place, but the update is not finished."
+else
+  echo "  Updated to $NEW_VERSION."
+fi
 echo "==================================================================="
 echo ""
 echo "Your wiki's content was not touched."

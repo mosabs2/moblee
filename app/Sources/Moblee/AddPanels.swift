@@ -187,7 +187,7 @@ enum AddPanel {
                             value: facts.paid ? "Can cost money" : "Free", warn: facts.paid))
         }
         out.append(Fact(symbol: "list.bullet", label: "What you will need to do", value: needs(tile),
-                        lines: needsList(tile)))
+                        sub: tile.notice.isEmpty || tile.again ? nil : tile.notice, lines: needsList(tile)))
         return out
     }
 
@@ -198,7 +198,7 @@ enum AddPanel {
         }
         var said = "\(tile.title). \(what)"
         for fact in facts(tile, f) {
-            said += " \(fact.label): \(fact.value)." + (fact.sub.map { " \($0)." } ?? "")
+            said += " \(fact.label): \(sentenceCase(fact.value))" + (fact.sub.map { " " + sentenceCase($0) } ?? "")
             for (i, line) in fact.lines.enumerated() { said += " \(i + 1). \(line)." }
         }
         said += " \(reassurance(tile)) Buttons: \(notNow), \(add)."
@@ -791,6 +791,7 @@ struct AddPanelView: View {
                     .fixedSize(horizontal: false, vertical: true)
                 if let sub = fact.sub {
                     Text(sub).words(.body).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 if !fact.lines.isEmpty {
                     VStack(alignment: .leading, spacing: Room.of(4, scale)) {

@@ -70,6 +70,9 @@ The groups:
             words), F53 once a due time and the margin for a sleeping laptop
             have passed, and never a fault when it is not switched on; weekly,
             daily and hourly schedules read as the Mac's scheduler reads them.
+  wording   (0.18.4) One secret, and one kept, are spoken of as one.
+  python    (0.18.4) The Python an assistant uses that trusts no website (F79):
+            said only when the Mac's own Python is content at the same moment.
 
 Everything is built under $TMPDIR. Nothing is deleted, here or anywhere: the
 practice wikis are left where they are (a few kilobytes) and named at the end.
@@ -737,7 +740,7 @@ def test_guard_version(doctor, work):
           bool(unsure) and "says it is v" not in " ".join(r["text"] for r in rows))
     check("guardver", "and says which line to rely on instead, as CANNOT TELL lines must",
           bool(unsure) and "the line above" in unsure[0]["text"]
-          and "Repair" in unsure[0]["text"])
+          and "Put back" in unsure[0]["text"])
 
     # 5. Nothing to compare against: the version is still said, as the guard's
     #    own word for itself.
@@ -912,6 +915,10 @@ def test_saving(doctor, work):
         {"command": "python3 %s" % shlex.quote(str(tilde / "scripts" / "turn-end-commit.py"))}]}]}})
     check("saving", "a path holding a space and a quote mark is read back whole",
           doctor.saving_registered(spelled, tilde)[0] is True)
+    other = wiki.parent / wiki.name.swapcase()
+    if other.exists():
+        check("saving", "a wiki named with other capitals than its hook is the same wiki",
+              doctor.saving_registered(settings, other) == (True, ""), doctor.saving_registered(settings, other))
 
     # 2. The script itself. Without it in the wiki there is nothing to register.
     rows = saving_rows(doctor, nowt, settings=settings, state=state)
@@ -1037,7 +1044,7 @@ def test_saving(doctor, work):
     # A record with no time in it. Every one of these sentences used to be
     # built round a bare ", on ," with a hole where the date should be.
     for said in ("committed", "clean", "busy", "paused", "locked", "detached",
-                 "blocked", "error", "something new", "yours"):
+                 "blocked", "error", "something new", "yours", "held"):
         row = record_row(one(said, at=""))
         check("saving", "a record with no date in it still reads as a whole sentence (%s)" % said,
               ", on ," not in row["text"] and ", on ." not in row["text"]
@@ -1050,15 +1057,29 @@ def test_saving(doctor, work):
         found = [r for r in rows if phrase in r["text"]]
         return found[0] if found else {"level": "", "text": "", "guide": None}
 
-    row = saying(saving_rows(
+    rows = saving_rows(
         doctor, wiki, settings=settings,
         state=saving_home(work, "saving-yours", None,
                           one("committed", yours_left=["CLAUDE.md"],
-                              staged_left=["wiki/A Private Page.md"]))[2]),
-        "work of your own")
+                              staged_left=["wiki/A Private Page.md"]))[2])
+    row = saying(rows, "work of your own")
     check("saving", "the files left for the owner's own commit are counted on their own line",
-          row["level"] == doctor.OK and "2 files" in row["text"]
+          row["level"] == doctor.OK and "1 file " in row["text"]
           and "Nothing of yours was committed" in row["text"], row["text"][:100])
+    # (0.18.4) A page staged and then changed again was counted in with them,
+    # at OK, though nothing would ever have saved it.
+    held = saying(rows, "not saved yet")
+    check("saving", "a page held back is a LOOK of its own carrying F45, and says what to ask",
+          held["level"] == doctor.LOOK and held["guide"] == "F45" and "1 page or file" in held["text"]
+          and "Ask your assistant" in held["text"] and "of your own" not in held["text"], held["text"][:100])
+    check("saving", "and prints no page's name", "A Private Page" not in held["text"])
+    check("saving", "nor does the line above it claim everything was saved",
+          bool(saying(rows, "saved part of what the reply had left")["text"]))
+    for said in ("held", "yours"):   # "yours" is how 0.18.3 recorded it
+        row = record_row(one(said, staged_left=["wiki/A Private Page.md"]))
+        check("saving", "with only a held page left, the save is not said to have left the owner's work (%s)" % said,
+              row["level"] == doctor.OK and "of your own" not in row["text"]
+              and "nothing it could save" in row["text"], row["text"][:90])
     check("saving", "and not one of their names is printed, because a file name is a page title",
           "CLAUDE.md" not in row["text"] and "A Private Page" not in row["text"])
 
@@ -1066,6 +1087,10 @@ def test_saving(doctor, work):
     check("saving", "a save the commit gate stopped is a LOOK carrying F45, with the count",
           row["level"] == doctor.LOOK and row["guide"] == "F45" and "2 files" in row["text"],
           row["text"][:90])
+    check("saving", "and it speaks of them as two", "Which files they are" in row["text"], row["text"][-120:])
+    row = record_row(one("blocked", other_left=["wiki/A Private Page.md"]))
+    check("saving", "one file is spoken of as one",
+          "1 file " in row["text"] and "Which file it is" in row["text"] and "save it." in row["text"], row["text"])
     row = record_row(one("error"))
     check("saving", "a save that ended in an error is a LOOK carrying F45, pointing at the log",
           row["level"] == doctor.LOOK and row["guide"] == "F45"
@@ -1149,6 +1174,10 @@ def test_saving(doctor, work):
           doctor.stale_index_lock(live) is None
           and not [r for r in saving_rows(doctor, live, settings=live_settings, state=state)
                    if "lock file left behind" in r["text"]])
+
+    # 8c. (0.18.4) The rest of the 0.18.4 lines (a save that has run for hours,
+    #     folders with a history of their own) need a real repository, and are
+    #     in tools/test-turn-end-commit.py, group "check-up".
 
     # 9. The card's one line, in every state, and the card still one screen.
     check("saving", "with nothing tagged the card says nothing about saving, rather than guessing",
@@ -1516,6 +1545,18 @@ def test_mods(doctor, work):
           and "older than the band" not in rows[0]["text"], rows[0]["text"][:90])
     check("mods", "it says instead that nothing in the wiki depends on the band",
           "nothing in the wiki depends on it" in rows[0]["text"], rows[0]["text"][-70:])
+    # (0.18.4) From 0.17.0 the band is kept outside the wiki, and was still said to be in it.
+    was_outside = doctor.mods_outside
+    try:
+        doctor.mods_outside = lambda: wiki / "scripts" / "claude-mods"
+        rows = mods_rows(doctor, wiki, empty, empty)
+    finally:
+        doctor.mods_outside = was_outside
+    check("mods", "(0.18.4) kept in Moblee's own folder, the band is not said to be in the wiki",
+          len(rows) == 1 and "The wiki holds" not in rows[0]["text"]
+          and "Moblee keeps the band ready in its own folder, outside the wiki" in rows[0]["text"], rows[0]["text"])
+    check("mods", "(0.18.4) a Claude too old is told that a Moblee update adds the band, which is what adds it",
+          "the next time Moblee updates your wiki" in doctor.MODS_NO_ENGINE, doctor.MODS_NO_ENGINE)
 
     # 5. The wiki without the mods in it: nothing to install from.
     rows = mods_rows(doctor, bare, on_path, empty)
@@ -2165,10 +2206,11 @@ def test_trust(doctor, work):
         state.write_text("{}")
         codes, levels, said = run_it()
         check("trust", "a wiki not in the state file is F60 at LOOK", codes == ["F60"] and levels == [doctor.LOOK], said[:120])
-        # Repair marks the folder as the installer and the updater do; (0.17.0)
+        # The updater marks the folder. The app's Put back does too, but its button
+        # is not there for this alone, so (0.18.4) it is not named; (0.17.0)
         # the finding also names the button for anyone Claude asks all the same.
-        check("trust", "F60 offers Repair, which marks the folder",
-              "Repair" in said, said[:200])
+        check("trust", "F60 says what marks the folder, and names no button that is not there",
+              "next Moblee update tells it" in said and "Repair" not in said and "Put back" not in said, said[:400])
         # (0.17.0) Which choice is highlighted was never checked, so the line
         # names the button and says nothing about the highlight or Return.
         check("trust", "F60 names the button to press if Claude asks, and claims nothing about which is highlighted",
@@ -2869,6 +2911,29 @@ def test_outside(doctor, work):
         finally:
             doctor.CODEX_HOOKS = saved_codex
 
+        # (0.18.4) The wiki is on a newer Moblee, put there from another Mac.
+        # This Mac's updater line would only be refused, or, before 0.18.4,
+        # would take the wiki back; so the owner is told to update the app.
+        was = (vault / "VERSION").read_text() if (vault / "VERSION").exists() else None
+        (vault / "VERSION").write_text("99.0.0\n")
+        settings_with(save_old, tour_old)
+        git_hooks("scripts/hooks")
+        changed.write_text(changed.read_text() + "\n# changed\n")
+        got = [r for r in rows() if r["guide"] in ("F71", "F73")]
+        check("outside", "with the wiki on a newer Moblee, F71 and F73 say to update the app here first",
+              len(got) == 4 and all("first update the Moblee app on this Mac" in r["text"]
+                                    and "99.0.0" in r["text"] for r in got), got)
+        check("outside", "and never give this Mac's older updater, nor say it sets a copy aside",
+              bool(got) and not any("update.sh" in r["text"] or "set aside" in r["text"] for r in got), got)
+        changed.write_text(changed.read_text().replace("\n# changed\n", ""))
+        doctor.HOME = home / "elsewhere"
+        got = [r for r in rows() if r["guide"] == "F72"]
+        check("outside", "and the same for a runtime folder that is not there",
+              len(got) == 1 and "first update the Moblee app on this Mac" in got[0]["text"]
+              and "update.sh" not in got[0]["text"], got)
+        doctor.HOME = home
+        (vault / "VERSION").write_text(was if was is not None else version + "\n")
+
         older = work / "outside-older-pack"
         (older / "scripts").mkdir(parents=True, exist_ok=True)
         (older / "VERSION").write_text("0.16.1\n")
@@ -2876,6 +2941,61 @@ def test_outside(doctor, work):
               rows(pack=older) == [])
     finally:
         doctor.HOME, doctor.CONFIG, doctor.SETTINGS, doctor.AGENTS = saved
+
+
+def test_diary(doctor, work):
+    """(0.18.4) check_diary: a closing commit that was never made is F34 with
+    its reason, and a run that met a wiki on a newer Moblee and did not start
+    leaves the last one that did to be spoken of."""
+    began, done = "2026-01-02 10:00:00  === Moblee update begins ===", "2026-01-02 10:01:00  === Moblee update finished ==="
+    installing = "2026-01-03 10:00:00  === Moblee install begins ==="
+    no_install = "2026-01-03 10:00:01  === Moblee install not started ==="
+    why = "the wiki is on Moblee 99.0.0, newer than the Moblee on this Mac"
+    saved = doctor.CONFIG
+    doctor.CONFIG = work / "diary-config"
+    doctor.CONFIG.mkdir(parents=True, exist_ok=True)
+
+    def rows(*lines):
+        (doctor.CONFIG / "install-diary.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
+        f = doctor.Findings()
+        doctor.check_diary(f)
+        return f.rows
+
+    try:
+        got = rows(began, "2026-01-02 10:00:59  update step 9 of 9, finish: the files are in place but the closing "
+                          "commit was NOT MADE: another program was still using the wiki's history.",
+                   "2026-01-02 10:01:00  === Moblee update finished, BUT THE UPDATE IS NOT COMMITTED ===")
+        check("diary", "an update whose closing commit was never made is F34, at PROBLEM, with the reason",
+              len(got) == 1 and got[0]["guide"] == "F34" and got[0]["level"] == doctor.PROBLEM
+              and "another program was still using" in got[0]["text"], got)
+        got = rows(began, done, "2026-01-03 10:00:00  === Moblee update not started ===", "2026-01-03 10:00:00  " + why)
+        check("diary", "an update that did not start leaves the last one that ran to the end",
+              len(got) == 1 and got[0]["level"] == doctor.OK and "update ran to the end" in got[0]["text"], got)
+        got = rows(began, done, installing, no_install, "2026-01-03 10:00:01  " + why)
+        check("diary", "and so does an install that did not start",
+              len(got) == 1 and got[0]["level"] == doctor.OK and "update ran to the end" in got[0]["text"], got)
+        got = rows(installing, no_install, "2026-01-03 10:00:01  " + why)
+        check("diary", "with nothing before it, there is nothing to report", got == [], got)
+        got = rows(began, "2026-01-02 10:00:30  stopped during memory")
+        check("diary", "an update that stopped part-way is still F35", len(got) == 1 and got[0]["guide"] == "F35", got)
+        # Two wikis' runs, each under the mark that scripts/wiki-place.py gives it.
+        wiki, other = work / "diary-wiki", work / "diary-other-wiki"
+        wiki.mkdir(exist_ok=True)
+
+        import subprocess
+
+        def said(folder):
+            out = subprocess.run([sys.executable, str(PACK / "scripts" / "wiki-place.py"), str(folder)],
+                                 capture_output=True, text=True).stdout
+            return "2026-01-02 10:00:00  wiki: " + out.split("\n")[1]
+        rows(began, said(wiki), "2026-01-02 10:00:30  stopped during memory", began, said(other), done)
+        for folder, level in ((wiki, doctor.LOOK), (other, doctor.OK)):
+            f = doctor.Findings()
+            doctor.check_diary(f, folder)
+            check("diary", "each wiki is told of its own run: " + folder.name,
+                  [r["level"] for r in f.rows] == [level], f.rows)
+    finally:
+        doctor.CONFIG = saved
 
 
 def test_job_first_run(doctor, work):
@@ -3015,6 +3135,85 @@ def test_job_first_run(doctor, work):
         doctor.AGENTS = saved
 
 
+def test_wording(doctor, work):
+    """(0.18.4) One thing found is said in the singular."""
+    vault = work / "one-of-each"
+    (vault / "wiki").mkdir(parents=True)
+    pages = practice_pages()
+    (vault / "wiki" / "Code.md").write_text("Token: " + PLANTED["a GitHub token"] + "\n")
+    (vault / "wiki" / "Wallet.md").write_text(pages["wiki/Wallet.md"])
+    for accept in (False, True):
+        if accept:
+            (vault / doctor.PRIVACY_ACCEPTED).parent.mkdir(parents=True, exist_ok=True)
+            (vault / doctor.PRIVACY_ACCEPTED).write_text("wiki/Code.md | a GitHub token | an old one, long dead\n")
+        f = doctor.Findings()
+        doctor.check_privacy(f, vault, PACK)
+        said = " ".join(r["text"] + " " + (r.get("sendable") or "") for r in f.rows)
+        ones = re.findall(r"\b1 (?:thing|finding)\b[^.:]{0,40}", said)
+        check("wording", "one %s is spoken of as one" % ("finding kept" if accept else "secret, and one thing to look at,"),
+              len(ones) >= 2 and not re.search(r"\b1 (?:thing|finding)( in the wiki)? (look|are|were)\b", said),
+              "; ".join(ones)[:160])
+
+
+def test_python(doctor, work):
+    """(0.18.4) F79: the Python an assistant uses that trusts no website. Said
+    only when it refuses GitHub and the Mac's own accepts it; the two are
+    stand-ins here, so nothing reaches the network."""
+    import pwd
+    org = "/Library/Frameworks/Python.framework/Versions/3.13"
+    kept = {n: getattr(doctor, n, None) for n in ("assistant_python", "certificates", "HOME")}
+    asked = []
+
+    def rows(python, theirs, macs, home=pwd.getpwuid(os.getuid()).pw_dir):
+        del asked[:]
+        doctor.HOME = Path(home)
+        doctor.assistant_python = lambda: python
+        doctor.certificates = lambda p: asked.append(p) or (macs if p == "/usr/bin/python3" else theirs)
+        f = doctor.Findings()
+        doctor.check_python(f)
+        return f.rows
+
+    if not hasattr(doctor, "check_python"):
+        check("python", "the check-up looks at the Python the assistant uses", False)
+        return
+    good = ("good", "3.9", "/Library/Developer/CommandLineTools")
+    bad = ("refused", "3.13", org)
+    try:
+        r = rows("/usr/local/bin/python3", bad, good)
+        check("python", "a python.org Python with no certificates is F79 at LOOK, with the version and what to double-click",
+              len(r) == 1 and r[0]["guide"] == "F79" and r[0]["level"] == "LOOK"
+              and "Python 3.13" in r[0]["text"] and "Install Certificates.command" in r[0]["text"], str(r)[:160])
+        r = rows("/usr/local/bin/python3", ("refused", "3.12", "/opt/somewhere"), good)
+        check("python", "one from elsewhere is not sent to a folder it does not have",
+              len(r) == 1 and "Install Certificates" not in r[0]["text"])
+        check("python", "a Python that fetches says nothing", rows("/usr/local/bin/python3", good, good) == [])
+        check("python", "offline says nothing", rows("/usr/local/bin/python3", ("unknown", "3.13", org), good) == [])
+        check("python", "a network the Mac's own Python refuses too says nothing about Python",
+              rows("/usr/local/bin/python3", bad, ("refused", "3.9", "")) == []
+              and rows("/usr/local/bin/python3", bad, ("unknown", "3.9", "")) == [])
+        check("python", "the Mac's own Python is never put to the test",
+              rows("/usr/bin/python3", bad, good) == [] and asked == [])
+        check("python", "no Python at all says nothing", rows(None, bad, good) == [])
+        check("python", "nor anything in a practice home",
+              rows("/usr/local/bin/python3", bad, good, home=str(work)) == [] and asked == [])
+    finally:
+        for n, v in kept.items():
+            setattr(doctor, n, v)
+
+    # the reading of a real Python's answer, through stand-ins that print one
+    def stand_in(name, text):
+        p = work / name
+        p.write_text("#!/bin/sh\n" + text + "\n")
+        p.chmod(p.stat().st_mode | stat.S_IXUSR)
+        return str(p)
+    check("python", "a Python's answer is read whole, a folder with a space in it as well",
+          doctor.certificates(stand_in("py-refused", "echo 'certificates refused 3.13 /Applications/My Python'"))
+          == ("refused", "3.13", "/Applications/My Python"))
+    check("python", "one that crashes, says something else or is not there is no answer",
+          all(doctor.certificates(p)[0] == "unknown" for p in
+              (stand_in("py-crash", "exit 1"), stand_in("py-odd", "echo hello there my friend"), str(work / "no-such-python"))))
+
+
 def main():
     work = Path(tempfile.mkdtemp(prefix="moblee-doctor-test-",
                                  dir=os.environ.get("TMPDIR") or None))
@@ -3044,8 +3243,11 @@ def main():
     test_prove_saving(doctor, work)
     test_mods(doctor, work)
     test_outside(doctor, work)
+    test_diary(doctor, work)
     test_timeout(doctor, work)
     test_job_first_run(doctor, work)
+    test_wording(doctor, work)
+    test_python(doctor, work)
 
     width = max(len(r[2]) for r in ROWS)
     print("%-4s %-9s %-*s %s" % ("", "group", width, "case", "note"))

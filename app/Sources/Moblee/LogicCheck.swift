@@ -93,6 +93,16 @@ enum LogicCheck {
             let jobTile = HomeModel.Tile(kind: .job, key: "demo", title: "Switch on Tide Times", why: "", detail: "",
                                          how: .silent, paid: false)
             check("a job tile has a symbol of its own", jobTile.symbol == "clock.badge.checkmark")
+            var noticed = jobTile
+            noticed.notice = HomeModel.jobNotice
+            var noticedAgain = noticed, noticedOn = noticed
+            noticedAgain.again = true
+            noticedOn.state = .done
+            check("(0.18.4) a job says, before it is switched on and only then, what the Mac's own notice will name",
+                  RequestTile.speech(for: noticed).plain.contains("a notice that “python3” can run in the background. That is this job")
+                      && AddPanel.beforeSpeech(noticed, nil, what: "").plain.contains("and it is meant to be there. ")
+                      && !RequestTile.speech(for: noticedAgain).plain.contains("python3")
+                      && !RequestTile.speech(for: noticedOn).plain.contains("python3"))
 
             // --- (0.17.0 review) a job whose files changed since it was switched on ---
             // Read against its pin the way the launcher reads it; the tile then
@@ -471,6 +481,7 @@ enum LogicCheck {
                   && HomeScreen.pasteSteps(nil).hasSuffix(HomeScreen.pasteAfter)
                   && UpdateScreen.updateSentence(phase: .needsCommit, partial: false, talksTo: "ChatGPT").contains("Copy the words and open ChatGPT")
                   && UpdateScreen.updateSentence(phase: .needsCommit, partial: false).contains("Command and V")
+                  && UpdateScreen.updateSentence(phase: .needsCommit, partial: false).hasSuffix("come back here, press Done, then press Update my wiki to finish.")
                   && BuildScreen.sentence(.needsCommit, items: []).contains("Command and V")
                   && DropScreen.speech(for: Inbox.Landing(landed: ["a.md"]), talksTo: "Claude").plain.contains(HomeScreen.pasteAfter))
         check("an older ChatGPT on the check-up has Check again, and says to press it",
@@ -480,6 +491,13 @@ enum LogicCheck {
                   let s = BuildScreen.sentence(.failed(why: $0), items: [])
                   return s.contains("Press Try again") && !s.contains("Nothing of yours was changed")
               } && BuildScreen.buttonTitles(.failed(why: "safety-layer")).last == "Try again")
+        check("(0.18.4) a wiki on a newer Moblee stops the build, saying to update the app and that nothing was changed",
+              LongSentence.split(BuildScreen.sentence(.failed(why: "wiki-newer"), items: []))
+                  == ("This wiki is on a newer Moblee than the one on this Mac.", "Nothing in it was changed. Press Update Moblee. When the new Moblee opens, it shows you anything left to do.")
+                  && BuildScreen.buttonTitles(.failed(why: "wiki-newer")) == ["Try again", "Update Moblee"])
+        check("(0.18.4) and stops an update in the same words",
+              UpdateScreen.updateSentence(phase: .failed(why: "wiki-newer"), partial: false) == HomeScreen.wikiNewerStopped
+                  && UpdateScreen.updateSentence(phase: .failed(why: "x"), partial: false) == "The update stopped. Your pages were not touched.")
         check("and says nothing of plans to an owner of ChatGPT alone, who never opens Claude",
               HandoffScreen.planNote(for: .chatgpt) == nil
                   && !HandoffScreen.spoken(for: .chatgpt, wiki: wikiName).contains("plan")
@@ -1909,7 +1927,7 @@ enum LogicCheck {
                   && receiptRead.plain.hasSuffix("Buttons: \(HomeScreen.copyAndOpen("Claude")), Done."))
         let splitCommit = LongSentence.split(UpdateScreen.updateSentence(phase: .needsCommit, partial: false))
         check("a long sentence is drawn as its first sentence and a line under it, the words unchanged",
-              splitCommit.headline == "Your wiki is updated, but the change was not saved into its history."
+              splitCommit.headline == "The new files are in place, but the update was not saved into your wiki's history."
                   && splitCommit.headline + " " + (splitCommit.lead ?? "")
                       == UpdateScreen.updateSentence(phase: .needsCommit, partial: false)
                   && LongSentence.split("Your wiki is up to date.").lead == nil
@@ -1928,7 +1946,7 @@ enum LogicCheck {
         // for a dropped file still being copied in.
         check("an update or take-over waits while a dropped file is still being copied in, and only then",
               UpdateScreen.mustWaitForCopy(dropsInFlight: 1) && !UpdateScreen.mustWaitForCopy(dropsInFlight: 0))
-        // (next release, owner's report 5 December 2026) A finished update
+        // A finished update
         // with a job paused at home says so first and goes there; the films
         // go quiet. With nothing waiting it is as it was.
         do {
@@ -2715,6 +2733,15 @@ enum LogicCheck {
                   && Clinic.firstProseDate(in: "Last refreshed: 1 may 2027") == "2027-05-01"
                   && Clinic.firstProseDate(in: "Last refreshed: [Date], initial setup") == nil
                   && Clinic.firstProseDate(in: "Last refreshed: 32 October 2026") == nil)
+        check("(0.18.4) and so are the month first, and a day with its ending",
+              Clinic.firstProseDate(in: "Last refreshed: October 23, 2026, 20:30") == "2026-10-23"
+                  && Clinic.firstProseDate(in: "Last refreshed: 23rd October 2026") == "2026-10-23"
+                  && Clinic.firstProseDate(in: "Last refreshed: may 1st, 2027") == "2027-05-01"
+                  && Clinic.firstProseDate(in: "(3 threads) Last refreshed: October 2nd 2026") == "2026-10-02")
+        check("(0.18.4) but not a day no month has, a month with no day, or a word that only ends like one",
+              Clinic.firstProseDate(in: "Last refreshed: October 32, 2026") == nil
+                  && Clinic.firstProseDate(in: "Last refreshed: October 2026") == nil
+                  && Clinic.firstProseDate(in: "the north October 2026") == nil)
         // (v0.9.6) A report of Moblee's own is not a clinic note and is not
         // listed as one. The companion is told never to move a report out of
         // `raw/`, so without this every round would list the rounds before it as
@@ -2805,7 +2832,7 @@ enum LogicCheck {
         poorlyCard.wrongTotal = 4
         poorlyCard.unchecked = [.init(code: "F36", line: "Whether the guard is trusted cannot be seen from here.")]
         poorlyCard.uncheckedTotal = 1
-        poorlyCard.actions = ["Open the Moblee app: it offers Repair, or the update, when it can help."]
+        poorlyCard.actions = ["Open the Moblee app: it offers Put back, or the update, when it can help."]
         let says: [Clinic.State] = [
             .running,
             .finished(.init(card: healthyCard, savedAs: "clinic-report-sam-checkup-2026-09-24.md")),
@@ -2860,8 +2887,9 @@ enum LogicCheck {
         // (stage 4) The card's "Open the Moblee app" is right in Terminal and in
         // the report, and wrong on the app's own screen, where it is said for
         // the home screen instead. Any other action is shown as the card says it.
-        check("stage 4: on the app's own screen the card's Open the Moblee app is said as where Repair and the update are",
+        check("stage 4: on the app's own screen the card's Open the Moblee app is said as where Put back and the update are",
               ClinicScreen.onThisScreen(poorlyCard.actions[0]) == ClinicScreen.offeredAtHome
+                  && ClinicScreen.offeredAtHome.hasPrefix(HomeScreen.repairTitle + ", or the update,")
                   && ClinicScreen.said(poorlyCard).contains(ClinicScreen.offeredAtHome)
                   && !ClinicScreen.said(poorlyCard).contains("Open the Moblee app")
                   && poorlyCard.actions[0].hasPrefix(ClinicScreen.openTheAppPrefix)
@@ -2870,7 +2898,7 @@ enum LogicCheck {
         if let pack = flow.bundledPack,
            let doctor = try? String(contentsOf: pack.appendingPathComponent("scripts/moblee-doctor.py"), encoding: .utf8) {
             check("stage 4: and the check-up's card still starts that line with the words the screen looks for",
-                  doctor.contains("\"" + ClinicScreen.openTheAppPrefix + ": it offers Repair"))
+                  doctor.contains("\"" + ClinicScreen.openTheAppPrefix + ": it offers \(HomeScreen.repairTitle), or the update"))
         }
         // (v0.10.0) The one line about the wiki saving itself after every reply.
         // It comes out of the card the check-up hands over, in the check-up's
@@ -4005,7 +4033,7 @@ enum LogicCheck {
                 check("add more: the sidebar says how many things are being added, and nothing while none is",
                       AddMore.addingLine(0) == nil && AddMore.addingLine(1) == "Adding 1 thing" && AddMore.addingLine(2) == "Adding 2 things")
                 // (0.18.1) The strip across the top of the page while anything
-                // is being added (an owner's report of 4 December 2026).
+                // is being added.
                 check("add more: the strip is there only while something is being added",
                       AddMore.addingStrip(running: [], progress: "", done: 0, total: 0) == nil)
                 check("add more: for one thing the strip names it, carries the pack's own line, and does not count",
@@ -4079,6 +4107,10 @@ enum LogicCheck {
                               && AddPanel.needs(videos).contains("Mac password")
                               && (m.itemTile("dictation", why: "")).map(AddPanel.needs) == "Three things in another app, called Handy"
                               && (m.itemTile("sidebar", why: "")).map(AddPanel.needs) == "Say a few words to Claude")
+                    check("(0.18.4) what sets a job says beforehand what the Mac's own notice will name, quotation marks and all",
+                          (m.itemTile("weekly", why: "")?.notice ?? "").contains("“bash” can run in the background. That is Moblee's Saturday check")
+                              && (m.itemTile("tidy", why: "")?.notice ?? "").contains("“python3”")
+                              && trips.notice.isEmpty && videos.notice.isEmpty)
                     check("add panel: Google's Your turn is the pack's own three, and its button opens the Connectors page",
                           AddPanel.yourTurnSteps(google).map(\.title) == google.steps.map { $0[0] }
                               && AddPanel.openTitle(google) == "Open the Connectors page"
@@ -4159,6 +4191,26 @@ enum LogicCheck {
                 check("add panel: when Moblee sees it in place by itself, the row says Added and the Added panel opens (A-08)",
                       seen && p.extraState("videos") == .on && p.explaining?.key == "videos" && p.addStage == .added)
                 p.closePanel()
+                // (0.18.4) The Hub, once joined, says how to ask for a sticker:
+                // only where this copy of the Hub has the step, and only
+                // while the member has none.
+                let stickerWiki = pHome.appendingPathComponent("sticker-wiki")
+                let stickerHub = stickerWiki.appendingPathComponent("hub")
+                for d in [".git", "join", "app/state", "app/stickers", "members"] {
+                    try? FileManager.default.createDirectory(at: stickerHub.appendingPathComponent(d), withIntermediateDirectories: true)
+                }
+                func put(_ path: String, _ text: String) {
+                    try? text.write(to: stickerHub.appendingPathComponent(path), atomically: true, encoding: .utf8)
+                }
+                put("hub.json", "{\"name\": \"Test Hub\"}")
+                put("app/state/me.json", "{\"id\": \"sam\"}")
+                let noStep = Hub.stickerLine(vault: stickerWiki)
+                put("join/JOIN.md", "5. Offer to make the owner's sticker.")
+                let offered = Hub.stickerLine(vault: stickerWiki)
+                put("app/stickers/sam.svg", "<svg/>")
+                check("hub: once joined, the owner is told how to ask for a sticker, only where the Hub has the step and they have none",
+                      noStep == nil && offered?.contains("make my sticker") == true
+                          && Hub.stickerLine(vault: stickerWiki) == nil && Hub.stickerLine(vault: nil) == nil)
                 // No pack from here: nothing is really added while the checks run.
                 p.usePackForTest(nil)
                 p.showBefore("trips")

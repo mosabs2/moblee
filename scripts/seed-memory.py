@@ -166,6 +166,7 @@ def memory_dirs(vault: Path) -> list[Path]:
 
 
 def write_atomic(path: Path, text: str) -> None:
+    path = path.resolve()   # the file itself, where it is a link
     mode = path.stat().st_mode & 0o777 if path.exists() else 0o644
     fd, tmp = tempfile.mkstemp(dir=str(path.parent), prefix=".tmp-")
     with os.fdopen(fd, "w", encoding="utf-8") as fh:
@@ -392,7 +393,7 @@ def seed_claude_into(mem: Path, seeds: list[Path], dry_run: bool, state: dict) -
     if dry_run:
         return 0
     if started:
-        index.write_text(existing)
+        write_atomic(index.resolve(), existing)   # the file itself, where MEMORY.md is a link
     print(f"  {added} memory file(s) added")
     return 0
 

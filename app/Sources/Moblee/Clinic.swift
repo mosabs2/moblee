@@ -444,6 +444,7 @@ final class Clinic: ObservableObject {
     }
 
     /// The first "19 October 2026" in a piece of text, as YYYY-MM-DD, or nothing.
+    /// (0.18.4) "19th October 2026" and "October 19, 2026" are read as well.
     /// Only the twelve English month names are known; a date in another form is
     /// left for the caller to say it could not read.
     nonisolated static func firstProseDate(in text: String) -> String? {
@@ -452,12 +453,19 @@ final class Clinic: ObservableObject {
         let words = text.split(whereSeparator: { !$0.isLetter && !$0.isNumber }).map { String($0) }
         guard words.count >= 3 else { return nil }
         for i in 0..<(words.count - 2) {
-            guard let day = Int(words[i]), (1...31).contains(day),
-                  let month = months.firstIndex(of: words[i + 1].lowercased()),
+            let monthFirst = months.contains(words[i].lowercased())
+            guard let day = dayNumber(words[monthFirst ? i + 1 : i]), (1...31).contains(day),
+                  let month = months.firstIndex(of: words[monthFirst ? i : i + 1].lowercased()),
                   let year = Int(words[i + 2]), (1900...2999).contains(year) else { continue }
             return String(format: "%04d-%02d-%02d", year, month + 1, day)
         }
         return nil
+    }
+
+    /// "23" or "23rd" as a number, or nothing.
+    nonisolated private static func dayNumber(_ word: String) -> Int? {
+        let w = word.lowercased()
+        return Int(["st", "nd", "rd", "th"].contains { w.hasSuffix($0) } ? String(w.dropLast(2)) : w)
     }
 
     /// The first `YYYY-MM-DD` in a piece of text, or nothing.

@@ -42,7 +42,8 @@ What it deliberately lets through:
     resolved (unexpanded variable, glob, substitution, stdin via xargs)
     still blocks.
   * mv / cp whose sources are all outside the vault (`cp ~/.zshrc
-    ~/.zshrc.bak`), subject only to the overwrite check.
+    ~/.zshrc.bak`), subject only to the overwrite check; and (0.18.4) cp of
+    named, ordinary files from the wiki's hub/ or apps/ to a temporary folder.
   * the pack's own tooling, recognised by SHA-256 (KNOWN_SAFE_SHA256 below,
     maintained by safety/release-hashes.py): a scanned file whose hash is
     listed skips the file scan; the command line around it is still scanned.
@@ -58,13 +59,13 @@ Design contract:
   * FAIL CLOSED on a matched pattern: exit 2, one-paragraph reason on stderr.
   * FAIL OPEN only on a malformed hook payload (bad JSON, unknown shape):
     exit 0, allow. Inside the scan every rule is wrapped individually, so a
-    bug in one rule skips that rule rather than the whole guard, and a bug
-    in the framework itself still exits 0 so Claude Code can never freeze.
-    (v5.4) Except: when such a bug is met on a command holding an obvious
-    danger word (rm, rmdir, unlink, osascript, git push --force, git reset
-    --hard, a pipe into a shell), the command is refused with a plain
-    message. Everything else still passes, so a guard bug cannot lock an
-    owner out of the wiki.
+    bug in one of the older rules skips that rule rather than the whole
+    guard, unless the command holds an obvious danger word (rm, rmdir,
+    unlink, osascript, git push --force, git reset --hard, a pipe into a
+    shell), when it is refused (v5.4); the newer rules refuse on any error of
+    their own. A bug in the framework itself, once the payload has been read,
+    refuses and names the error (0.18.4; until then it let the command
+    through), and the watchdog stops any check before the hook's limit.
   * ASK (v5.4) before moving a branch back (git reset to a commit without
     --hard, git branch -f, git checkout -B, git switch -C; from 0.18.3
     git update-ref in a wiki is refused outright):
@@ -215,6 +216,13 @@ _OS_REALPATH = os.path.realpath
 _REALPATH_SEEN = {}
 
 
+def _off_data_volume(p):
+    """(0.18.4) /System/Volumes/Data/Users/x is /Users/x: the Mac's data disk
+    under its other name, which realpath leaves as it is."""
+    m = re.match(r"/system/volumes/data(?=/|$)", p, re.I)
+    return (p[m.end():] or "/") if m else p
+
+
 def _guard_realpath(path, *a, **k):
     if a or k or not isinstance(path, str):
         return _OS_REALPATH(path, *a, **k)
@@ -236,6 +244,7 @@ def _guard_realpath(path, *a, **k):
             out = None
     if out is None:
         out = _OS_REALPATH(path)
+    out = _off_data_volume(out)
     if len(_REALPATH_SEEN) < 4096:
         _REALPATH_SEEN[path] = out
     return out
@@ -265,6 +274,18 @@ VERSION = "v5.4"
 # loosely (a tab, a space or a carriage return ignored), a `<<` inside a quote
 # opened on an earlier line, and $( ) in an unquoted body. Heredocs are now
 # read as the shell reads them, and doubt hides nothing. See read_heredocs.
+# 0.18.4 (December 2026), still v5.4. Closed: zsh's own file commands (zf_rm,
+# mapfile, zmv, zpty, zargs, emulate -c, an autoloaded path), its remaining
+# clobbering redirects (&>|, >&| and kin), find's {} standing for a page when
+# find starts at the wiki or above, a pattern in the wiki's own folder name, a
+# script handed the words that make it destructive, and an error in the
+# framework, which used to let the command through. Eased: what a script FILE
+# works out as it runs (an address it opens, a list it gives git, a settings
+# program it evals) is refused only where the same file could mean the wiki or
+# Terminal by it; a settings.json is the guard's only where it registers hooks
+# or permissions; and a named file in hub/ or apps/ may be copied to a temporary
+# folder. A JavaScript file holding a backtick is refused, as in 0.18.3. Search
+# for (0.18.4).
 MAX_DEPTH = 6
 MAX_FILE_BYTES = 512 * 1024
 MAX_HASH_BYTES = 4 * 1024 * 1024
@@ -280,44 +301,44 @@ OPEN_GLOB_CAP = 500
 
 # --- KNOWN_SAFE begin ---
 KNOWN_SAFE_SHA256 = {
-    "d647d54a31c80c23209a5dd7bbdaecf6372610124eb9139cffe186b4e0803e06": "dashboard/server.py",
-    "eaeb66d6d49dd061399f203945b330dd7ba88d86b61385592fff92473a46c57d": "extras/recall/install-recall.py",
+    "aa466a4e49cb73a4a74c64362a4d06ba8918e163d235b9d2b8452f089203e1c5": "dashboard/server.py",
+    "90165fda481da6b7240cf026f0d2e90c06fab47c541bee630bc976575e404744": "extras/recall/install-recall.py",
     "58d03e41cc158f36d736871c1e6b740c7706a748fbcb8f6b60f3856dcc73e1f2": "extras/recall/rebuild-index.sh",
     "0da0d35e4131214cac6564771278bf44f726ac30f672fdf6d5882e8cc720be9a": "extras/recall/recall-inject.py",
     "1f6251657d9ac39d61f342e2739ceab9268e88fe56a47f2327798454bad05f69": "extras/recall/recall.py",
     "a4294253dcd091c30997668bd55ce359076597de23e4bf341e690168373ea65c": "learning-path/moblee-tip.sh",
-    "2ed93d449ff380db30307d1744cf4fa820ee78266a2fa2cb6585450c47ecd931": "safety/install-safety.py",
-    "4b842a4686da5f27fa036d8ab76155d9a24f758566a91ed6a44b33c2f35d5723": "safety/test-guard.py",
-    "8a5524c075c8643ba9606bcf6243bd94523078dd504d76b52f0b629296be5ad0": "scripts/add-habits-page.py",
+    "48206208f2d22339d4124feb05dba9b158e1ece0a4926e930dd798383170e207": "safety/install-safety.py",
+    "f8878a28080d217af04d198c83a328b90126b6706c353c8c2deb127b236499c5": "safety/test-guard.py",
+    "69a9e8f2792dc1fa35f81300fb512c0f2f5f1ac1f0b5f5802c76e2e2f8000567": "scripts/add-habits-page.py",
     "4b2f688c92a7b56fb2fc98c25a922ecf958b77b13659173e0b86cfa336aff211": "scripts/add-identity.py",
-    "e0a74cf640a0a76f0bfedade668fe7cf65042e3c790c0c2e4b4ccbc6525b65ab": "scripts/add-reference-pages.py",
-    "12bee9b30a2d2f2498f2c110f5b57b9939941937c2a628ed775ebfd581550250": "scripts/cadence/run-weekly-lint.sh",
+    "7c3f79d692ab720464abad5dcfac16cedbe9c8996ffc0eb62ec5ffb1536d10c1": "scripts/add-reference-pages.py",
+    "ce8357de35f53ac6e186e5a5153c9f25002f4e295535e1012f33add5f026b5dc": "scripts/cadence/run-weekly-lint.sh",
     "0887660d33b9b383645a584aaf3aa2e16cc1448b850561a215f849fe135e7b78": "scripts/compact-rotate.py",
-    "7e778be24b68b567c88e2ec1d68603bb2d81f83ee8a23359edc8a6bb6cb134aa": "scripts/history-copy.py",
+    "7cd700acca683a5bb9587350b5f0a429eb92fa4b2df09f1a4b0d66ac2dcd928b": "scripts/history-copy.py",
     "da81e2b4562fb596983119ea35a73a2e9738d9b2774b1aef0bac4326a9091b06": "scripts/hooks/post-commit",
     "ae5d3e46b97404717a53d890b40e1b11e44fe1df547298387a9e48990af4136d": "scripts/hooks/pre-commit",
-    "dcf92ec50172df3066d8fffa5414fc5936402e063cca503e90793a9581273caf": "scripts/install-learning-path.py",
-    "e1de2caba0c8e168fe7863790b17f035f8e99a8ca1bcd3391886ee37e09bf26c": "scripts/install-schedule.sh",
+    "91bd32155f458ecb955bc2b6e556052e777babc4b3ed6c5227ccdbdc3d3126af": "scripts/install-learning-path.py",
+    "b7c97a07dafaca4683067e979a4f67498407e6b29d01b0865f7aaf6945393949": "scripts/install-schedule.sh",
     "a506b0baa790c528a1732861024f194b75e09860627180dbfb515e16e7d12dae": "scripts/install-skills.sh",
-    "74a338e4b2d8ad5a04a4ca5cf605e1d008456f23da8652f9ed8cb70f2d8d703b": "scripts/install.sh",
+    "d13b757f123dc61afa46b3de90c82dd547b61cfa0ee8678cf88bc17190956e80": "scripts/install.sh",
     "8a0246d298149712cbfd9de3d81628a78422982109555fa6e8cb3b16fbee72c7": "scripts/job-switch.py",
     "aea04e2f4b23d1fe669649f7b7847fec941de0dfa8ed54a799739c72b8dcdc73": "scripts/lint-v2.py",
     "95e795c54a8f39cb8a3ba3b4c6993ea6072e45731028dc98cd566a733f4edf29": "scripts/log-append.py",
-    "58c157886bb8703d281dac013a19ba446a1cff14d596f6aac9bd5f51d6559eac": "scripts/moblee-doctor.py",
-    "bbd62ceae51c429cc627d0908dc515fc2cf3adf26c2c867480f5833c5f4d80f5": "scripts/moblee-setup.py",
-    "82173181e80719f2ff0311d0cefa7f592f12b7ec2439688eb9a624040459cda9": "scripts/patch-claude-md.py",
-    "8d1c998cdd9208de0909e6c4b4d68b5ac667466ce2acb3c1a9ba81fbef3febda": "scripts/seed-memory.py",
-    "a9adc180414697c74b671809222155e048cac776dda5dd5f165fdf7d382f2a24": "scripts/test-patch-claude-md.py",
-    "3c7789d284f4b6bdc60f963f6042da5263ebaff4f5cceab0d10ce68342199715": "scripts/turn-end-commit.py",
-    "626d09671bf1cc3d27069adc49b408976f2a7f53ec2bd30992f6a2f6bfebbd60": "scripts/update.sh",
-    "83c917abdf8982e35cdef6570f47a9afe1ae23a8bbcc0a432f2de6dec3b40107": "scripts/vault-gate.py",
-    "ebecd70937e2dc3b7f31e15877d0e718df2d4bf532146878c9f832e5a6998414": "scripts/vault-orient-preflight.sh",
-    "5506f733bb7c75c57fb3f5cc534696bb5a0180719b7f1d060815bf035acf1eba": "scripts/vault.sh",
+    "253c1f73ba0d12390965c90bf98089931e3358e39c29e13b77c131ce038f8ef6": "scripts/moblee-doctor.py",
+    "dcab060c55468a5ba611afe80e1ba164c0a4107cabc2f4c8dba76a51a27a54a9": "scripts/moblee-setup.py",
+    "a98a2165cb483ef99b04408ff73d57e1a7a996efb91b791026c15c3b722af7c7": "scripts/patch-claude-md.py",
+    "6c8c5c5ec34f5a6c2110655a78b391405b017a927af66fda199f9032b6f87400": "scripts/seed-memory.py",
+    "690fa984749aa967d17abbc3c1aa5063a235f44c67b67f24e4f247c8e95ec1a8": "scripts/test-patch-claude-md.py",
+    "ca8e5be8a4abf49041fe12d6a1f323e6260185fe2c6c0242157c314709183df7": "scripts/turn-end-commit.py",
+    "bbaecfa23e7443b63c2368bc7a20e2ddda47f230f6d5ad6832d4adcf69372ff8": "scripts/update.sh",
+    "a1bf6014ae53db8b8f449ea9a39ef12a1396c133eb30ff5fdbe0cdf18900fa05": "scripts/vault-gate.py",
+    "287d54241dcac7f3bbe5d174163706a7cfd560b4a54d79bdd5b813654736688e": "scripts/vault-orient-preflight.sh",
+    "b57b4d11bc9400d4840cbdebf03a8668a4710789d3752337bcccad0109afba57": "scripts/vault.sh",
     "5b05a52f0e41d9b4e80ab2d5199d1a927d2fa9702ae16e538b9dd198d162be9e": "scripts/weekly-card.py",
     "32c7c39b37a9b90097158891e3f75df69110528f73e36b4a10157e6b787ea2d2": "scripts/wiki-galaxy/build.py",
     "55c3de294c860151146b82a41d161244fb8574ed781a8594a193b43f9c4b71cc": "skills/build/parts/keychain.py",
     "ab49d9f8c7d95c1996ea1e6bc185a3b4ac4321bb168be20dad15f9c8c75d9fac": "skills/build/parts/publish.py",
-    "1d04e74979c0552aa608df769a86d2dfe084e13cf546cd56d53d4af49faf0101": "skills/build/parts/scaffold.py",
+    "c0deda73791a52e0dba570882f05a43c48fbcbf126bf439daa65959e3af60575": "skills/build/parts/scaffold.py",
     "cdb0f9618e0f1afefaf6c4f3dde676f1c42997662fb02100181e8df4629c8b71": "skills/build/parts/share.py",
     "90584cbb4c1f48899470712aa96f459dd2d927bd90f4143210d59077b6e341e0": "skills/build/parts/sweep.py",
     "f967aa52be798c3c7591c94426aea15262a933656fe4f4776af3b0160d3736fb": "skills/build/parts/think-job.py",
@@ -349,18 +370,37 @@ HARD_DELETERS = {"trash", "truncate", "shred", "srm", "rimraf"}
 CONTENT_DIRS = ("wiki", "raw", "Clippings", "Daily Notes")
 INSTRUCTION_FILES = ("CLAUDE.md", "AGENTS.md")
 CONTENT_FILES = INSTRUCTION_FILES + ("VERSION",)
-ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
-VAR_HEAD_RE = re.compile(r"^\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?$")
-VAR_REF_RE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)")
-UNRESOLVABLE_RE = re.compile(r"[*?\[`]|\$\(")
+class _Rx(object):
+    """(0.18.4) A pattern compiled the first time it is used. The guard starts
+    afresh for every command and most commands use few of its patterns;
+    compiling them all took a tenth of its time. The suite compiles each one."""
+    __slots__ = ("args", "rx")
+
+    def __init__(self, *args):
+        self.args, self.rx = args, None
+
+    def __getattr__(self, name):
+        if self.rx is None:
+            self.rx = re.compile(*self.args)
+        return getattr(self.rx, name)
+
+
+ASSIGN_RE = _Rx(r"^[A-Za-z_][A-Za-z0-9_]*=")
+VAR_HEAD_RE = _Rx(r"^\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?$")
+VAR_REF_RE = _Rx(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)")
+UNRESOLVABLE_RE = _Rx(r"[*?\[`]|\$\(")
 SHELL_KEYWORDS = {"!", "{", "}", "then", "do", "else", "elif", "if", "while",
                   "until"}
 REDIR_OPS = {">", ">>", ">|", "<", "<<", "<<<", "&>", "&>>", ">&", "<&", "<>",
-             ">!", ">>!", "&>!", "&>>!"}
-TRUNC_OPS = {">", ">|", "&>", ">&", ">!", "&>!"}
+             ">!", ">>!", "&>!", "&>>!",
+             "&>|", ">&|", ">&!", "&>>|", ">>&|", ">>&!", ">>&", ">>|"}
+TRUNC_OPS = {">", ">|", "&>", ">&", ">!", "&>!", "&>|", ">&|", ">&!"}
 # (0.18.3 round 4) zsh's clobbering redirects, each read as the operator it
-# acts like: >! and &>! write over a file even with noclobber set
-ZSH_BANG_OPS = {">!": ">|", ">>!": ">>", "&>!": "&>", "&>>!": "&>>"}
+# acts like: >! and &>! write over a file even with noclobber set.
+# (0.18.4) So are &>|, >&| and >&!; &>>|, >>&|, >>&!, >>& and >>| append.
+ZSH_BANG_OPS = {">!": ">|", ">>!": ">>", "&>!": "&>", "&>>!": "&>>",
+                "&>|": "&>", ">&|": "&>", ">&!": "&>",
+                "&>>|": "&>>", ">>&|": "&>>", ">>&!": "&>>", ">>&": "&>>", ">>|": ">>"}
 PUNCT = set("();<>|&")
 ESCAPED = {"\\;": " __SEMI__ ", "\\(": " __LP__ ", "\\)": " __RP__ "}
 FIND_TERMINATORS = {";", "+", "__SEMI__"}
@@ -413,6 +453,9 @@ GNU_PREFIXED = {"rm", "rmdir", "unlink", "mv", "cp", "ln", "link", "install",
                 "dd", "shred", "truncate", "tee", "sort", "uniq", "timeout",
                 "stdbuf", "nice", "nohup", "env", "chmod", "chown", "chgrp",
                 "touch", "find", "xargs", "sed", "tar", "time"}
+# (0.18.4) zsh's own file commands, loaded by `zmodload zsh/files`: zf_rm,
+# zf_mv and the rest do what the plain names do.
+ZSH_FILES_BUILTINS = {"rm", "rmdir", "mv", "ln", "chmod", "chown", "chgrp", "mkdir", "sync"}
 # (v5.1) The guard's own files: the hooks folder (the guard and every hook
 # beside it) and the files that register hooks and permissions.
 PROTECTED_DIRS_REL = ((".claude", "hooks"), (".codex", "hooks"),
@@ -444,8 +487,8 @@ CODEX_HOME_DIR = _codex_home()
 CODEX_HOME_PROTECTED = (((os.path.join(CODEX_HOME_DIR, "hooks"),),
                          (os.path.join(CODEX_HOME_DIR, "hooks.json"),))
                         if CODEX_HOME_DIR else ((), ()))
-SETTINGS_RE = re.compile(r"(?:^|/)\.claude/settings[^/]*\.json$")
-PROTECTED_SPELL_RE = re.compile(
+SETTINGS_RE = _Rx(r"(?:^|/)\.claude/settings[^/]*\.json$")
+PROTECTED_SPELL_RE = _Rx(
     r"\.claude/+(?:settings[^/\s'\"]*\.json|hooks(?:/|$|[\s'\"]))|\.codex/+hooks"
     r"|\.config/+moblee/+(?:vault-path|build-roots)(?:$|[\s'\"])"
     r"|Library/+Application Support/+Moblee/+history(?:/|$|[\s'\"])", re.I)
@@ -459,15 +502,15 @@ EDITORS = {"ed", "red", "ex", "vi", "vim", "nvim", "nano", "pico", "emacs",
 # Deletion / clobber / shell-out primitives per language. Applied
 # case-insensitively to -c / -e bodies, heredoc bodies, piped code and
 # scanned script files — never to the plain arguments of a script invocation.
-_GETATTR_RE = re.compile(r"getattr\(\s*(os|shutil|pathlib)\b")
-_OPEN_W_RE = re.compile(r"open\([^()]*,\s*(?:mode\s*=\s*)?['\"]w[bt+]*['\"]")
+_GETATTR_RE = _Rx(r"getattr\(\s*(os|shutil|pathlib)\b")
+_OPEN_W_RE = _Rx(r"open\([^()]*,\s*(?:mode\s*=\s*)?['\"]w[bt+]*['\"]")
 # In a scanned file, open() in a truncating mode counts only when the path
 # literal names a vault content location (a script writing its own report to
 # outputs/ or a temp file is not a clobber), mirroring the redirect rule.
-_OPEN_W_CONTENT_RE = re.compile(
+_OPEN_W_CONTENT_RE = _Rx(
     r"open\(\s*(['\"])[^'\"]*(?:wiki/|raw/|clippings/|daily notes/"
     r"|claude\.md|version)[^'\"]*\1\s*,\s*(?:mode\s*=\s*)?['\"]w[bt+]*['\"]")
-_WRITEFILESYNC_RE = re.compile(r"writefilesync\([^()]*,\s*(\"\"|'')")
+_WRITEFILESYNC_RE = _Rx(r"writefilesync\([^()]*,\s*(\"\"|''|``)")
 
 # (0.18.3) Finder's (or System Events') delete in any spelling: `delete POSIX
 # file …`, `delete f`, JavaScript's Application("Finder").delete(…). Bodies are
@@ -496,7 +539,7 @@ _AS_FINDER_DELETE_RE = _BothRE(
 # (0.18.3 round 2) osascript -l JavaScript: the shell, the Objective-C bridge
 # (which reaches NSFileManager and libc), raw Apple events, and an
 # application named by text made when it runs.
-_JXA_RE = re.compile(
+_JXA_RE = _Rx(
     r"doshellscript|\bobjc\b|\$\s*\.|\$\s*\(|nsfilemanager|«event|\bdelete\s*\(|\bmove\s*\("
     r"|\bkeystroke\s*\(|\bkeycode\s*\(|\bapplication\s*\(\s*(?![\"'][^\"'+]*[\"']\s*\))"
     r"|\bapplication\s*\.\s*currentapplication|\beval\s*\(|\bdoscript\s*\(",
@@ -578,9 +621,9 @@ _INLINE_RISKY = {
                         r"|createwritestream|deno\.rename|bun\.write\("),),
     "unknown": (),
 }
-_INLINE_CONTENT_RE = re.compile(
+_INLINE_CONTENT_RE = _Rx(
     r"['\"`](?:\./)?(?:wiki|raw|clippings|daily notes)(?:/|['\"`])|claude\.md")
-_INLINE_WRITE_RE = re.compile(
+_INLINE_WRITE_RE = _Rx(
     r"\b(?:write\w+|copy\w*|cpsync|rename\w*|move\w*|mv|truncate\w*|unlink\w*|rm\w*|remove\w*"
     r"|os\.replace|createwritestream)\s*\(|\b\w+\s*\([^()]*,\s*(?:mode\s*=\s*)?['\"`][wx]\+?b?['\"`]")
 LANGS["unknown"] = {
@@ -609,7 +652,7 @@ SHEBANG_LANG = (("python", "python"), ("perl", "perl"), ("ruby", "ruby"),
 # For scanned FILES, a shell-out keyword counts only if the file also names
 # a deleter somewhere (subprocess.run(["git", "rm", …]) et al.); a script
 # that merely shells out to `date` or `git status` is not destructive.
-FILE_DELETER_RE = re.compile(r"(?<![\w./-])(rm|rmdir|unlink|shred|srm|trash|"
+FILE_DELETER_RE = _Rx(r"(?<![\w./-])(rm|rmdir|unlink|shred|srm|trash|"
                              r"rmtree|--force|--hard|rebase|filter-branch)"
                              r"(?![\w-])", re.I)
 # (v5.1) Python APIs that start another process. Used only as a cheap gate (on
@@ -617,7 +660,7 @@ FILE_DELETER_RE = re.compile(r"(?<![\w./-])(rm|rmdir|unlink|shred|srm|trash|"
 # and as the fallback when a body does not parse. `subprocess.` as a substring
 # missed `from subprocess import run` and `import subprocess as s`; os.exec*,
 # os.spawn*, os.posix_spawn and pty.spawn were not listed at all.
-PY_SPAWN_RE = re.compile(
+PY_SPAWN_RE = _Rx(
     r"\bsubprocess\b"
     r"|\bcreate_subprocess_(?:shell|exec)\b"
     r"|\bpty\s*\.\s*spawn\b|\bpty\b[^\n]{0,30}\bspawn\b"
@@ -647,7 +690,7 @@ PY_RISKY_ATTRS = {"system", "popen", "remove", "unlink", "rmdir", "removedirs",
                   "execle", "execlp", "execlpe", "run", "call", "check_call",
                   "check_output", "getoutput", "getstatusoutput"}
 # Fallback when a body does not parse: a spawn call with a literal first argument.
-PY_SPAWN_CALL_TEXT_RE = re.compile(
+PY_SPAWN_CALL_TEXT_RE = _Rx(
     r"\b(?:run|call|check_call|check_output|popen|system|getoutput|getstatusoutput"
     r"|exec[lv]\w*|spawn[lv]\w*|posix_spawnp?)"
     r"\s*\(\s*(\[[^\]\n]{0,400}\]|[rRbBuUfF]?(['\"])[^'\"\n]*\2)")
@@ -659,29 +702,29 @@ PY_SPAWN_CALL_TEXT_RE = re.compile(
 # A write mode right after the literal: open('<prot>', 'w'), possibly after a
 # wrapping call's close paren (open(expanduser('<prot>'),'w')). A read mode
 # ('r', 'rb') does not match, so READING the file is not flagged.
-SELF_WRITE_AFTER_RE = re.compile(
+SELF_WRITE_AFTER_RE = _Rx(
     r"^\s*(?:\)[^,\n]*)?,\s*(?:mode\s*=\s*)?['\"][rbt]*[wax+]")
 # Verbs that only ever write; paired with a protected literal anywhere in the
 # body they are a write to the guard (unlike open(), which may be a read).
-SELF_WRITE_UNAMBIG_RE = re.compile(
+SELF_WRITE_UNAMBIG_RE = _Rx(
     r"writefilesync|\bwritefile\b|appendfilesync|\bappendfile\b|createwritestream"
     r"|copyfilesync|\bcopyfile\b|\.write_text\s*\(|\.write_bytes\s*\(", re.I)
 # A protected path built by joining adjacent string literals ('.claude' /
 # 'settings.json', or Path.home()/'.claude'/'hooks'): prose in a wiki page is
 # one literal, so it does not match this adjacent-literal-plus-slash shape.
-PATHLIB_SELF_RE = re.compile(
+PATHLIB_SELF_RE = _Rx(
     r"['\"]\.?\.?/?\.claude['\"]\s*/\s*['\"](?:hooks|settings[^'\"]*\.json)['\"]"
     r"|['\"]\.codex['\"]\s*/\s*['\"]hooks", re.I)
-PATHLIB_WRITE_RE = re.compile(
+PATHLIB_WRITE_RE = _Rx(
     r"write_text|write_bytes|open\s*\(|\.rename\s*\(|\.replace\s*\(", re.I)
 # Comments and docstrings cannot execute; strip them before scanning a file.
-_TRIPLE_RE = re.compile(r"(\"\"\"|''')(?:.*?)\1", re.S)
-_HASH_COMMENT_RE = re.compile(r"^[ \t]*#.*$", re.M)
-_SLASH_COMMENT_RE = re.compile(r"^[ \t]*//.*$", re.M)
-_DASH_COMMENT_RE = re.compile(r"^[ \t]*--.*$", re.M)
+_TRIPLE_RE = _Rx(r"(\"\"\"|''')(?:.*?)\1", re.S)
+_HASH_COMMENT_RE = _Rx(r"^[ \t]*#.*$", re.M)
+_SLASH_COMMENT_RE = _Rx(r"^[ \t]*//.*$", re.M)
+_DASH_COMMENT_RE = _Rx(r"^[ \t]*--.*$", re.M)
 # os.remove("literal") and friends: dropped from the body when the literal
 # resolves to a throwaway path, so a temp-file cleanup does not trip.
-PY_DEL_CALL_RE = re.compile(
+PY_DEL_CALL_RE = _Rx(
     r"(?:os\.remove|os\.unlink|os\.rmdir|(?:shutil\.)?rmtree)\(\s*"
     r"(?:path\s*=\s*)?[rR]?(['\"])([^'\"]*)\1\s*[,)]")
 
@@ -748,7 +791,7 @@ def find_vault(cwd):
     return found
 
 
-_SHELL_DIR_RE = re.compile(r"\$(?:\{(PWD|OLDPWD)\}|(PWD|OLDPWD)(?![\w]))")
+_SHELL_DIR_RE = _Rx(r"\$(?:\{(PWD|OLDPWD)\}|(PWD|OLDPWD)(?![\w]))")
 
 
 def expand(path, assigns=None):
@@ -787,7 +830,7 @@ def resolve(path, assigns=None):
         p = os.path.join(STATE["cwd"], p)
     if ".." in p.split("/"):
         p = _physical_dotdot(p)
-    return os.path.normpath(p)
+    return _off_data_volume(os.path.normpath(p))
 
 
 def _physical_dotdot(p):
@@ -1158,11 +1201,27 @@ SELF_PATHS = tuple(os.path.join(os.path.expanduser("~"), *parts) for parts in (
        os.path.join(CODEX_HOME_DIR, "hooks.json")) if CODEX_HOME_DIR else ())
 
 
+_SELF_TAIL_RE = _Rx(r"/\.(?:claude|codex)/hooks/bash-guard\.py$|/\.codex/hooks\.json$"
+                           r"|/\.claude/settings[^/]*\.json$"
+                           r"|/(?:application support/moblee|plugins|[^/]+\.app)/(?:[^/]+/)*hooks/bash-guard\.py$")
+
+
 def is_self_path(path_raw):
     """True if the path names the guard itself or the file that registers it."""
     if not path_raw:
         return False
     resolved = resolve(path_raw)
+    if resolved and not re.search(r"[*?\[`]", str(path_raw)):
+        # (0.18.4) A path the guard can place is judged by where it is, and one
+        # still holding a pattern or a backtick is not placed. The
+        # spelling test below asked only for the file's name and `.claude`
+        # anywhere in the path, so a chat working in wiki/.claude/worktrees/<x>/
+        # could not write apps/<y>/settings.json there. What registers hooks or
+        # permissions in any folder, .claude/settings*.json, is SETTINGS_RE's.
+        for c in {os.path.normpath(resolved), _real(resolved)}:
+            if _SELF_TAIL_RE.search(_fold(c)):
+                return True
+        return any(_guard_realpath(resolved) == _guard_realpath(s) for s in SELF_PATHS)
     for s in SELF_PATHS:
         if resolved and _guard_realpath(resolved) == _guard_realpath(s):
             return True
@@ -1262,6 +1321,31 @@ def _same_file_as_protected(resolved):
     return False
 
 
+def _placed(path_raw):
+    """resolve, and (0.18.4) for a path that starts from a name this command or
+    script set (`D=~/.claude; echo {} > "$D/settings.json"`), that name put in."""
+    out, word = resolve(path_raw), str(path_raw)
+    for _ in range(3):
+        if out is None and "$" in word:
+            word = _with_known(word, STATE.get("assigns"))
+            out = resolve(word)
+    return out
+
+
+def _own_by_name(path_raw):
+    """A path that starts from a name set in the command or script comes to the
+    guard, a file that registers it or says where the wiki is, or the history
+    copy. The hooks folder is left: a hook of the owner's may be put there, or
+    keep a note of its own there. (Moving the folder: is_protected_or_ancestor.)"""
+    p = _placed(path_raw)
+    if p is None:
+        return False
+    f = _fold(os.path.normpath(p))
+    return is_self_path(p) or any(
+        f == _fold(c) or c.endswith("/history") and f.startswith(_fold(c) + "/")
+        for c in protected_concrete() if not c.endswith("/hooks"))
+
+
 def is_protected(path_raw):
     """True if the path is one of the guard's own files (see above)."""
     if not path_raw:
@@ -1273,7 +1357,7 @@ def is_protected(path_raw):
         # judged on its spelling, as is_self_path does
         f = _fold(str(path_raw))
         return bool(SETTINGS_RE.search(f) or PROTECTED_SPELL_RE.search(f)
-                    or f.rstrip("/").endswith("/.claude/hooks"))
+                    or f.rstrip("/").endswith("/.claude/hooks")) or _own_by_name(path_raw)
     for c in (resolved, _real(resolved)):
         if _protected_by_name(_fold(os.path.normpath(c))):
             return True
@@ -1286,16 +1370,18 @@ def is_protected_or_ancestor(path_raw):
     counts, since each can hold a settings file."""
     if is_protected(path_raw):
         return True
-    resolved = resolve(path_raw)
+    if resolve(path_raw) is None and os.path.basename(_fold(str(path_raw)).rstrip("/")) == ".claude":
+        return True
+    resolved = _placed(path_raw)
     if resolved is None:
-        return os.path.basename(_fold(str(path_raw)).rstrip("/")) == ".claude"
+        return False
     for c in (resolved, _real(resolved)):
         f = _fold(os.path.normpath(c)).rstrip("/")
         if os.path.basename(f) == ".claude":
             return True
         for p in protected_concrete():
             pf = _fold(os.path.normpath(p))
-            if pf.startswith(f + "/"):
+            if (pf + "/").startswith(f + "/"):
                 return True
     return False
 
@@ -1452,6 +1538,9 @@ def norm_head(t):
     # (v5.1) grm, gmv, gtimeout … are the GNU tools under Homebrew's prefix
     if b.startswith("g") and b[1:] in GNU_PREFIXED:
         return b[1:]
+    # (0.18.4) zsh/files gives zsh its own rm, mv, ln … under these names
+    if b.startswith("zf_") and b[3:] in ZSH_FILES_BUILTINS:
+        return b[3:]
     return b
 
 
@@ -1570,8 +1659,8 @@ def _shell_prepass(text):
     return "".join(out)
 
 
-_BRACE_INT_SEQ_RE = re.compile(r"(-?\d+)\.\.(-?\d+)(?:\.\.(-?\d+))?")
-_BRACE_CHR_SEQ_RE = re.compile(r"([A-Za-z])\.\.([A-Za-z])(?:\.\.(-?\d+))?")
+_BRACE_INT_SEQ_RE = _Rx(r"(-?\d+)\.\.(-?\d+)(?:\.\.(-?\d+))?")
+_BRACE_CHR_SEQ_RE = _Rx(r"([A-Za-z])\.\.([A-Za-z])(?:\.\.(-?\d+))?")
 BRACE_MAX_WORDS = 512
 BRACE_MAX_CHARS = 200000
 BRACE_MAX_OPEN = 64
@@ -1746,7 +1835,7 @@ def shlex_tokens(text):
     return list(lex)
 
 
-_FALLBACK_RE = re.compile(r"[();<>|&]+|[^\s();<>|&]+")
+_FALLBACK_RE = _Rx(r"[();<>|&]+|[^\s();<>|&]+")
 
 
 def fallback_tokens(text):
@@ -1912,13 +2001,16 @@ def segment(tokens, line, cstate=None):
                 step = 2
                 # (0.18.3 round 4) zsh's clobbering forms >!, >>!, &>! and
                 # &>>!: the `!` belongs to the operator, the file comes after
-                if t in (">", ">>", "&>", "&>>") and target.startswith("!"):
+                if t in (">", ">>", "&>", "&>>", ">&", ">>&") and target.startswith("!"):
                     if target == "!":
                         target = tokens[i + 2] if i + 2 < n else ""
                         step = 3
                     else:
                         target = target[1:]
                     t = ZSH_BANG_OPS[t + "!"]
+                # (0.18.4) &>|, >&|, >>& and the rest, read as the operator
+                # each acts like
+                t = ZSH_BANG_OPS.get(t, t)
                 cur.redirs.append((t, target))
                 i += step
                 continue
@@ -2390,8 +2482,8 @@ def logical_lines(text):
     return out
 
 
-_HAS_CASE_RE = re.compile(r"(?:^|[\s;&|(])case\s")
-_HAS_IN_RE = re.compile(r"\sin(?:\s|$)")
+_HAS_CASE_RE = _Rx(r"(?:^|[\s;&|(])case\s")
+_HAS_IN_RE = _Rx(r"\sin(?:\s|$)")
 
 
 def parse(command):
@@ -2538,7 +2630,7 @@ def substitutions(text):
     return [f for f in found if f.strip()]
 
 
-QUOTED_RE = re.compile(r"'([^']*)'|\"((?:[^\"\\]|\\.)*)\"")
+QUOTED_RE = _Rx(r"'([^']*)'|\"((?:[^\"\\]|\\.)*)\"")
 
 
 def quoted_literals(text):
@@ -2563,7 +2655,7 @@ def drop_throwaway_py_calls(body, assigns):
 # removes those and removes nothing real: every actual call or statement still
 # has a boundary on each side. Keywords carrying a dot or a bracket
 # (`os.remove`, `rmdir(`, `do shell script`) are left as substrings.
-_BARE_WORD_RE = re.compile(r"^[a-z_][a-z0-9_]*$")
+_BARE_WORD_RE = _Rx(r"^[a-z_][a-z0-9_]*$")
 _KW_CACHE = {}
 
 
@@ -2584,13 +2676,13 @@ def _kw_present(k, low):
 # and taught its owner to work around the guard. Where the same body shows a
 # temp file being made, the replace is read as that idiom and is not a hit on
 # its own; everything else in the body is still scanned exactly as before.
-_ATOMIC_WRITE_RE = re.compile(r"mkstemp\(|namedtemporaryfile\(|tempfile\.")
+_ATOMIC_WRITE_RE = _Rx(r"mkstemp\(|namedtemporaryfile\(|tempfile\.")
 
 # open("literal", "w") whose literal is plainly not vault content. A body used
 # to be refused for any truncating open at all, wherever it wrote; a file has
 # always been judged on the path. The two now agree, and an unresolvable target
 # is still refused, since what cannot be read cannot be cleared.
-PY_OPEN_W_CALL_RE = re.compile(
+PY_OPEN_W_CALL_RE = _Rx(
     r"open\(\s*[rR]?(['\"])([^'\"]*)\1\s*,\s*(?:mode\s*=\s*)?['\"]w[bt+]*['\"]")
 
 
@@ -2712,7 +2804,125 @@ def _is_spawn_call(node, modules, spawn_names):
     return False
 
 
-def py_command_lines(raw):
+def _py_path(node, names, depth=0):
+    """(0.18.4) The path a Python script works out from its own place, when it
+    is written plainly: Path(__file__).resolve().parent / "x", HERE / "x",
+    os.path.join(os.path.dirname(__file__), "x"), str() of one. None when any
+    part of it is not in the file. names holds what each name is set to; one
+    set twice is not followed."""
+    if node is None or depth > 12:
+        return None
+    d = depth + 1
+    s = _py_str(node)
+    if s is not None:
+        return s
+    if isinstance(node, ast.Name):
+        if node.id == "__file__":
+            return (STATE.get("file") or {}).get("path")
+        got = names.get(node.id) or ()
+        return _py_path(got[0], names, d) if len(got) == 1 else None
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div):
+        a, b = _py_path(node.left, names, d), _py_path(node.right, names, d)
+        return os.path.join(a, b) if a is not None and b is not None else None
+    if isinstance(node, ast.Attribute) and node.attr == "parent":
+        a = _py_path(node.value, names, d)
+        return os.path.dirname(a) if a else None
+    if (isinstance(node, ast.Subscript) and isinstance(node.value, ast.Attribute)
+            and node.value.attr == "parents"):
+        k = node.slice if isinstance(node.slice, ast.Constant) else getattr(node.slice, "value", None)
+        k = k.value if isinstance(k, ast.Constant) else None
+        a = _py_path(node.value.value, names, d)
+        if a and isinstance(k, int) and 0 <= k < 12:
+            for _ in range(k + 1):
+                a = os.path.dirname(a)
+            return a
+        return None
+    if isinstance(node, ast.Call) and not node.keywords:
+        f = _py_name(node.func)
+        if f in ("Path", "PurePath", "str", "fspath", "abspath", "realpath", "normpath", "expanduser") and (
+                len(node.args) == 1):
+            a = _py_path(node.args[0], names, d)
+            return os.path.expanduser(a) if a and f == "expanduser" else a
+        if f == "dirname" and len(node.args) == 1:
+            a = _py_path(node.args[0], names, d)
+            return os.path.dirname(a) if a else None
+        if f in ("resolve", "absolute", "expanduser") and not node.args and isinstance(node.func, ast.Attribute):
+            a = _py_path(node.func.value, names, d)
+            return os.path.expanduser(a) if a and f == "expanduser" else a
+        if f == "home" and not node.args:
+            return os.path.expanduser("~")
+        if isinstance(node.func, ast.Attribute) and node.args and (
+                f == "joinpath" or (f == "join" and _py_str(node.func.value) is None)):
+            parts = [_py_path(a, names, d) for a in node.args]
+            if f == "joinpath":
+                parts.insert(0, _py_path(node.func.value, names, d))
+            return os.path.join(*parts) if all(p is not None for p in parts) else None
+    return None
+
+
+def _py_shown(node, names, last, depth=0):
+    """True when a value written in a Python file is sure to begin as a web
+    address, or (last) to end as a page or a picture does: by the text in plain
+    quotes at that end of it, and for a name by every value it is given."""
+    if node is None or depth > 12:
+        return False
+    d = depth + 1
+    s = _py_str(node)
+    if s is not None:
+        return bool(_PAGE_END_RE.search(s) if last else re.match(r"https?://", s, re.I))
+    if isinstance(node, ast.Name):
+        got = names.get(node.id)
+        return bool(got) and all(_py_shown(v, names, last, d) for v in got[:20]) and len(got) <= 20
+    if isinstance(node, ast.JoinedStr) and node.values:
+        return _py_shown(node.values[-1 if last else 0], names, last, d)
+    if isinstance(node, ast.BinOp) and isinstance(node.op, (ast.Add, ast.Div)):
+        return _py_shown(node.right if last else node.left, names, last, d)
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Mod):
+        return _py_shown(node.left, names, last, d)   # "http://127.0.0.1:%d/" % port
+    if isinstance(node, ast.Call) and not node.keywords:
+        f = _py_name(node.func)
+        if f in ("str", "Path", "fspath") and len(node.args) == 1:
+            return _py_shown(node.args[0], names, last, d)
+        if last and f == "join" and isinstance(node.func, ast.Attribute) and len(node.args) > 1:
+            return _py_shown(node.args[-1], names, last, d)
+        if last and f in ("resolve", "absolute", "as_uri", "as_posix") and not node.args and isinstance(
+                node.func, ast.Attribute):
+            return _py_shown(node.func.value, names, last, d)
+    return False
+
+
+def _py_opened(node, names):
+    """(0.18.4) The command line of a list that runs `open` in a Python FILE,
+    with each part the script works out as it runs put as the path it comes to,
+    or, where the file says only how it begins or ends, as an address or a page.
+    osascript has the text after -e put in, and nothing else. No other program
+    is read this way: what is moved or copied is judged by what is written."""
+    if isinstance(node, ast.Name):
+        got = names.get(node.id) or ()
+        node = got[0] if len(got) == 1 else None
+    if not isinstance(node, (ast.List, ast.Tuple)) or not node.elts:
+        return None
+    b = norm_head(_py_str(node.elts[0]) or "")
+    if b not in ("open", "osascript"):
+        return None
+    parts = [b]
+    for e in node.elts[1:]:
+        named_app = b == "open" and re.fullmatch(r"-[A-Za-z]*a|--application", parts[-1])
+        s = None if isinstance(e, ast.Starred) else _py_str(e)
+        if s is None and not isinstance(e, ast.Starred) and (b == "open" or parts[-1] == "-e"):
+            s = _py_path(e, names)
+            if named_app and s and not _app_is_terminal(s):
+                s = re.sub(r"\.app/*$", "", os.path.basename(s.rstrip("/")))   # the app is the viewer
+            elif s is None and b == "open" and _py_shown(e, names, False):
+                s = "https://localhost/"
+            elif s is None and b == "open" and _py_shown(e, names, True):
+                parts.append('"$__py_page.html"')
+                continue
+        parts.append(shlex.quote(s) if s is not None else PY_ARG)
+    return " ".join(parts)
+
+
+def py_command_lines(raw, is_file=False):
     """Command lines the spawn calls in a Python body would start, read from
     the syntax tree: the argv/command argument of each, or the program+argv of
     os.exec*/spawn*. PY_ARG stands for a part the guard cannot read."""
@@ -2739,20 +2949,33 @@ def py_command_lines(raw):
                     out.append(lit.group(1) if lit.group(1) is not None else lit.group(2))
         return out, None
     modules, spawn_names = _py_import_map(tree)
-    names, out, unreadable = {}, [], False
+    names, out, unreadable, every, bound = {}, [], False, {}, {}
     for node in ast.walk(tree):
         if (isinstance(node, ast.Assign) and len(node.targets) == 1
                 and isinstance(node.targets[0], ast.Name)):
             names[node.targets[0].id] = node.value
+            every.setdefault(node.targets[0].id, []).append(node.value)
+        n = (node.id if isinstance(node, ast.Name) and not isinstance(node.ctx, ast.Load)
+             else node.arg if isinstance(node, ast.arg) else None)
+        if n:
+            bound[n] = bound.get(n, 0) + 1
+        for n in node.names if isinstance(node, (ast.Global, ast.Nonlocal)) else ():
+            bound[n] = -10 ** 6
+        if isinstance(getattr(node, "name", None), str):   # import, def, class, except … as
+            bound[getattr(node, "asname", None) or node.name.split(".")[0]] = -10 ** 6
+    # a name is followed to its values only where plain `=`s are all that ever
+    # set it, and to a path only where there is one
+    once = {} if "*" in bound else {n: v for n, v in every.items() if bound.get(n) == len(v)}
     for node in ast.walk(tree):
         if not isinstance(node, ast.Call) or not _is_spawn_call(node, modules, spawn_names):
             continue
         fname = _py_name(node.func) or ""
         got = False
+        moved = "chdir" in raw or any(kw.arg in ("cwd", None) for kw in node.keywords)
         cands = list(node.args[:1]) + [kw.value for kw in node.keywords
                                        if kw.arg in ("args", "cmd", "command")]
         for a in cands:
-            c = _py_argv(a, names)
+            c = (_py_opened(a, once) if is_file and not moved else None) or _py_argv(a, names)
             if c:
                 out.append(c)
                 got = True
@@ -2798,6 +3021,31 @@ def _scan_lines_quietly(cmds, depth):
     return None
 
 
+def _seen_heads(cmds):
+    return [c for c in dict.fromkeys(cmds) if c and c.split(None, 1)[0] != PY_ARG]
+
+
+def _code_lines_hit(cmds, depth):
+    """(0.18.4) The command lines a Python or JavaScript FILE starts. What a
+    shell file is let do with variables of its own is for shell files: the
+    lines here are read as typed ones are, whatever ran the file; only `open`
+    asks what else the file says (STATE["code_file"], see _open_for_owner)."""
+    saved = STATE.get("in_file", 0), STATE.get("code_file")
+    STATE["in_file"], STATE["code_file"] = 0, True
+    try:
+        return _scan_lines_quietly(cmds, depth)
+    finally:
+        STATE["in_file"], STATE["code_file"] = saved
+
+
+def py_words_hit(source):
+    """(0.18.4) The command lines of a Python file with the words it is handed
+    put in. Only the lines are judged: a word that is only shown or sent
+    ("Take the trash out") is no command."""
+    r = _code_lines_hit(_seen_heads(py_command_lines(source, True)[0]), 2)
+    return ("starts a process whose command line %s" % r) if r else None
+
+
 def py_spawn_hit(raw, low, is_file, lang):
     """(v5.1) Python (or unread code) that starts another process to run a
     never-list command. A bare `import subprocess`, or a spawn of an ordinary
@@ -2805,7 +3053,12 @@ def py_spawn_hit(raw, low, is_file, lang):
     carries is read and scanned, and only a never-list command is blocked.
     A spawn whose argument the guard cannot read is refused when the body also
     names a never-list token, since Bash(python3:*) runs with no prompt."""
-    cmds, unreadable = py_command_lines(raw)
+    source = (STATE.get("file") or {}).get("source") if is_file and lang == "python" else None
+    cmds, unreadable = py_command_lines(raw, bool(source))
+    more = py_command_lines(source, True) if source else ([], None)
+    # (0.18.4) The text above has its triple-quoted strings taken out, so
+    # `["bash", "-c", """…"""]` said nothing. The file is read a second time as
+    # it stands, and every line of both readings is judged: the stricter wins.
     # (0.18.3 round 2) In a Python FILE a program held in a variable
     # (subprocess.run([PY, ...])) is not a shell command name made when it
     # runs; as in 0.18.2 it counts only beside a never-list word.
@@ -2815,7 +3068,7 @@ def py_spawn_hit(raw, low, is_file, lang):
             cmds = [c for c in cmds if c not in headless]
             if FILE_DELETER_RE.search(raw):
                 unreadable = True
-    r = _scan_lines_quietly(cmds, 2)
+    r = (_code_lines_hit if is_file else _scan_lines_quietly)(cmds + _seen_heads(more[0]), 2)
     if r:
         return "starts a process whose command line %s" % r
     # (0.18.3) In inline code (python3 -c) a process started with a command
@@ -2915,13 +3168,15 @@ def keyword_hit(body, lang=None, is_file=False, assigns=None):
     # (v5.1) inline code writing to the guard's own files, and code that starts
     # a process to run a never-list command
     if not is_file:
-        w = _safe(self_write_hit, raw_body)
+        w = _closed(self_write_hit, raw_body)
         if w:
             return w
     if lang in ("python", "unknown"):
-        k = _safe(py_spawn_hit, raw_body, raw_body.lower(), is_file, lang)
+        k = _closed(py_spawn_hit, raw_body, raw_body.lower(), is_file, lang)
         if k:
             return k
+    if lang == "node" and is_file:
+        return _closed(js_file_hit, raw_body)
     return None
 
 
@@ -2965,14 +3220,189 @@ def strip_comments(content, lang):
     return content
 
 
-def scan_file(path_raw, invoker, depth):
+# (0.18.4) A script read with the words the command hands it. `bash do.sh 'rm
+# -rf wiki'`, with do.sh holding `eval "$1"`, runs the rm; read on its own the
+# file names nothing. So a script handed arguments is read a second time with
+# them in place of $1, "$@" and the rest (or Python's sys.argv[N] and [N:]).
+_POS_PARAM_RE = _Rx(r"\$(?:\{([1-9][0-9]*|[@*])(:?[-=?+][^}]*)?\}|([1-9]|[@*]))")
+_PY_ARGV_RE = _Rx(r"(?<![\w.])(?:sys\s*\.\s*)?argv\s*\[\s*(\d+)\s*(:)?\s*\]")
+
+
+def _pos_values(m, args):
+    name, op = m.group(1) or m.group(3), m.group(2) or ""
+    if "+" in op or "?" in op:
+        return None
+    if name in "@*":
+        return list(args)
+    k = int(name)
+    return [args[k - 1]] if k <= len(args) else None
+
+
+_ARG_NAME_RE = _Rx(r"(?:^|(?<=[\s;]))(?:(?:local|readonly|typeset|export)\s+)?([A-Za-z_]\w*)="
+                          r"(?:\"\$\{?(\d)\}?\"|\$\{?(\d)\}?)(?=\s|;|$)")
+
+
+def _with_shell_args(text, args):
+    """text with $1, "$1", ${1}, "$@", $* and the rest replaced by args, quoted
+    as the shell would hand them on. `S=$1` makes S that argument, where the
+    file sets it once."""
+    for m in list(_ARG_NAME_RE.finditer(text))[:20]:
+        n = m.group(1)
+        if len(re.findall(r"(?<![\w$])%s\+?=|\bfor\s+%s\b|\bread\b[^\n;]*\b%s\b" % (n, n, n), text)) == 1:
+            text = re.sub(r"\$(?:\{%s\}|%s(?!\w))" % (n, n), "${%s}" % (m.group(2) or m.group(3)), text)
+    out, i, n, q = [], 0, len(text), None
+    while i < n:
+        c = text[i]
+        if q == "'":
+            out.append(c)
+            if c == "'":
+                q = None
+            i += 1
+            continue
+        if c == "\\" and i + 1 < n:
+            out.append(text[i:i + 2])
+            i += 2
+            continue
+        if c == "'" and q is None:
+            q = "'"
+            out.append(c)
+            i += 1
+            continue
+        if c == '"':
+            m = _POS_PARAM_RE.match(text, i + 1)
+            if q is None and m and text.startswith('"', m.end()):
+                vals = _pos_values(m, args)
+                if vals is not None:
+                    star = (m.group(1) or m.group(3)) == "*"
+                    out.append(shlex.quote(" ".join(vals)) if star
+                               else " ".join(shlex.quote(v) for v in vals) or "''")
+                    i = m.end() + 1
+                    continue
+            q = None if q == '"' else '"'
+            out.append(c)
+            i += 1
+            continue
+        if c == "$":
+            m = _POS_PARAM_RE.match(text, i)
+            vals = _pos_values(m, args) if m else None
+            if vals is not None:
+                if q == '"':
+                    out.append(re.sub(r'([\\"$`])', r"\\\1", " ".join(vals)))
+                else:
+                    out.append(" ".join(shlex.quote(p) for v in vals for p in v.split()))
+                i = m.end()
+                continue
+        out.append(c)
+        i += 1
+    return "".join(out)
+
+
+def _with_python_args(text, script, args):
+    """Python text with sys.argv[N] and sys.argv[N:] replaced by the values
+    the command hands the script."""
+    full = [script] + list(args)
+
+    def rep(m):
+        k = int(m.group(1))
+        if m.group(2):
+            return repr(full[k:])
+        return repr(full[k]) if k < len(full) else m.group(0)
+    return _PY_ARGV_RE.sub(rep, text)
+
+
+_NAME_LINE_RE = _Rx(r"^[ \t]*(?:(?:export|readonly|local|typeset)[ \t]+)?"
+                    r"([A-Za-z_]\w*)=(?:\"[^\"\n]*\"|'[^'\n]*'|\$\([^()\n]*\)|[^\s;&|#'\"$`()]*)[ \t]*$", re.M)
+
+
+def _names_given(f):
+    """The lines in which a shell file sets a name, once and plainly: a file it
+    takes in with `source` sees those names too."""
+    return "\n".join(m.group(0) for m in _NAME_LINE_RE.finditer(f["text"]) if _set_once(m.group(1)))
+
+
+# (0.18.4) What a script and its helper must not say for the helper to be left
+# as 0.18.3 left it: a content folder, the wiki, its history, the guard's files.
+_WIKI_WORDS = CONTENT_DIRS + ("vault", "obsidian", "moblee", ".git", ".claude", ".codex", "hooks", "bash-guard")
+_SETTINGS_WORD_RE = _Rx(r"settings[\w.-]*\.json|CLAUDE\.md|AGENTS\.md", re.I)
+# the folder the command runs in, or all that is in it
+_ALL_HERE_RE = _Rx(r"[^\s;&|({][ \t]+[\"']?(?:\.\.?/?[\"']?(?=[\s;&|)]|$)|(?:\.\.?/)?\*)"
+                   r"|\$\{?PWD\b|\$\(\s*pwd|`\s*pwd|\bgit\b|\.md\b", re.M | re.I)
+
+
+def _in_a_wiki(p):
+    for q in {os.path.normpath(p), _guard_realpath(p)}:
+        if any(in_root(q, r) for r in _vault_roots()):
+            return True
+        while q != os.path.dirname(q):
+            q = os.path.dirname(q)
+            if _is_real_wiki(q):
+                return True
+    return False
+
+
+def _far_from_wiki(p, args):
+    """(0.18.4) A helper found beside the script that takes it in or runs it,
+    a file 0.18.3 did not read. True when neither lies in a wiki and nothing
+    either says, or is handed, could mean one: `rm -rf "$ROOT/dist"` in a
+    project's own helper is then the project's affair, as it was in 0.18.3."""
+    if STATE.get("fed") or _in_a_wiki(p):
+        return False
+    try:
+        with open(p, "rb") as fh:
+            said = [fh.read(MAX_FILE_BYTES).decode("utf-8", "replace")]
+    except OSError:
+        return False
+    f = STATE.get("file")
+    while f:
+        if f.get("page_arg") or _in_a_wiki(f["path"]):
+            return False
+        said += [f["text"], f.get("source") or "", " ".join(f.get("words") or ())]
+        f = f.get("up")
+    if re.search(r"[|<]", STATE.get("typed") or ""):
+        said.append(STATE["typed"])   # what is piped or read in is handed over too
+    said += list(args or ()) + [str(v) for v in (STATE.get("assigns") or {}).values()]
+    said = _fold("\n".join(said).replace("\\ ", " "))
+    words, above = set(_WIKI_WORDS), {"~", "$HOME", "${HOME}"}
+    for r in _vault_roots():
+        r = os.path.normpath(r)
+        home = next((h for h in _homes() if in_root(r, h)), "")
+        words.update(x for x in r[len(home):].split("/") if x)
+        while r != os.path.dirname(r):
+            r = os.path.dirname(r)
+            above.add(r)
+    cwd = STATE.get("cwd")
+    if cwd and _in_a_wiki(os.path.join(cwd, "x")):
+        # what it names from the folder it runs in would be the wiki's
+        if _ALL_HERE_RE.search(said):
+            return False
+        try:
+            words.update(os.listdir(cwd))
+        except OSError:
+            return False
+    above.discard("/")
+    named = any(re.search(r"(?<![a-z0-9])%s(?![a-z0-9])" % re.escape(w), said)
+                for w in {_fold(w) for w in words} if w in said)
+    top = r"(?<![\w/])(?:%s)[/\"'}]*(?=[\s;&|)*?$\[]|$)" % "|".join(re.escape(_fold(a)) for a in above)
+    return not (_SETTINGS_WORD_RE.search(said) or named or re.search(top, said, re.M))
+
+
+def scan_file(path_raw, invoker, depth, args=None, taken_in=False):
     if over_time():
         return ("this command takes longer to check than the guard is given; "
                 "run its scripts in separate commands so each can be read")
     if STATE.get("no_files"):
         return None  # (v5.1) a command line lifted out of code: not followed
     p = resolve(path_raw)
+    beside = False
+    if p is None and STATE.get("in_file"):
+        # (0.18.4) `. "$here/lib.sh"`, `bash "$here/x.sh"`: found from the
+        # script's own folder, and read while there is room to
+        p = _in_own_folder(path_raw)
+        beside = True
     if p is None or not os.path.isfile(p):
+        return None
+    if beside and (len(STATE.get("counted") or ()) >= MAX_FILES_PER_CALL - 1 or depth > MAX_DEPTH - 3
+                   or _far_from_wiki(p, args)):
         return None
     # (0.18.1) Each script file counts once per command towards the cap. In
     # its cautious mode the guard reads every line a second time on its own,
@@ -3008,10 +3438,11 @@ def scan_file(path_raw, invoker, depth):
                     % MAX_FILES_PER_CALL)
         counted.add(real_p)
     STATE["files"] = len(counted)
-    return read_script(p, path_raw, invoker, depth)
+    names = _names_given(STATE["file"]) if beside and taken_in else None
+    return read_script(p, path_raw, invoker, depth, args, names)
 
 
-def read_script(p, path_raw, invoker, depth):
+def read_script(p, path_raw, invoker, depth, args=None, names=None):
     """scan_file's reading of one script file, once it has been counted."""
     try:
         size = os.path.getsize(p)
@@ -3025,29 +3456,148 @@ def read_script(p, path_raw, invoker, depth):
         return None  # the guard itself (or a byte-identical copy anywhere)
     content = data[:MAX_FILE_BYTES].decode("utf-8", "replace")
     lang = file_language(p, content, invoker)
+    source = content
     content = strip_comments(content, lang)
-    if lang != "shell":
-        k = _safe(keyword_hit, content, lang, True)
-        if k:
-            return "script file %s (%s) contains a deletion/clobber primitive (%s)" % (
-                path_raw, lang, k)
-    if lang in ("shell", "unknown"):
-        STATE["in_file"] = STATE.get("in_file", 0) + 1
-        try:
-            r = _safe(scan_command, content, depth + 1)
-        finally:
-            STATE["in_file"] -= 1
-        if r:
-            return "script file %s: %s" % (path_raw, r)
-    return None
+    if names is not None and lang == "shell":
+        # a helper's `rm -f "$LOCK"` is judged by what the script that takes it
+        # in sets LOCK to. $$ is the run's own number, always digits, and what
+        # mktemp makes, or ${TMPDIR:-/tmp} names, is in a temporary folder
+        names = _MKTEMP_VALUE_RE.sub("/tmp/mktemp", names).replace("${TMPDIR:-/tmp}", "/tmp")
+        content = (names + "\n" + content).replace("$$", "0")
+    # (0.18.4) a file is fresh code: the built-words reading is on for it even
+    # when the command naming it was lifted out by the older reader
+    saved_off = STATE.get("raw_off", 0)
+    STATE["raw_off"] = 0
+    jxa = lang == "node" and (invoker == "osascript" or bool(re.match(r"#![^\n]*\bosascript\b", content)))
+    launch_arg = any(_names_a_launch(a.split("=", 1)[-1]) or a.lower().rstrip("/").endswith(RUNNING_EXTS)
+                     for a in args or ())
+    blind = bool(STATE.get("fed")) or any(
+        "$" in a or "`" in a or a == "{}" for a in args or ())
+    saved_words, STATE["words"] = STATE.get("words"), args
+    try:
+        r = _script_body(p, path_raw, content, lang, depth, blind, jxa, launch_arg, source)
+        if r or not args:
+            return r
+        if lang in ("shell", "unknown") and _POS_PARAM_RE.search(content):
+            filled = _with_shell_args(content, args)
+        elif lang == "python" and "argv" in source:
+            filled = _with_python_args(source, path_raw, args)
+            if filled == source:
+                return None
+            saved = STATE.get("file")
+            STATE["file"] = {"path": p, "text": content, "lang": lang}
+            if blind or launch_arg:
+                STATE["file"]["launch"] = True
+            try:
+                r = _closed(py_words_hit, filled)
+            finally:
+                STATE["file"] = saved
+            return ("script file %s %s, with the words this command hands it" % (path_raw, r)) if r else None
+        else:
+            return None
+        if filled == content:
+            return None
+        r = _script_body(p, path_raw, filled, lang, depth, blind, jxa, launch_arg, own=content)
+        return ("%s, with the words this command hands it" % r) if r else None
+    finally:
+        STATE["raw_off"], STATE["words"] = saved_off, saved_words
+
+
+# (0.18.4) JavaScript that osascript runs can also hand a line to the shell, or
+# have the Finder delete or move: refused as `do shell script` is.
+_JXA_FILE_RE = _Rx(r"\bdoShellScript\b|\b(?:removeItem|trashItem|moveItem)\w*|"
+                          r"\bfinder\b[^\n;]*\.\s*(?:delete|move)\s*\(", re.I)
+
+
+def _script_body(p, path_raw, content, lang, depth, blind=False, jxa=False,
+                 launch_arg=False, source=None, own=None):
+    """One reading of a script file's text. While it runs, STATE["file"] holds
+    the file, so a rule can ask what else the same script says. blind: it is
+    handed words the guard cannot see, so what it works on may be a page.
+    source: the text with nothing taken out. own: the text before the words it
+    is handed were put in."""
+    saved, saved_code = STATE.get("file"), (STATE.get("code_file"), STATE.get("code_listed"))
+    STATE["code_file"] = STATE["code_listed"] = None
+    STATE["file"] = {"path": p, "text": content, "lang": lang, "source": source, "own": own,
+                     "up": saved, "words": STATE.get("words")}
+    if blind:
+        STATE["file"]["launch"] = True
+    if launch_arg:
+        STATE["file"]["launch"] = True
+    try:
+        if lang != "shell":
+            k = _closed(keyword_hit, content, lang, True)
+            if not k and jxa:
+                m = _JXA_FILE_RE.search(content)
+                # a script could not run osascript before 0.18.4, and this kind
+                # reaches the Finder and the disk by names of its own
+                k = m.group(0) if m else "osascript in a script" if depth > 2 else None
+            if k:
+                return "script file %s (%s) contains a deletion/clobber primitive (%s)" % (
+                    path_raw, lang, k)
+        if lang in ("shell", "unknown"):
+            STATE["in_file"] = STATE.get("in_file", 0) + 1
+            try:
+                r = _closed(scan_command, content, depth + 1)
+            finally:
+                STATE["in_file"] -= 1
+            if r:
+                return "script file %s: %s" % (path_raw, r)
+        return None
+    finally:
+        STATE["file"] = saved
+        STATE["code_file"], STATE["code_listed"] = saved_code
+
+
+_LAUNCH_NAME_RE = _Rx(r"[\w-]+(?:\.[\w-]+)+")
+_SHELL_WORD_RE = _Rx(r"'([^'\n]*)'|\"((?:[^\"\\\n]|\\.)*)\"|([^\s'\"=;&|()<>`]+)")
+
+
+def _names_a_launch(s):
+    """A whole string that is a file macOS runs in Terminal when it is opened,
+    or the name or bundle identifier of a terminal app."""
+    s = s.strip()
+    if not s or "\n" in s:
+        return False
+    return (s.lower().rstrip("/").endswith(OWNER_OPEN_EXTS) or _terminal_name(s)
+            or bool(_LAUNCH_NAME_RE.fullmatch(s) and _terminal_bundle_id(s)
+                    and s.lower().startswith(("com.", "dev.", "net.", "org.", "io.", "co."))))
+
+
+def _file_launches():
+    """True when the script being read names, anywhere, a file Terminal runs
+    or a terminal app: then an `open` of a value it works out as it runs may
+    be that one. No file (a typed command) counts as naming one."""
+    f = STATE.get("file")
+    if f is None:
+        return True
+    if "launch" not in f:
+        words = None
+        if f["lang"] == "python":
+            try:
+                words = [n.value for n in ast.walk(ast.parse(f["text"]))
+                         if isinstance(n, ast.Constant) and isinstance(n.value, str)]
+            except (SyntaxError, ValueError, MemoryError, RecursionError):
+                words = None
+        if words is None:
+            words = []
+            for line in f["text"].split("\n"):
+                if re.match(r"\s*(?:echo|printf|print|say)\b", line):
+                    continue   # words it shows, not files it opens
+                words.extend(m.group(1) or m.group(2) or m.group(3) or ""
+                             for m in _SHELL_WORD_RE.finditer(line))
+        f["launch"] = any(_names_a_launch(w) for w in words)
+    return f["launch"]
+
+
 
 
 def scan_code_text(text, lang, depth):
     """Code arriving on stdin (pipe, <, <<, heredoc): scan the text as code."""
-    k = _safe(keyword_hit, text, lang)
+    k = _closed(keyword_hit, text, lang)
     if k:
         return "piped code contains %s" % k
-    r = _safe(scan_command, text, depth + 1)
+    r = _closed(scan_command, text, depth + 1)
     if r:
         return "piped code: %s" % r
     return None
@@ -3124,17 +3674,17 @@ def _scan_stdin_code(seg, lang, depth):
         # makes, not the whole line: read once per pipeline, the reading no
         # longer grows with every other command on the line
         pipe, text = _pipeline_of(seg)
-        k = _safe(keyword_hit, text, lang)
+        k = _closed(keyword_hit, text, lang)
         if k:
             return "code piped into %s contains %s" % (lang or "a shell", k)
         for lit in quoted_literals(text):
-            r = _safe(scan_command, lit, depth + 1)
+            r = _closed(scan_command, lit, depth + 1)
             if r:
                 return "code piped into %s: %s" % (lang or "a shell", r)
         for other in pipe:
             if other is seg or not other.toks:
                 continue
-            r = _safe(scan_command, " ".join(other.toks[1:]), depth + 1)
+            r = _closed(scan_command, " ".join(other.toks[1:]), depth + 1)
             if r:
                 return "code piped into %s: %s" % (lang or "a shell", r)
     return None
@@ -3458,6 +4008,10 @@ def rule_wrapper_writes(writes):
 # ---------------------------------------------------------------- rules
 def rule_redirects(seg):
     for op, target in seg.redirs:
+        if target == "]]" and "]]" not in seg.toks and next(
+                (w for w in seg.toks if w not in ("if", "elif", "while", "until", "!", "{", "then", "do", "else")),
+                "") == "[[":
+            continue   # (0.18.4) zsh's [[ $n == <-> ]]: the pattern's own `>`
         # Any write at all, not only a truncating one: an append to the file
         # that registers the guard leaves JSON that cannot be parsed, and a
         # registration that cannot be parsed is a guard that does not run.
@@ -3600,8 +4154,64 @@ def rule_ssh(b, rest, depth, seg=None):
     return None
 
 
+# (0.18.4) `eval "$(brew shellenv)"`: how a script takes on settings another
+# program prints. What is printed is not in the script, so the guard cannot read
+# it; in a script FILE the form passes for the programs below, known to print
+# settings and nothing else, called in these words, and for no other. The name
+# must be shown to be the program's: nothing is read into the script that could
+# give it another meaning, neither the script nor the command that runs it gives
+# it one, and wherever either of them mentions PATH it only reads it or sets it,
+# in full view, to the system's and Homebrew's own folders.
+_ENV_PRINTERS = {
+    "brew": ("shellenv",), "pyenv": ("init", "virtualenv-init"), "rbenv": ("init",),
+    "nodenv": ("init",), "goenv": ("init",), "jenv": ("init",), "plenv": ("init",),
+    "fnm": ("env",), "mise": ("activate",), "direnv": ("hook",), "starship": ("init",), "zoxide": ("init",),
+    "conda": ("shell.bash", "shell.zsh", "shell.posix"), "path_helper": ("-s",), "ssh-agent": ("-s",),
+}
+_EVAL_SUB_RE = _Rx(r"\s*\"?\s*\$\(([\w./ =-]*)\)\s*\"?\s*")
+_TAKEN_IN_RE = _Rx(r"\bsource\b|(?:^|[\s;&|({])\.[ \t]", re.M)
+_PATH_SET_RE = _Rx(r"(?:^|(?<=[\s;&|({]))(?:PATH|path)\+?="
+                          r"((?:\"[^\"\n]*\"|'[^'\n]*'|[^\s;&|()\"'])*|\([^()\n]*\))(?=[\s;&|)]|$)", re.M)
+_PATH_READ_RE = _Rx(r"\$(?:PATH|path)\b(?!\[)|\$\{(?:PATH|path)\}")
+_PATH_WORD_RE = _Rx(r"(?<![\w/.$-])(?:PATH|path)(?![\w./-])")
+_SYSTEM_DIR_RE = _Rx(r"(?:/opt/homebrew|/usr|/bin|/sbin)(?:/(?!\.\.?(?:/|$))[\w.-]+)*/?")
+
+
+def _path_in_sight(text):
+    """Every mention of PATH (or zsh's path) in text reads it, or sets it to the
+    system's and Homebrew's folders. `read PATH`, `path[1,0]=` and a value
+    worked out as it runs are none of these."""
+    def plain(m):
+        dirs = [d for d in re.split(r"[:\s()\"']+", m.group(1)) if d]
+        return "" if all(_SYSTEM_DIR_RE.fullmatch(d) or _PATH_READ_RE.fullmatch(d) for d in dirs) else m.group(0)
+    return not _PATH_WORD_RE.search(_PATH_READ_RE.sub("", _PATH_SET_RE.sub(plain, text)))
+
+
+def _eval_prints_settings(text):
+    f = STATE.get("file")
+    if STATE.get("in_file") != 1 or f is None or f["lang"] not in ("shell", "unknown"):
+        return False
+    m = _EVAL_SUB_RE.fullmatch(text)
+    words = m.group(1).split() if m else []
+    if len(words) < 2:
+        return False
+    head = os.path.basename(words[0])
+    if words[1] not in _ENV_PRINTERS.get(head, ()) or len(words) > 2 and (
+            head in ("ssh-agent", "path_helper") or head == "conda" and words[2:] != ["hook"]):
+        return False
+    if "/" in words[0]:
+        return bool(_SYSTEM_DIR_RE.fullmatch(words[0]))
+    n = re.escape(head)
+    given = re.compile(r"(?<![\w-])%s\s*(?:\(|=)|\[[\"']?%s[\"']?\]|"
+                       r"\b(?:function|alias|hash|enable|autoload)\b[^\n]*(?<![\w-])%s(?![\w-])" % (n, n, n))
+    return all(not _TAKEN_IN_RE.search(t) and not given.search(t) and _path_in_sight(t)
+               for t in (f["text"], STATE.get("typed") or ""))
+
+
 def rule_eval(b, rest, depth):
     if b != "eval":
+        return None
+    if _eval_prints_settings(" ".join(rest)):
         return None
     if ('eval "%s"' % " ".join(rest)) in _RL_EVAL_KNOWN:
         return None   # the pack's own Homebrew line, read already by raw_check
@@ -3634,11 +4244,17 @@ def rule_shell(b, rest, seg, depth):
         break
     if c_mode and i < n:
         r = scan_command(rest[i], depth + 1)
+        if not r and i + 2 < n and _POS_PARAM_RE.search(rest[i]):
+            # (0.18.4) `sh -c 'eval "$1"' x 'rm -rf wiki'`: the words after the
+            # code (from $0) are its positional parameters
+            filled = _with_shell_args(rest[i], rest[i + 2:])
+            if filled != rest[i]:
+                r = scan_command(filled, depth + 1)
         return ("%s -c body: %s" % (b, r)) if r else None
     if noexec:
         return None  # `bash -n file` is a read
     if i < n and rest[i] != "-":
-        return scan_file(rest[i], "shell", depth)
+        return scan_file(rest[i], "shell", depth, rest[i + 1:])
     if not stdin_supplied(seg):
         if any(t in SHELL_INFO for t in rest):
             return None  # prints and exits
@@ -3650,7 +4266,7 @@ def rule_source(b, rest, depth):
     if b not in ("source", "."):
         return None
     if rest:
-        r = scan_file(rest[0], "shell", depth)
+        r = scan_file(rest[0], "shell", depth, rest[1:], True)
         return ("sourced " + r) if r else None
     return None
 
@@ -3691,7 +4307,7 @@ def rule_python(b, rest, seg, depth, assigns):
             continue
         break
     if i < n:
-        return scan_file(rest[i], "python", depth)
+        return scan_file(rest[i], "python", depth, rest[i + 1:])
     if not stdin_supplied(seg):
         return bare_session(b)
     return scan_stdin_code(seg, "python", depth)
@@ -3762,7 +4378,7 @@ def rule_interp_e(b, rest, seg, depth):
     if bodies:
         return None
     if script and script != "-":
-        return scan_file(script, b, depth)
+        return scan_file(script, b, depth, rest[rest.index(script) + 1:] if script in rest else None)
     if not stdin_supplied(seg):
         # Only the plainly interactive forms: no argument at all, or nothing
         # but a flag that asks for a session (`node --test`, `php -m` and the
@@ -3774,7 +4390,7 @@ def rule_interp_e(b, rest, seg, depth):
 
 # A redirect inside an awk program: `print > "wiki/Index.md"`. Truncating only;
 # `>>` appends, as it does in the shell.
-AWK_REDIR_RE = re.compile(r"(?<!>)>\s*(['\"])([^'\"]+)\1")
+AWK_REDIR_RE = _Rx(r"(?<!>)>\s*(['\"])([^'\"]+)\1")
 # Applications that run what they are given rather than showing it: the
 # terminal apps, by their whole name (TERMINAL_APP_NAMES, below).
 # Extensions macOS executes when they are opened.
@@ -3907,6 +4523,206 @@ def rule_deleters(b, head, rest, assigns, allow_root=False):
     return None
 
 
+def _find_no_page(tests):
+    """True when a find's -name can match no page: `-name '*.pdf'`."""
+    if any(x in ("!", "-not", "-o", "-or", "(", ")", "\\(", "\\)", "\\!", ",") for x in tests):
+        return False
+    for a, b in zip(tests, tests[1:]):
+        if a in ("-name", "-iname"):
+            m = re.search(r"\.[A-Za-z0-9]+$", b)
+            if m and m.group(0).lower() != ".md":
+                return True
+    return False
+
+
+def _find_stand_ins(start_paths):
+    """(0.18.4) For each find start path that is a wiki or a folder above one,
+    that wiki's instruction file spelled through the start path: a page that
+    find can hand to {}."""
+    out = []
+    for p in start_paths:
+        r = resolve(p)
+        if r is None or throwaway_target(p, None, True):
+            continue   # a throwaway root is judged as find -delete judges it
+        for v in _vault_roots():
+            if not _is_real_wiki(v) or not in_root(v, r):
+                continue
+            rel = os.path.relpath(v, r) if not in_root(r, v) else "."
+            name = INSTRUCTION_FILES[0]
+            if not os.path.isfile(os.path.join(v, name)) and os.path.isfile(
+                    os.path.join(v, INSTRUCTION_FILES[1])):
+                name = INSTRUCTION_FILES[1]
+            if rel.startswith(".."):   # spelled in another case: name it outright
+                cand = os.path.join(v, name)
+            else:
+                cand = os.path.normpath(os.path.join(p, rel, name))
+            if cand not in out:
+                out.append(cand)
+    return out
+
+
+# (0.18.4) A word holding a pattern whose fixed folder is outside every wiki
+# can still name one: `mv ~/Wi*/wiki /tmp/w`, `echo x > ~/*/wiki/Index.md`. The
+# rules place a path by the folder before its first pattern character, so such
+# a word was placed at the home folder. It is read again as the paths it stands
+# for: by its spelling against each wiki's own path, and by what it matches on
+# the disk, up to GLOB_CAP; past that it is taken as a pattern inside the wiki.
+# A file in a folder already placed far from every wiki costs next to nothing.
+GLOB_CAP = 40000
+MAX_WALK_SECONDS = 3.0
+_GLOB_CHARS_RE = _Rx(r"[*?\[]|\([^)]*\||<[0-9]*-[0-9]*>")
+_ZSH_GLOB_SYNTAX_RE = _Rx(r"[()|<>^#~]")
+
+
+def _glob_comp_match(pat, name):
+    """One path component of a pattern against one name, folded as the Mac's
+    disk folds them. zsh syntax this does not translate matches anything."""
+    if pat in ("**", "***"):
+        return True
+    if not _GLOB_CHARS_RE.search(pat):
+        return _fold(pat) == _fold(name)
+    if _ZSH_GLOB_SYNTAX_RE.search(pat):
+        return True
+    import fnmatch
+    return fnmatch.fnmatchcase(_fold(name), _fold(pat))
+
+
+# (0.18.4) The walk below looks for links that lead into a wiki. None can be in
+# the parts of the disk macOS keeps sealed, or lives inside an app, and a deep
+# pattern there (`ls /System/*/*/*/*/*.x`) took longer than the guard has.
+_NO_LINKS_RE = _Rx(r"/(?:s?bin|system)(?:/|$)|/usr/(?!local(?:/|$))|.*\.app(?:/|$)", re.I)
+_DATA_DISK = "/System/Volumes/Data"   # the same files by a second name
+
+
+def _glob_walk(d, comps):
+    """What glob.iglob gives for the folder d and the rest of a pattern, less
+    what lies in a folder that can hold no link to a wiki; None once the check
+    has run too long to walk further."""
+    import fnmatch
+    if _NO_LINKS_RE.match(os.path.normpath(d)):
+        return
+    if time.monotonic() - _T0 > MAX_WALK_SECONDS:
+        yield None
+        return
+    c, rest = comps[0], comps[1:]
+    if _GLOB_CHARS_RE.search(c):
+        try:
+            names = os.listdir(d)
+        except OSError:
+            return
+        if not c.startswith("."):
+            names = [n for n in names if not n.startswith(".")]
+        names = fnmatch.filter(names, c)
+    else:
+        names = [c] if os.path.lexists(os.path.join(d, c)) else []
+    for n in names:
+        p = os.path.join(d, n)
+        if not rest:
+            yield p
+        elif os.path.isdir(p):
+            yield from _glob_walk(p, rest)
+
+
+def _glob_vault_roots(path_raw):
+    """The paths a pattern stands for that are a wiki, in one, or a folder
+    holding one; [] when it reaches none, or is not such a pattern."""
+    if not path_raw or path_raw.startswith("-") or not _GLOB_CHARS_RE.search(path_raw):
+        return []
+    e = expand(path_raw)
+    if e is None:
+        return []
+    if not os.path.isabs(e):
+        if not STATE.get("cwd"):
+            return []
+        e = os.path.join(STATE["cwd"], e)
+    if e.lower().startswith(_DATA_DISK.lower() + "/"):
+        e = e[len(_DATA_DISK):]
+    roots = [v for v in _vault_roots() if v and v != NO_VAULT and _is_real_wiki(v)]
+    if not roots:
+        return []
+    comps = [c for c in e.split("/") if c not in ("", ".")]
+    k = 0
+    while k < len(comps) and not _GLOB_CHARS_RE.search(comps[k]):
+        k += 1
+    base = "/" + "/".join(comps[:k])
+    if any(in_root(base, v) for v in roots):
+        return []   # the pattern is inside a wiki: the rules already read it there
+    out = []
+    for v in roots:
+        for vv in {os.path.normpath(v), _real(v), _DATA_DISK + os.path.normpath(v)}:
+            vc = [c for c in vv.split("/") if c]
+            if any(c in ("**", "***") for c in comps[:len(vc)]):
+                j = next(i for i, c in enumerate(comps) if c in ("**", "***"))
+                if all(_glob_comp_match(comps[i], vc[i]) for i in range(min(j, len(vc)))):
+                    out.append(os.path.join(v, *comps[j:]))
+                continue
+            m = min(len(comps), len(vc))
+            if all(_glob_comp_match(comps[i], vc[i]) for i in range(m)):
+                if len(comps) >= len(vc):
+                    out.append(os.path.join(v, *comps[len(vc):]) if comps[len(vc):] else v)
+                else:
+                    out.append("/" + "/".join(vc[:len(comps)]))
+    if os.path.isdir(base):
+        n, dirs = 0, {}
+        froots = set()
+        for v in roots:
+            froots.add(_fold(os.path.normpath(v)).rstrip("/"))
+            froots.add(_fold(_real(v)).rstrip("/"))
+        for hit in _glob_walk(base, comps[k:]) if comps[k:] else ():
+            n += 1
+            if n > GLOB_CAP or hit is None:
+                # too many to read, or too long a walk: taken as wiki material,
+                # a pattern in it
+                out.append(os.path.join(roots[0], CONTENT_DIRS[0], "*"))
+                break
+            # followed through links, a folder at a time
+            d, name = os.path.split(hit)
+            if d not in dirs:
+                rd = _real(d)
+                fd = _fold(os.path.normpath(rd)).rstrip("/")
+                dirs[d] = (rd, not any(fr == fd or fd.startswith(fr + "/") or fr.startswith(fd + "/")
+                                       for fr in froots))
+            rd, far = dirs[d]
+            if far and not os.path.islink(hit):
+                continue
+            rh = _real(hit) if os.path.islink(hit) else os.path.join(rd, name)
+            fh = _fold(os.path.normpath(rh)).rstrip("/")
+            if any(fh == fr or fh.startswith(fr + "/") or fr.startswith(fh + "/")
+                   for fr in froots) and hit not in out:
+                out.append(hit)
+    return list(dict.fromkeys(out))
+
+
+def _globbed(word):
+    """_glob_vault_roots, asked once for each word in each folder."""
+    seen = STATE.setdefault("globbed", {})
+    key = (STATE.get("cwd"), word)
+    if key not in seen:
+        seen[key] = _glob_vault_roots(word)
+    return seen[key]
+
+
+def _vault_glob_seg(seg):
+    """seg with each word and redirect target that is a pattern reaching a wiki
+    from outside put as the paths it stands for, or None when there is none."""
+    changed, toks, redirs = False, [], []
+    for t in seg.toks:
+        hits = _globbed(t)
+        changed = changed or bool(hits)
+        toks.extend(hits or [t])
+    for op, target in seg.redirs:
+        hits = _globbed(target) if isinstance(target, str) else []
+        changed = changed or bool(hits)
+        redirs.extend((op, h) for h in (hits or [target]))
+    if not changed:
+        return None
+    new = Seg()
+    new.toks, new.redirs = toks, redirs
+    new.piped_in, new.line, new.prev, new.nxt, new.nest = (
+        seg.piped_in, seg.line, seg.prev, seg.nxt, seg.nest)
+    return new
+
+
 def rule_find(b, rest, depth, assigns):
     if b != "find":
         return None
@@ -3921,6 +4737,14 @@ def rule_find(b, rest, depth, assigns):
             return None
         return ("find -delete removes files (only under throwaway roots or inside "
                 "a build folder is it allowed)")
+    # (0.18.4) {} is each file found, not the start folder: from `.` in the
+    # wiki, or from a folder above one, `sed -i '' d {}` was read as `sed -i
+    # '' d .` and passed. A page of that wiki stands in for {} beside the
+    # start paths, so the command after -exec is judged on a page.
+    # Where -name can match no page it stands aside, except for a program that
+    # moves or writes over what it is given: a copy from {} is no such thing.
+    stand_ins = _find_stand_ins(start_paths or ["."])
+    no_page = _find_no_page(rest)
     i = 0
     while i < len(rest):
         t = low[i]
@@ -3929,7 +4753,13 @@ def rule_find(b, rest, depth, assigns):
             body = []
             # (0.18.0 attack round 2) `open {}` is handed whatever find
             # finds, which cannot be read here: the {} stays as it is.
-            opens = j < len(rest) and norm_head(rest[j]) == "open"
+            prog = norm_head(rest[j]) if j < len(rest) else ""
+            opens = prog == "open"
+            # a program that runs each file found as a script would be handed
+            # the rules page as one: the page stands in only where the file is
+            # worked on
+            runs_it = prog in SHELLS or prog in PYTHONS or prog in (
+                "node", "nodejs", "osascript", "php", "swift", "source", ".")
             # (0.18.3) `-exec {} …` runs each file found as the program, and a
             # name with $ or ` in it is made when it runs; a shell's -c body
             # with {} in it has file names pasted into its code
@@ -3946,11 +4776,20 @@ def rule_find(b, rest, depth, assigns):
                 x = rest[j]
                 if x == "{}" and not opens:
                     body.extend(start_paths or ["{}"])
+                    if not runs_it and not (no_page and (prog not in _UNSEEN_MOVERS or (
+                            prog in ("cp", "gcp", "ditto") and j + 1 < len(rest)
+                            and rest[j + 1] not in FIND_TERMINATORS and "{}" not in rest[j + 1]))):
+                        body.extend(stand_ins)
                 else:
                     body.append(x)
                 j += 1
             if body:
-                r = scan_segment_tokens(body, depth + 1, assigns=assigns, allow_root=True)
+                saved_fed = STATE.get("fed")
+                STATE["fed"] = True   # a script run here is handed files nobody can see
+                try:
+                    r = scan_segment_tokens(body, depth + 1, assigns=assigns, allow_root=True)
+                finally:
+                    STATE["fed"] = saved_fed
                 if r:
                     return "find %s: %s" % (t, r)
             i = j + 1
@@ -4000,9 +4839,10 @@ def _known_root_move(cmd, sources, dest):
     return None
 
 
-def _lands_on_protected(src_raw, dest_resolved, contents):
+def _lands_on_protected(src_raw, dest_resolved, contents, by_name=False):
     """Where a copy into a folder puts things: the source's own name in it, or
-    (contents=True: `src/`, ditto) each entry of the source folder."""
+    (contents=True: `src/`, ditto) each entry of the source folder. by_name: the
+    folder was placed by a name the command sets (see _own_by_name)."""
     names = []
     if contents:
         sp = resolve(src_raw)
@@ -4016,7 +4856,7 @@ def _lands_on_protected(src_raw, dest_resolved, contents):
     for nm in names:
         if nm and nm not in (".", ".."):
             cand = os.path.join(dest_resolved, nm)
-            if is_protected_or_ancestor(cand):
+            if (_own_by_name if by_name else is_protected_or_ancestor)(cand):
                 return cand
     return None
 
@@ -4035,14 +4875,65 @@ def _protected_move_copy(cmd, flags, sources, dest):
         return None
     if is_protected(dest) or (cmd == "ln" and is_protected_or_ancestor(dest)):
         return "%s writes over %s" % (cmd, protected_why(dest))
-    rd = resolve(dest)
+    rd = _placed(dest)
     if rd and (os.path.isdir(rd) or dest.endswith("/")):
         for s in sources:
             contents = s.endswith("/") or s.endswith("/.")
-            hit = _lands_on_protected(s, rd, contents)
+            hit = _lands_on_protected(s, rd, contents, resolve(dest) is None)
             if hit:
                 return "%s puts %s in place of %s" % (cmd, s, protected_why(hit))
     return None
+
+
+_COPY_OUT_FLAGS_RE = _Rx(r"-[pnvXcfi]+")
+
+
+def _copies_out_plain_files(cmd, flags, sources, dest):
+    """(0.18.4) `cp hub/forms/report.md /tmp/x/`: named files, not pages, from
+    the wiki's hub/ or apps/ folder to one of the system's temporary folders.
+    An assistant told to fill in a form on a copy needs that. True only when
+    every part is plain to see: cp (never mv), no option that follows or makes
+    links or takes a folder, each source an ordinary file that is there, held
+    in hub/ or apps/ itself (a link is followed), not in a .git, and not a
+    program, and the destination in a temporary folder and in no wiki."""
+    if cmd != "cp" or not sources or not all(_COPY_OUT_FLAGS_RE.fullmatch(f) for f in flags):
+        return False
+    d = expand(dest)
+    # Spelled out in full: $TMPDIR is whatever the command last made it.
+    if d is None or not os.path.isabs(d) or re.search(r"[*?\[$`]", dest):
+        return False
+    rd = _real(os.path.normpath(d))
+    roots = [r for r in tmp_roots() if r != "/dev" and not r.endswith("/.Trash")]
+    if not any(rd == _real(r) or inside(rd, _real(r)) for r in roots):
+        return False
+    if known_root_of(rd) or is_content_path(dest) or is_protected_or_ancestor(dest) or any(
+            v and in_root(rd, _real(v)) for v in _vault_roots()):
+        return False
+    wikis = [v for v in _vault_roots() if v and _is_real_wiki(v)]
+    for s in sources:
+        r = resolve(s)
+        if r is None or re.search(r"[*?\[{]", s):
+            return False
+        rs = _real(r)
+        if not os.path.isfile(rs) or os.access(rs, os.X_OK) or "/.git/" in _fold(rs) + "/":
+            return False
+        if not any(in_root(rs, os.path.join(_real(v), sub)) for v in wikis for sub in ("hub", "apps")):
+            return False
+        try:
+            with open(rs, "rb") as fh:
+                if fh.read(4) in (b"\xcf\xfa\xed\xfe", b"\xce\xfa\xed\xfe", b"\xca\xfe\xba\xbe",
+                                  b"\xca\xfe\xba\xbf", b"\x7fELF"):
+                    return False
+        except OSError:
+            return False
+    return True
+
+
+# (0.18.4) A page or content folder moved to a place only known when a script
+# runs (`mv wiki "$D/w"`): it may be anywhere. A path that goes on to name a
+# folder of the wiki ("$WIKI/raw/processed/") is where such a move belongs.
+_VAULT_FOLDER_IN_DEST_RE = _Rx(
+    r"/(?:wiki|raw|clippings|daily notes|archive|outputs|processed)(?:/|$)", re.I)
 
 
 def _clobber_checks(cmd, args, vault_bound, dest_flag_t=True):
@@ -4108,6 +4999,8 @@ def _clobber_checks(cmd, args, vault_bound, dest_flag_t=True):
                     if fd == _fold(os.path.normpath(os.path.join(vault, d))):
                         return ("ln -sfn replaces %s when it is a link to a folder, and the "
                                 "pages with it" % dest)
+    if vault_bound and _copies_out_plain_files(cmd, flags, sources, dest):
+        vault_bound = False
     if vault_bound and source_touches_vault(sources):
         why = forbidden_destination(dest)
         if why:
@@ -4121,6 +5014,13 @@ def _clobber_checks(cmd, args, vault_bound, dest_flag_t=True):
         r = _known_root_move(cmd, sources, dest)
         if r:
             return r
+    if cmd == "mv" and STATE.get("in_file") and "$" in dest and resolve(dest) is None \
+            and not _VAULT_FOLDER_IN_DEST_RE.search("/" + dest) \
+            and not any(v and in_root(resolve(dest.split("$", 1)[0] or "/") or "/", v) for v in _vault_roots()):
+        for s in sources:
+            if _wiki_material(s):
+                return ("mv takes %s to %s, a place only known when the script runs, which may "
+                        "be outside the wiki" % (s, dest))
     if no_clobber:
         return None
     if _dest_unplaced(dest):
@@ -4226,7 +5126,7 @@ def _git_base(d, base):
 # and the pages it points to: every key whose value is a program, a shell
 # snippet, or a file of further settings. Matched on the key in lower case
 # (git compares section and key names without case).
-GIT_CMD_CONFIG_RE = re.compile(
+GIT_CMD_CONFIG_RE = _Rx(
     r"^(?:core\.(?:sshcommand|pager|editor|fsmonitor|askpass|hookspath|gitproxy"
     r"|alternaterefscommand)"
     r"|sequence\.editor|diff\.external|interactive\.difffilter"
@@ -4254,7 +5154,7 @@ GIT_PLAIN_VIEWERS = {"cat", "less", "more", "most", "true", "false", "vi", "vim"
                      "nvim", "nano", "pico", "emacs", "code", "subl", "mate"}
 GIT_BOOL_VALUES = {"true", "false", "yes", "no", "on", "off", "1", "0"}
 _SHELL_META = set(";|&$`<>()\n\\'\"{}!")
-_BARE_OPTION_RE = re.compile(r"^--?[A-Za-z0-9][A-Za-z0-9-]*$")
+_BARE_OPTION_RE = _Rx(r"^--?[A-Za-z0-9][A-Za-z0-9-]*$")
 
 
 def _plain_words(val):
@@ -4435,7 +5335,7 @@ def _git_config(args, depth):
 # copy that drop refs or prune what they held. Reading it (git -C <copy> log)
 # and Moblee's own scripts/history-copy.py are left alone.
 HISTORY_REL = ("Library", "Application Support", "Moblee", "history")
-_HISTORY_SPELL_RE = re.compile(r"moblee/+history(?:/|$|[\s'\"])", re.I)
+_HISTORY_SPELL_RE = _Rx(r"moblee/+history(?:/|$|[\s'\"])", re.I)
 HISTORY_MSG = ("git %s %s the history copy (~/Library/Application Support/Moblee/history), "
                "which keeps the wiki's history should the wiki lose it; only Moblee's own "
                "scripts/history-copy.py changes it")
@@ -4525,6 +5425,13 @@ def rule_history_copy(b, rest, toks=()):
     elif sub in ("config",) and any(re.match(r"(?:gc|core)\.", x, re.I) for x in plain[:1]) and len(plain) > 1:
         why = "changes how git keeps or prunes"
     return (HISTORY_MSG % (sub, why)) if why else None
+
+
+def rule_patch(b, rest):
+    """(0.18.4) `patch < file`, `patch -i file`: read as `git apply file` is."""
+    page = _patch_loses_pages([re.sub(r"^(?:-i|--input=)(?=.)", "", t) for t in rest] + (
+        STATE.get("fed_files") or []), any(t in ("-R", "--reverse") for t in rest)) if b == "patch" else None
+    return "patch deletes or empties %s" % page if page else None
 
 
 def rule_git(b, rest, depth, assigns=None):
@@ -4777,7 +5684,7 @@ def _git_on_wiki(base_bad):
     return known_root_of(cwd) is not None
 
 
-_HUNK_RE = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
+_HUNK_RE = _Rx(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
 
 
 def _patch_loses_pages(files, reverse):
@@ -4860,7 +5767,7 @@ def _git_plumbing(sub, args, low):
     if sub == "submodule" and pos and pos[0] == "deinit":
         return GIT_PLUMB_MSG % ("submodule deinit", "empties a submodule's folder")
     if sub in ("apply", "am"):
-        files, k = [], 0
+        files, k = list(STATE.get("fed_files") or ()), 0
         while k < len(args):
             a = args[k]
             if a in ("-p", "-C", "--directory", "--exclude", "--include", "--whitespace"):
@@ -5047,6 +5954,8 @@ def _git_checkout(args, base_bad=False, worktree=None):
     # (v5.2) a build folder's own repository: checking out a file is ordinary
     if worktree is None and not base_bad and in_build_repo():
         return None
+    if paths == [] and STATE.get("fed"):
+        return "git checkout -- overwrites the files another program hands it"
     if paths is None:
         if not nonflag:
             return None
@@ -5182,17 +6091,193 @@ def rule_direct_script(b, head, rest, depth):
                     return None
         except OSError:
             return None
-    return scan_file(head, "", depth)
+    return scan_file(head, "", depth, rest)
+
+
+# (0.18.4) zsh's own modules and functions that delete, move, write over or run
+# things with no program of that name anywhere in the command.
+ZSH_RISKY_MODULE_RE = _Rx(
+    r"(?:^|/)zsh/(?:files|mapfile|zpty)(?:\.so|\.bundle)?$|/(?:files|mapfile|zpty)\.(?:so|bundle)$",
+    re.I)
+ZSH_PATTERN_MOVERS = {"zmv", "zcp", "zln"}
+ZPTY_READS = {"-L", "-d", "-r", "-t"}
+_MAPFILE_WRITE_RE = _Rx(
+    r"(?<![\w$-])mapfile\[[^\]\n]*\]\s*\+?=(?!=)"        # mapfile[page]=…
+    r"|\$\{[^}\n]*mapfile\[[^\]\n]*\]\s*:{0,2}=(?!=)"     # ${mapfile[page]::=…}
+    r"|(?<![\w$-])mapfile\s*\+?=(?!=)"                    # mapfile=( … )
+    r"|(?<![\w$-])unset\b[^;&|\n]*(?<![\w$-])mapfile(?![\w-])"
+    r"|(?<![\w${-])['\"]?mapfile\[(?!\])")                # a name handed to read, print -v …
+_FPATH_SET_RE = _Rx(r"(?<![\w$])(?:fpath|FPATH)(?:\[[^\]\n]*\])?\s*\+?=")
+_AUTOLOAD_RE = _Rx(r"(?<![\w-])(?:autoload|functions\s+-[A-Za-z]*u|"
+                          r"typeset\s+-[A-Za-z]*f[A-Za-z]*u|typeset\s+-[A-Za-z]*u[A-Za-z]*f)\b")
+_MODULE_PATH_SET_RE = _Rx(r"(?<![\w$])(?:module_path|MODULE_PATH)(?:\[[^\]\n]*\])?\s*\+?=")
+
+
+_ZSH_IF_RE = _Rx(r"\b(?:if|while|until)\s+(\[\[[^\n;{}]*?\]\])\s*\{")
+_ZSH_MOVE_RE = _Rx(r"(?:^|(?<=[\s;&|{(]))(?:mv|cp|chmod|chflags|tee|gzip|sed)\s[^\n;&]*")
+_ZSH_QUAL_RE = _Rx(r"(?<=[*?\w\]/])\([-./@=*%#^,a-zA-Z0-9\[\]]*\)(?=[\s;)}]|$)")
+_ZSH_ALT_RE = _Rx(r"\(([^()\s|'\"]+(?:\|[^()\s|'\"]+)+)\)")
+
+
+def _zsh_plain(command):
+    """(0.18.4) The command with three shapes only zsh reads put as any shell
+    writes them: `mv wiki/*(.) d`, `mv (wiki|raw) d` and `if [[ … ]] { … }`.
+    None when it has none of them."""
+    if "(" not in command and "]]" not in command:
+        return None
+    new = _ZSH_IF_RE.sub(r"\1; {", command)
+    view = blank_single_quotes(new)
+
+    def plain(m):
+        s = new[m.start():m.end()]
+        if "$(" in s or "`" in s or s != view[m.start():m.end()] or '"' in s:
+            return s
+        return _ZSH_ALT_RE.sub(lambda a: "{" + a.group(1).replace("|", ",") + "}", _ZSH_QUAL_RE.sub("", s))
+    new = _ZSH_MOVE_RE.sub(plain, new)
+    return new if new != command else None
+
+
+def zsh_text_check(command):
+    """What zsh does to a whole command, read from its text."""
+    if "mapfile" in command:
+        # a read is ${mapfile[page]} and nothing else; bash's mapfile -t is
+        # its own builtin and passes
+        if _MAPFILE_WRITE_RE.search(re.sub(r"\$\{mapfile\[[^\]\n]*\]\}", "", command)):
+            return ("this writes or unsets a zsh mapfile entry, which writes over or deletes "
+                    "the file it names; write files with your file-writing tool")
+    if _FPATH_SET_RE.search(command) and _AUTOLOAD_RE.search(command):
+        return ("this changes fpath and autoloads a function, so the function file it runs "
+                "is one the guard does not read; run the file with zsh instead")
+    if _MODULE_PATH_SET_RE.search(command) and "zmodload" in command:
+        return "this changes module_path and loads a zsh module the guard cannot read"
+    return None
+
+
+def _zargs_commands(rest):
+    """The commands zargs runs: for each `--`, the words after it with the
+    inputs before it appended (or put in place of the -I/-i string)."""
+    repl, i, n = None, 0, len(rest)
+    while i < n and rest[i].startswith("-") and rest[i] != "--":
+        t = rest[i]
+        if t in ("-I", "-i", "-e", "-E", "-n", "-s", "-l", "-L", "-P") and i + 1 < n:
+            if t == "-I":
+                repl = rest[i + 1]
+            i += 2
+            continue
+        if t.startswith(("-I", "--replace=")) and len(t) > 2:
+            repl = t[2:] if t.startswith("-I") else t.split("=", 1)[1]
+        elif t in ("-i", "--replace"):
+            repl = "{}"
+        i += 1
+    words, out = rest[i:], []
+    for k, w in enumerate(words):
+        if w != "--":
+            continue
+        inputs = [x for x in words[:k] if x != "--"]
+        cmd = list(words[k + 1:])
+        if not cmd:
+            continue
+        if repl and any(repl in c for c in cmd):
+            cmd2 = []
+            for c in cmd:
+                if c == repl:
+                    cmd2.extend(inputs)
+                else:
+                    cmd2.append(c.replace(repl, inputs[0]) if inputs and repl in c else c)
+            out.append(cmd2)
+        else:
+            out.append(cmd + inputs)
+    return out
+
+
+def _emulate_code(rest):
+    """The code after emulate's -c, or None; '' when -c has no word after it."""
+    i, n = 0, len(rest)
+    while i < n:
+        t = rest[i]
+        if t in ("-o", "+o") and i + 1 < n:
+            i += 2
+            continue
+        if t.startswith("-") and not t.startswith("--") and "c" in t[1:]:
+            tail = t[t.index("c", 1) + 1:]
+            if tail:
+                return tail
+            return rest[i + 1] if i + 1 < n else ""
+        i += 1
+    return None
+
+
+def rule_zsh_builtins(b, rest, seg, depth):
+    if b == "zmodload":
+        if _in_vault_context():
+            for t in rest:
+                if t.startswith(("-", "+")):
+                    continue
+                if ZSH_RISKY_MODULE_RE.search(t) or re.search(r"[*?\[]", t):
+                    return ("zmodload %s gives zsh commands that delete, write over or run "
+                            "what the guard cannot see (zf_rm, mapfile, zpty); not in the "
+                            "wiki" % t)
+        return None
+    if b == "zpty":
+        first = next((t for t in rest if t.startswith("-")), None)
+        if not rest or (first in ZPTY_READS and rest[0] == first):
+            return None   # lists, reads or closes the ptys
+        return ("zpty runs a command, or types into one, in a pseudo-terminal the guard "
+                "cannot follow; run the command itself")
+    if b in ZSH_PATTERN_MOVERS:
+        i, dry = 0, False
+        while i < len(rest) and rest[i].startswith("-") and rest[i] != "--":
+            t = rest[i]
+            if len(t) == 2 and t[1] in "opP":
+                i += 2
+                continue
+            if "n" in t[1:] and not re.search(r"[opP]", t[1:]):
+                dry = True
+            i += 1
+        if dry:
+            return None   # -n prints what it would do and does nothing
+        if _in_vault_context():
+            return ("%s moves, copies or links files by a pattern the guard cannot list; in "
+                    "the wiki use mv or cp with the files named" % b)
+        for t in rest:
+            e = expand(t) or t
+            if known_root_of(resolve(_source_base(e)) or "") or _glob_vault_roots(e):
+                return ("%s moves, copies or links files by a pattern that reaches the wiki "
+                        "(%s)" % (b, t))
+        return None
+    if b == "autoload":
+        for t in rest:
+            if not t.startswith(("-", "+")) and "/" in t:
+                return ("autoload %s loads a function from a file the guard does not read; "
+                        "run the file with zsh instead" % t)
+        return None
+    if b == "emulate":
+        code = _emulate_code(rest)
+        if code is None:
+            return None
+        if not code:
+            return "emulate -c with no code after it"
+        r = scan_command(code, depth + 1)
+        return ("emulate -c code: %s" % r) if r else None
+    if b == "zargs":
+        if rest.count("--") > 40:
+            return "zargs is given more lists than the guard reads; run the command itself"
+        for cmd in _zargs_commands(rest):
+            r = scan_segment_tokens(cmd, depth + 1)
+            if r:
+                return "zargs runs: %s" % r
+        return None
+    return None
 
 
 OWNER_ACT_FLAGS = ("--yes", "--test-alert", "--only")
 OWNER_ACT_SCRIPTS = ("moblee-setup.py", "add-made-skill.py", "existing-wiki.py", "job-switch.py")
 # (0.18.0 attack round 2) Code that takes a wiki on or switches a job on,
 # inside a -c or -e body.
-_CODE_WIKI_RE = re.compile(r"existing-wiki\.py")
-_CODE_ADOPT_RE = re.compile(r"""['"\s](adopt|note-finished)(?![\w-])""")
-_CODE_SWITCH_RE = re.compile(r"job-switch\.py")
-_CODE_ON_RE = re.compile(r"""['"\s]--on(?![\w-])""")
+_CODE_WIKI_RE = _Rx(r"existing-wiki\.py")
+_CODE_ADOPT_RE = _Rx(r"""['"\s](adopt|note-finished)(?![\w-])""")
+_CODE_SWITCH_RE = _Rx(r"job-switch\.py")
+_CODE_ON_RE = _Rx(r"""['"\s]--on(?![\w-])""")
 # `open` aimed at a terminal: apps by their whole name, any case, with or
 # without .app (or a whole part of their bundle identifier), so Warpinator is
 # not taken for Warp; files macOS runs in Terminal when opened; scripts an app
@@ -5204,16 +6289,17 @@ OPEN_SCRIPT_EXTS = (".sh", ".bash", ".zsh", ".ksh", ".csh", ".tcsh", ".fish", ".
                     ".js", ".php", ".lua", ".tcl")
 TERMINAL_URL_SCHEMES = ("ssh", "telnet", "x-man-page", "rlogin", "sftp", "tn3270")
 OPEN_VALUE_OPTS = "absuio"       # open's short options that take a value
+OPEN_APP_PLACES = ("HOME", "USER", "LOGNAME", "PWD")   # an app's path may start with these
 # Code that takes the mark away, inside a -c or -e body: the name whole and
 # acted on, not merely mentioned ("'CLAUDECODE' in os.environ" is a look).
-_CODE_UNSET_RE = re.compile(
+_CODE_UNSET_RE = _Rx(
     r"""\.pop\(\s*['"]CLAUDECODE['"]"""
     r"""|\bdel\s+os\.environ\s*\[\s*['"]CLAUDECODE['"]"""
     r"""|unsetenv\(\s*['"]CLAUDECODE['"]"""
     r"""|\[\s*['"]CLAUDECODE['"]\s*\]\s*=\s*(?:''|"")"""
     r"""|\bdelete\s+process\.env(?:\.CLAUDECODE\b|\[\s*['"]CLAUDECODE['"])""")
-_CODE_SETUP_RE = re.compile(r"moblee-setup\.py")
-_CODE_FLAG_RE = re.compile(r"""['"\s](--(?:yes|test-alert|only))(?![\w-])""")
+_CODE_SETUP_RE = _Rx(r"moblee-setup\.py")
+_CODE_FLAG_RE = _Rx(r"""['"\s](--(?:yes|test-alert|only))(?![\w-])""")
 ENV_ARG_OPTS = {"-u", "--unset", "-C", "--chdir", "-S", "--split-string", "-P"}
 
 
@@ -5338,7 +6424,21 @@ def _opens_to_run(target):
     return not ext
 
 
-_OPEN_GROUP_RE = re.compile(
+_PAGE_END_RE = _Rx(r"\.(?:html?|pdf|png|jpe?g|gif|svg|webp|heic|md|txt|csv|mp[34]|m4a|mov|wav|ics)$", re.I)
+
+
+def _shows_a_page(t):
+    """(0.18.4) A word a script file opens, part of it not in the file: a web
+    address by how it begins, or a page or a picture by how it ends. What a
+    variable is called says nothing about what it holds."""
+    if "`" in t:
+        return False
+    if re.match(r"[A-Za-z][A-Za-z0-9+.-]*:", t):
+        return bool(re.match(r"https?://", t, re.I))
+    return bool(_PAGE_END_RE.search(t))
+
+
+_OPEN_GROUP_RE = _Rx(
     r"(?:^|[;&|\s])open(?=\s)[^;&\n]*?"
     r"(?:[^\s(=$<>'\"]\([^()\n]*\)"          # joined after a word:  run.(a|b), *(.)
     r"|\s\([^()\n]*\|[^()\n]*\)"            # a group of choices:   (a|b)
@@ -5355,7 +6455,7 @@ def _open_for_owner(words, rest, known):
            "they do it themselves, in the Terminal app or with the Moblee app's button; give them the "
            "command instead")
     fed = any(norm_head(w) in ("xargs", "parallel") for w in words)
-    apps, ids, targets, flags = [], [], [], set()
+    apps, ids, targets, flags, said = [], [], [], set(), {}
     i = 0
     while i < len(rest):
         t = _with_known(rest[i], known)
@@ -5392,13 +6492,34 @@ def _open_for_owner(words, rest, known):
                 flags.add("R" if ch == "h" else ch)
             i += 1
             continue
+        said[t] = rest[i]
         targets.append(t)
         i += 1
+    # (0.18.4) In a script FILE an address or a page worked out as the script
+    # runs (`open "$url"`, subprocess.run(["open", str(page)])) is ordinary:
+    # how a tool shows its result. A value the file says is judged as if it had
+    # been typed; one it says in part passes only where that part shows it to be
+    # an address or a page, and the file names nothing Terminal runs.
+    # No page can be lost by it: `open` shows a file and changes none.
+    made = bool(STATE.get("in_file") or STATE.get("code_file")) and not fed and not _file_launches()
+
+    def app_named(v):
+        """The app `v` comes to, or None when the file does not say. Only the
+        account's own folders are taken from the environment: any other name
+        there (TERM_PROGRAM is the terminal itself) can hold any app."""
+        if "$" not in v and "`" not in v:
+            return v
+        v = _known_once(v, known) if made and "`" not in v else None
+        if v is None or any((m.group(1) or m.group(2)) not in OPEN_APP_PLACES for m in VAR_REF_RE.finditer(v)):
+            return None
+        return expand(v)
     for a in apps:
-        if not a or "$" in a or "`" in a or _app_is_terminal(a):
+        named = app_named(a)
+        if not named or _app_is_terminal(named):
             return say % ("-a " + (a or "(an app named elsewhere)"))
     for b_id in ids:
-        if not b_id or "$" in b_id or "`" in b_id or _terminal_bundle_id(b_id):
+        named = app_named(b_id)
+        if not named or _terminal_bundle_id(named):
             return say % ("-b " + (b_id or "(an app named elsewhere)"))
     if fed and (apps or ids or not targets):
         return say % "fed by xargs"
@@ -5406,6 +6527,18 @@ def _open_for_owner(words, rest, known):
         return None                      # shown in the Finder, or a header looked up: nothing is opened
     as_text = bool(flags & {"e", "t", "f"}) and not apps and not ids
     for t in targets:
+        if made and "$" in t:
+            word = said.get(t, t)   # as the file writes it
+            placed = _in_own_folder(word, True) or expand(_known_once(word, known))
+            if placed is None:
+                shown = _known_once(word, known)
+                # a page's name must be in quotes: unquoted, a value with a
+                # space in it is more than one file
+                if _shows_a_page(shown) and (STATE.get("code_file") or re.match(r"https?:", shown, re.I)
+                                             or '"%s"' % word in STATE["file"]["text"]):
+                    continue
+                return say % t
+            t = placed
         if "`" in t or "$(" in t:
             return say % t
         m = re.match(r"^([A-Za-z][A-Za-z0-9+.-]*):", t)
@@ -5609,12 +6742,12 @@ def rule_owners_act(toks, b, rest, known=None, head=None, seg=None):
 # AppleScript or JavaScript for Automation telling Terminal to run something
 # (or opening a file Terminal runs), Shortcuts and Automator, Swift asking the
 # system to open something, and Terminal's own program run directly.
-_TERMINAL_CODE_RE = re.compile(
+_TERMINAL_CODE_RE = _Rx(
     r"\bterminal\b|com\.apple\.terminal|\bdo\s+script\b|\bdoscript\b|\.(?:command|tool|terminal)\b"
     # (0.18.0 final check) the other terminal apps a script can tell to run a
     # command, by their names and the verbs that make them run one
     r"|\biterm2?\b|com\.googlecode\.iterm2|\bghostty\b|\bwezterm\b|\balacritty\b|\bwrite\s+text\b", re.I)
-_SWIFT_TERMINAL_RE = re.compile(r"\bnsworkspace\b|\bterminal\b", re.I)
+_SWIFT_TERMINAL_RE = _Rx(r"\bnsworkspace\b|\bterminal\b", re.I)
 
 
 def _script_text(path_raw, known):
@@ -5652,6 +6785,96 @@ def _stdin_text(seg):
     return out
 
 
+# (0.18.4) The ways a shell script says "the folder I am in".
+_SELF_0 = r"\"?(?:\$0|\$\{0\}|\$\{?BASH_SOURCE(?:\[0\])?\}?|\$\{BASH_SOURCE\[0\]:-\$0\})\"?"
+_SELF_DIR = (r"(?:\$\(\s*cd\s+(?:-P\s+|--\s+)*\"?\$\(\s*dirname\s+(?:--\s+)?" + _SELF_0
+             + r"\s*\)(/[\w./-]*)?\"?\s*(?:&?>\s*/dev/null\s*(?:2>&1\s*)?)?&&\s*pwd(?:\s+-P)?\s*\)"
+             + r"|\$\(\s*dirname\s+(?:--\s+)?" + _SELF_0 + r"\s*\)|\$\{0:(?:[aA]:)?h\})")
+_SELF_ASSIGN_RE = _Rx(r"^[ \t]*(?:(?:export|readonly|local|typeset)\s+)?([A-Za-z_]\w*)=\"?" + _SELF_DIR
+                             + r"\"?[ \t]*(?:$|[;#])", re.M)
+_SELF_START_RE = _Rx(_SELF_DIR)
+
+
+def _takes_in(f):
+    """True when a shell file reads another file, or a line made as it runs,
+    into itself: either could set a name again."""
+    if "takes_in" not in f:
+        f["takes_in"] = bool(re.search(r"(?m)(?:^|[;&|({]|\bthen|\bdo|\belse)[ \t]*(?:source|\.|eval)[ \t]", f["text"]))
+    return f["takes_in"]
+
+
+def _set_once(name):
+    """True when one plain NAME=value is all that sets a name in the shell file
+    being read: no second one, no loop, no read and the like."""
+    f = STATE.get("file")
+    if f is None or f["lang"] not in ("shell", "unknown"):
+        return False
+    asked = f.setdefault("once", {})
+    if name in asked:
+        return asked[name]
+    n = re.escape(name)
+    asked[name] = len(re.findall(
+        r"(?<![\w$])%s(?:\[[^\]\n]*\])?\+?=|\b(?:for|select|foreach)\s+%s\b"
+        r"|\b(?:read|mapfile|readarray|getopts|unset|vared|printf\s+-v|print\s+-v)\b[^\n;|&]{0,300}(?<![\w$])%s\b"
+        % (n, n, n), f["text"])) == 1
+    return asked[name]
+
+
+def _known_once(word, known):
+    """word with the names this file sets once, and nowhere else, put in."""
+    f = STATE.get("file")
+    if f is None or _takes_in(f):
+        return word
+    for _ in range(4):
+        new = VAR_REF_RE.sub(lambda m: (known or {}).get(m.group(1) or m.group(2), m.group(0))
+                             if _set_once(m.group(1) or m.group(2)) else m.group(0), word)
+        if new == word:
+            break
+        word = new
+    return word
+
+
+def _in_own_folder(word, sure=False):
+    """A word a script file writes as its own folder and a name
+    ("$HERE/icon.js", "$(dirname "$0")/icon.js") as the path it comes to, or
+    None. A name set more than once in the file is not followed. sure: for
+    letting something pass, not only for reading one file more."""
+    f = STATE.get("file")
+    if f is None or f["lang"] not in ("shell", "unknown") or sure and _takes_in(f):
+        return None
+    here = os.path.dirname(f["path"])
+    if "here" not in f:
+        f["here"] = {}
+        for m in _SELF_ASSIGN_RE.finditer(f["text"]):
+            n = m.group(1)
+            if _set_once(n):
+                f["here"][n] = os.path.normpath(here + (m.group(2) or ""))
+    m = VAR_REF_RE.match(word)
+    if m and (m.group(1) or m.group(2)) in f["here"]:
+        out = f["here"][m.group(1) or m.group(2)] + word[m.end():]
+    else:
+        m = _SELF_START_RE.match(word)
+        if not m:
+            return None
+        out = here + (m.group(1) or "") + word[m.end():]
+    return None if re.search(r"[$`*?\[]", out) else os.path.normpath(out)
+
+
+def _file_remakes(script, known):
+    """(0.18.4) The script file being read runs an AppleScript that is not
+    there yet, or that another of its lines names and so may write: what is on
+    the disk now is not what will run."""
+    f = STATE.get("file")
+    if f is None:
+        return False
+    p = resolve(script, known)
+    if p is None or not os.path.lexists(p):
+        return True
+    name = os.path.basename(p)
+    return any(name in line and not re.search(r"\bosa(?:script|compile)\b", line)
+               for line in f["text"].split("\n"))
+
+
 def _terminal_route(b, head, rest, seg, known):
     say = ("%s starts a run outside this guard (in the Terminal app, or a shortcut or workflow that runs "
            "commands), which is the owner's own act: the owner does this themselves, in the Terminal app or "
@@ -5686,7 +6909,7 @@ def _terminal_route(b, head, rest, seg, known):
             i += 1
         if script and script != "-":
             text = _script_text(script, known)
-            if text is None:
+            if text is None or _file_remakes(script, known):
                 return say % ("osascript %s (a script the guard cannot read)" % script)
             bodies.append(text)
         elif not bodies:
@@ -6180,13 +7403,15 @@ def rule_protect_self(b, rest):
 #     again.
 #
 # Arguments built by the shell stay allowed: `echo "$HOME"`, `ls "$TMPDIR"`.
-_RL_OPS = ("&>>!", ">>!", "&>!", ">!", "&>>", ";;&", "<<<", "<<-", "&&", "||", ";;", ";&", "|&", "&>", ">>",
+_RL_OPS = ("&>>|", ">>&|", ">>&!", "&>>!", ">>!", "&>|", ">&|", ">&!", ">>&", ">>|", "&>!", ">!", "&>>",
+           ";;&", "<<<", "<<-", "&&", "||", ";;", ";&", "|&", "&>", ">>",
            ">|", ">&", "<&", "<<", "<>", ";", "&", "|", "(", ")", "<", ">")
-_RL_REDIR = {"&>>!", ">>!", "&>!", ">!", "&>>", "&>", ">>", ">|", ">&", "<&", "<<<", "<<-", "<<", "<>", "<", ">"}
+_RL_REDIR = {"&>>!", ">>!", "&>!", ">!", "&>>", "&>", ">>", ">|", ">&", "<&", "<<<", "<<-", "<<", "<>", "<", ">",
+             "&>>|", ">>&|", ">>&!", "&>|", ">&|", ">&!", ">>&", ">>|"}
 _RL_SPECIAL = set("@*#?$!-0123456789")
-_RL_VAR_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
-_RL_FD_RE = re.compile(r"\d+|\{[A-Za-z_][A-Za-z0-9_]*\}")
-_RL_ASSIGN_RE = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)(\[[^\]]*\])?\+?=")
+_RL_VAR_RE = _Rx(r"[A-Za-z_][A-Za-z0-9_]*")
+_RL_FD_RE = _Rx(r"\d+|\{[A-Za-z_][A-Za-z0-9_]*\}")
+_RL_ASSIGN_RE = _Rx(r"([A-Za-z_][A-Za-z0-9_]*)(\[[^\]]*\])?\+?=")
 _RL_ARITH_AFTER = ("for", "if", "while", "until", "then", "do", "elif", "else", "!",
                    "{", "&&", "||")
 _RL_SKIP_KW = {"!", "{", "}", "then", "do", "else", "elif", "if", "while", "until",
@@ -6196,15 +7421,15 @@ _RL_BUILTINS = {"set", "unset", "export", "cd", "echo", "printf", "read", "local
                 "exit", "shift", "test", "[", "true", "false", ":", "type", "builtin",
                 "declare", "typeset", "readonly", "pwd", "wait", "trap", "eval", "exec",
                 "source", ".", "command", "hash", "alias", "unalias", "let", "getopts"}
-_RL_GLOB_RE = re.compile(r"[*?]|\[[^\]]+\]")
-_RL_DIR_TOOL_RE = re.compile(r"(?:/[^\"'$`\\*?\[\]{}/\s]+)+")
+_RL_GLOB_RE = _Rx(r"[*?]|\[[^\]]+\]")
+_RL_DIR_TOOL_RE = _Rx(r"(?:/[^\"'$`\\*?\[\]{}/\s]+)+")
 # the session's own folders, which a program may be named under unquoted
 _RL_ENV_DIRS = {"HOME", "TMPDIR", "PWD"}
 # programs never reached through a folder variable
 _RL_NEVER_PROGS = {"rm", "rmdir", "unlink", "shred", "srm", "trash", "truncate", "dd",
                    "sh", "bash", "zsh", "ksh", "dash", "fish", "csh", "tcsh", "eval"}
-_RL_BRACE_RE = re.compile(r"\{[^{}]*(?:,|\.\.)[^{}]*\}")
-_RL_NAMEMAP_RE = re.compile(
+_RL_BRACE_RE = _Rx(r"\{[^{}]*(?:,|\.\.)[^{}]*\}")
+_RL_NAMEMAP_RE = _Rx(
     r"^(?:aliases|galiases|saliases|functions|functions_source|commands|builtins|"
     r"dis_\w+|BASH_ALIASES|BASH_CMDS)\[")
 _RL_DEV_STDIN = ("/dev/stdin", "/proc/self/fd/0", "/dev/fd/0")
@@ -6903,7 +8128,7 @@ def _rexpand(w, ctx, env_ok, repl=()):
     return s
 
 
-_ESC_RE = re.compile(r"\\(x[0-9A-Fa-f]{1,2}|u[0-9A-Fa-f]{1,4}|U[0-9A-Fa-f]{1,8}|"
+_ESC_RE = _Rx(r"\\(x[0-9A-Fa-f]{1,2}|u[0-9A-Fa-f]{1,4}|U[0-9A-Fa-f]{1,8}|"
                      r"0[0-7]{0,3}|[0-7]{1,3}|.)", re.S)
 _ESC_CHARS = {"n": "\n", "t": "\t", "r": "\r", "a": "\a", "b": "\b", "f": "\f",
               "v": "\v", "e": "\x1b", "E": "\x1b", "\\": "\\", "c": ""}
@@ -7150,6 +8375,8 @@ def _rwords_code(c, idx, b, ctx, depth, repl, first=0):
 def _reval(c, idx, b, ctx, depth, repl):
     if ctx.text.strip() in _RL_EVAL_KNOWN:
         return None
+    if len(c.words) == idx + 2 and _eval_prints_settings(c.words[idx + 1].raw):
+        return None
     texts, why = _rwords_code(c, idx, b, ctx, depth, repl)
     if why:
         return why
@@ -7279,7 +8506,7 @@ def _rinterp(c, idx, b, ctx, depth, repl):
             return ("the code given to %s is made when it runs (`%s`), which the guard "
                     "cannot read" % (b, _short(w.raw)))
         if v != w.val:
-            k = _safe(keyword_hit, v, lang)
+            k = _closed(keyword_hit, v, lang)
             if k:
                 return "%s code contains %s" % (b, k)
     if bodies or operand or b in OTHER_INTERP:
@@ -7380,10 +8607,10 @@ def _rword_code(w):
 _RL_SUBSCRIPT_HEADS = {"test", "[", "[[", "printf", "read", "declare", "typeset", "local",
                        "export", "readonly", "unset", "let", "mapfile", "readarray", "print",
                        "vared", "getopts", "wait", "set", "shift", "eval"}
-_RL_SUBSCRIPT_RE = re.compile(r"\[[^\]]*(?:\$\(|`)")
+_RL_SUBSCRIPT_RE = _Rx(r"\[[^\]]*(?:\$\(|`)")
 
 
-_RL_SPLIT_VAL_RE = re.compile(r"[\s*?\[]")
+_RL_SPLIT_VAL_RE = _Rx(r"[\s*?\[]")
 _RL_INPLACE_HEADS = {"sed", "gsed", "perl", "ruby"}
 _RL_FIND_ACTS = {"-delete", "-exec", "-execdir", "-ok", "-okdir"}
 
@@ -7411,11 +8638,59 @@ def _rw_unseen(w, ctx):
     return False
 
 
+def _git_adds_paths(words):
+    """(0.18.4) Where the `--` of a `git add … -- $FILES` or `git commit … --
+    $FILES` in a shell file stands, or None. What comes after it is only ever a
+    path, and neither command takes a page away, so a list there may be one the
+    guard cannot see; every word before it is judged as before."""
+    f = STATE.get("file")
+    if not STATE.get("in_file") or f is None or f["lang"] not in ("shell", "unknown") or "--" not in words:
+        return None
+    i = 0
+    while i < len(words) and words[i].startswith("-"):
+        i += 2 if words[i] in GIT_GLOBAL_ARG else 1
+    k = words.index("--")
+    if i >= k or words[i] not in ("add", "commit"):
+        return None
+    sub, i = words[i], i + 1
+    while i < k:
+        # `git commit -m -- $ARGS`: there the `--` is the message, and the rest
+        # are options. So each word before it must be one known to stand alone
+        if sub == "commit" and re.fullmatch(r"-[aqsv]*[mF]|--(?:message|file|author|date)", words[i]):
+            i += 1
+        elif not re.fullmatch(r"-[AfNuqv]+|--(?:all|force|intent-to-add|update|quiet|verbose)" if sub == "add" else
+                              r"-[aqsv]+|--(?:quiet|verbose|all|only|include|signoff|no-edit|allow-empty|message=.*)",
+                              words[i], re.S):
+            return None
+        i += 1
+    return k if i == k else None
+
+
+# (0.18.4) What a JavaScript file may hand the names it lists: programs that
+# only read or show what they are given.
+_LISTED_READERS = {"cat", "head", "tail", "wc", "grep", "egrep", "fgrep", "rg", "ls", "stat", "file", "basename",
+                   "dirname", "echo", "printf", "test", "[", "shasum", "md5", "md5sum", "sha256sum", "cksum", "diff",
+                   "cmp", "du", "realpath", "readlink", "jq", "ffprobe", "mdls", "open", "mkdir", "sleep", "kill",
+                   "lsof", "ps", "which", "say"}
+_GIT_READERS = {"log", "show", "diff", "status", "ls-files", "rev-parse", "blame", "cat-file", "rev-list", "add"}
+
+
+def _git_only_reads(words):
+    i = 0
+    while i < len(words) and words[i].startswith("-"):
+        i += 2 if words[i] in GIT_GLOBAL_ARG else 1
+    return i < len(words) and words[i] in _GIT_READERS and not any(w.startswith("--output") for w in words)
+
+
 def _runseen(words, idx, b, ctx):
     """(0.18.3 round 5) The class behind `mv "$@"`: a program that moves,
     copies over, deletes or rewrites files, or git, handed a word the command
     does not show, in a wiki (a real one, or the recorded vault) only."""
     rest = words[idx + 1:]
+    if STATE.get("code_listed") and any("__py_arg" in w.raw for w in rest) and not (
+            b in _LISTED_READERS or b == "git" and _git_only_reads([w.raw for w in rest])):
+        return ("%s is handed a name the script takes from a folder's list as it runs, and the guard "
+                "cannot see that it is not a page" % b)
     if b in _RL_INPLACE_HEADS:
         if not any(re.match(r"-[a-zA-Z]*i", w.val) or w.val.startswith("--in-place")
                    for w in rest):
@@ -7425,6 +8700,9 @@ def _runseen(words, idx, b, ctx):
             return None
     elif b != "git" and b not in _UNSEEN_MOVERS and b not in _LATER_NEVER:
         return None
+    k = _git_adds_paths([w.val for w in rest]) if b == "git" else None
+    if k is not None:
+        rest = rest[:k]
     if not any(_rw_unseen(w, ctx) for w in rest) or not _in_vault_context():
         return None
     if b == "git":
@@ -7702,7 +8980,11 @@ def raw_check(text, depth):
     # fed to a shell, eval or source, count only when the file also names a
     # never-list word. A substitution, a joined or patterned name and a glob
     # qualifier count everywhere.
-    lenient = bool(STATE.get("in_file")) and not FILE_DELETER_RE.search(text)
+    f = STATE.get("file")
+    # the script's own words count, not those it is handed: `log.sh "take the
+    # trash out"` holds no never-list word
+    own = f.get("own") if f is not None else None
+    lenient = bool(STATE.get("in_file")) and not FILE_DELETER_RE.search(own or text)
     for cmds in groups:
         ctx = _RCtx(cmds, text)
         ctx.lenient = lenient
@@ -7734,8 +9016,8 @@ def _vim_words(text):
     return [p for p in re.split(r"[\s|]+", text) if p and not p.startswith(("-", "+"))]
 
 
-_UNKNOWN_PATH_RE = re.compile(r"[*?\[\]{}$`]|^~[+-](?:/|$)|^\{\}$")
-_FILE_VAR_PATH_RE = re.compile(r"\$\{?[A-Za-z_]\w*\}?(?:/[^*?\[\]{}$`]*)?")
+_UNKNOWN_PATH_RE = _Rx(r"[*?\[\]{}$`]|^~[+-](?:/|$)|^\{\}$")
+_FILE_VAR_PATH_RE = _Rx(r"\$\{?[A-Za-z_]\w*\}?(?:/[^*?\[\]{}$`]*)?")
 
 
 def _page_target(t):
@@ -7770,8 +9052,8 @@ def _in_vault_context():
     return known_root_of(cwd) is not None
 
 
-_FOR_LIST_RE = re.compile(r"(?:^|(?<=[\s;&|(]))for\s+([A-Za-z_]\w*)\s+in\s+([^;\n&|()<>`$]*?)\s*[;\n]\s*do\b")
-_LOOP_REF_RE = re.compile(r"\$(?:\{([A-Za-z_]\w*)\}|([A-Za-z_]\w*))")
+_FOR_LIST_RE = _Rx(r"(?:^|(?<=[\s;&|(]))for\s+([A-Za-z_]\w*)\s+in\s+([^;\n&|()<>`$]*?)\s*[;\n]\s*do\b")
+_LOOP_REF_RE = _Rx(r"\$(?:\{([A-Za-z_]\w*)\}|([A-Za-z_]\w*))")
 
 
 def _loop_var_outside(t):
@@ -7830,7 +9112,7 @@ def _git_or_history_file(t):
 # beside the wiki's .git: `.git-set-aside-<when>`, the damaged history kept
 # on purpose, and `.git-restoring-<when>`, a half-made rebuild. Each is a git
 # store and is protected as .git is: by name, in a real wiki or known root.
-_GIT_STORE_RE = re.compile(r"\.git(?:-set-aside-[^/]*|-restoring-[^/]*)?\Z", re.I)
+_GIT_STORE_RE = _Rx(r"\.git(?:-set-aside-[^/]*|-restoring-[^/]*)?\Z", re.I)
 
 
 def _git_store_part(p, vv):
@@ -7911,15 +9193,27 @@ def _unknown_path(t):
     return bool(_UNKNOWN_PATH_RE.search(t)) or resolve(t) is None
 
 
-_DEST_PATTERN_RE = re.compile(r"[*?\[\]`]")
-_DEST_UNKNOWN_RE = re.compile(r"[*?\[\]`$]")
-_MKTEMP_VALUE_RE = re.compile(
+_DEST_PATTERN_RE = _Rx(r"[*?\[\]`]")
+_DEST_UNKNOWN_RE = _Rx(r"[*?\[\]`$]")
+_MKTEMP_VALUE_RE = _Rx(
     r"\$\(\s*(?:/usr/bin/)?mktemp(?:\s+-[A-Za-z]+)*"
     r"(?:\s+(?:/tmp/|/private/tmp/|\$TMPDIR/|\$\{TMPDIR\}/)?[\w.\-]*)?\s*\)")
-_MKTEMP_ASSIGN_RE = re.compile(
+_MKTEMP_ASSIGN_RE = _Rx(
     r"(?:^|(?<=[\s;&|(]))([A-Za-z_]\w*)=\"?(\$\(\s*(?:/usr/bin/)?mktemp"
     r"(?:\s+-[A-Za-z]+)*(?:\s+(?:/tmp/|/private/tmp/|\$TMPDIR/|\$\{TMPDIR\}/)?"
     r"[\w.\-]*)?\s*\))")
+
+
+_DATE_ASSIGN_RE = _Rx(
+    r"(?:^|(?<=[\s;&|(]))([A-Za-z_]\w*)=\"?(\$\(\s*(?:/bin/)?date(?:\s+[^()`$;|&<>]*)?\))")
+_DATE_SUB_RE = _Rx(r"\$\(\s*(?:/bin/)?date(?:\s+[^()`$;|&<>]*)?\)")
+
+
+def is_content_or_folder(prefix):
+    """True when a path's literal beginning (`wiki/`, `raw/notes-`) lies in a
+    content folder of a wiki."""
+    folder = prefix.rsplit("/", 1)[0] if "/" in prefix else ""
+    return bool(folder) and _wiki_material(folder)
 
 
 def _dest_unplaced(dest):
@@ -7937,6 +9231,18 @@ def _dest_unplaced(dest):
         if _MKTEMP_VALUE_RE.fullmatch(v.strip("\"'")):
             assigns[k] = "/tmp/mktemp"
     placed = None if _DEST_PATTERN_RE.search(dest) else resolve(dest, assigns)
+    if placed is None and not _DEST_PATTERN_RE.search(_DATE_SUB_RE.sub("", dest)):
+        # (0.18.4) today's daily note: a name with the date in it, written out
+        # or through a variable, is placed by its folder. In a content folder
+        # it may be a page that is there already
+        for k, v in list(assigns.items()):
+            assigns[k] = _DATE_SUB_RE.sub("0000-00-00", v).strip("\"'")
+        dated = _DATE_SUB_RE.sub("0000-00-00", dest)
+        for _ in range(4):
+            dated = _with_known(dated, assigns)
+        dated = resolve(dated)
+        if dated is not None and "0000-00-00" in dated and is_content_or_folder(dated):
+            return True
     if placed is not None:
         # a variable set to a page earlier in the command is that page
         return "$" in dest and is_content_path(placed)
@@ -8090,7 +9396,7 @@ def _inplace_files(b, rest):
     return None, []
 
 
-_EMACS_WRITE_RE = re.compile(
+_EMACS_WRITE_RE = _Rx(
     r"\((?:delete-file|delete-directory|write-region|write-file|rename-file|copy-file|"
     r"make-symbolic-link|shell-command|call-process|process-file|start-process|"
     r"make-process|start-file-process|save-buffer|set-file-modes|f-delete|f-write)\b")
@@ -8151,18 +9457,18 @@ def rule_inplace(b, rest, toks=()):
 # (0.18.3) vim, vi, nvim and ex run a shell command from `!cmd`, `r !cmd`,
 # `w !cmd` and a filtered range (`%!cmd`), and run other code from :execute,
 # :python and kin, :source, and functions such as system() and delete().
-_VIM_RANGE_RE = re.compile(
+_VIM_RANGE_RE = _Rx(
     r"^(?:[%.$\d,;+\-]|'[a-z<>]|/(?:[^/\\]|\\.)*/|\?(?:[^?\\]|\\.)*\?|\s)*")
-_VIM_CODE_RE = re.compile(
+_VIM_CODE_RE = _Rx(
     r"^(?:exe(?:c(?:ute)?)?|py(?:thon)?3?|pyx|pythonx|py3?f(?:ile)?|pyxf(?:ile)?|py3?do|"
     r"pyxdo|lua(?:do|file)?|perl(?:do)?|rub(?:y|ydo|yfile)?|tcl(?:do|file)?|"
     r"mz(?:scheme|f(?:ile)?)?|so(?:urce)?|ru(?:ntime)?|sh(?:ell)?|te(?:rm(?:inal)?)?|"
     r"l?mak(?:e)?|l?gr(?:ep)?|l?grepa(?:dd)?|redi(?:r)?|[sl]?cs(?:cope)?|norm(?:al)?)\b!?")
-_VIM_FUNC_RE = re.compile(
+_VIM_FUNC_RE = _Rx(
     r"\b(?:system|systemlist|delete|rename|writefile|job_start|jobstart|termopen|"
     r"term_start|libcall|libcallnr|execute|feedkeys|luaeval|py3eval|pyeval|pyxeval|"
     r"perleval|rubyeval|eval)\s*\(")
-_VIM_SET_RE = re.compile(
+_VIM_SET_RE = _Rx(
     r"^(?:se(?:t)?|setl(?:ocal)?|setg(?:lobal)?|let)\b.*\b&?(?:mp|makeprg|gp|grepprg|sh|"
     r"shell|shcf|shellcmdflag|ep|equalprg|fp|formatprg|kp|keywordprg|sxq|shellxquote|"
     r"pex|patchexpr|dex|diffexpr|ccv|charconvert|fex|formatexpr|inex|includeexpr|"
@@ -8215,13 +9521,13 @@ def _vim_body_hit(body, depth, n=0):
     return None
 
 
-_VIM_OPEN_RE = re.compile(
+_VIM_OPEN_RE = _Rx(
     r"^(?:e(?:d(?:it?)?)?|ar(?:gs?)?|arga(?:dd)?|argd(?:elete)?|n(?:ext?)?|vi(?:s(?:ual)?)?|"
     r"sp(?:l(?:it?)?)?|vs(?:p(?:l(?:it?)?)?)?|new|vne(?:w)?|tabe(?:d(?:it?)?)?|tabnew|"
     r"r(?:e(?:ad?)?)?|sav(?:eas?)?|w(?:r(?:i(?:te?)?)?)?|up(?:d(?:a(?:te?)?)?)?|x(?:it?)?|wq|"
     r"wqa(?:ll)?|xa(?:ll)?|fin(?:d)?|bad(?:d)?|ba(?:lt)?|vimgrep|vim|so(?:urce)?|"
     r"cd|lcd|tcd|chd(?:ir)?|lch(?:dir)?)!?(?:\s+(.*))?$")
-_VIM_EACH_RE = re.compile(r"^(?:argdo|bufdo|windo|tabdo|cdo|ldo|cfdo|lfdo)\b")
+_VIM_EACH_RE = _Rx(r"^(?:argdo|bufdo|windo|tabdo|cdo|ldo|cfdo|lfdo)\b")
 
 
 def _vim_open_hit(body):
@@ -8301,7 +9607,7 @@ def rule_vim(b, rest, depth):
     return None
 
 
-_ED_ADDR_RE = re.compile(
+_ED_ADDR_RE = _Rx(
     r"^(?:[\d.$,;%+\-^]|'[a-z]|/(?:[^/\\\n]|\\.)*/?|\?(?:[^?\\\n]|\\.)*\??|\s)*")
 
 
@@ -8324,7 +9630,7 @@ def _ed_hit(text, depth):
 
 # (0.18.3) make runs its recipes with the shell: a makefile named by -f, or
 # read from stdin, is read for them as a script file is.
-_MAKE_SHELL_RE = re.compile(
+_MAKE_SHELL_RE = _Rx(
     r"^\s*(?:override\s+|export\s+)?(?:SHELL|\.SHELLFLAGS|MAKESHELL|\.RECIPEPREFIX)\s*[:+?!]?=")
 
 
@@ -8441,7 +9747,7 @@ _TMUX_RUNS = {"new", "new-session", "new-window", "neww", "split-window", "split
               "respawn-pane", "respawnp", "respawn-window", "respawnw", "run-shell", "run",
               "if-shell", "if", "display-popup", "popup", "pipe-pane", "pipep"}
 _PWSH = {"pwsh", "powershell", "pwsh-preview"}
-_LLDB_SHELL_RE = re.compile(r"\b(?:platform\s+shell|shell|script|command\s+script|"
+_LLDB_SHELL_RE = _Rx(r"\b(?:platform\s+shell|shell|script|command\s+script|"
                             r"process\s+launch|_regexp-shell)\b", re.I)
 
 
@@ -8633,14 +9939,14 @@ def rule_env_commands(toks, b, depth):
 # and so is code made from strings (eval, Function, vm, a computed require).
 _NODE_FS = (r"(?:require|import)\s*\(\s*(['\"`])(?:node:)?fs(?:/promises)?\1\s*\)"
             r"|process\s*\.\s*binding\s*\(\s*['\"`]fs['\"`]\s*\)")
-_NODE_BIND_RE = re.compile(r"(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:await\s+)?(?:"
+_NODE_BIND_RE = _Rx(r"(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:await\s+)?(?:"
                            + _NODE_FS.replace(r"\1", r"\2") + r")")
-_NODE_IMPORT_RE = re.compile(
+_NODE_IMPORT_RE = _Rx(
     r"import\s+(?:\*\s+as\s+)?([A-Za-z_$][\w$]*)\s+from\s+(['\"])(?:node:)?fs(?:/promises)?\2")
-_NODE_SAFE_INDEX_RE = re.compile(r"""\s*(['"])[A-Za-z]+\1\s*$""")
+_NODE_SAFE_INDEX_RE = _Rx(r"""\s*(['"])[A-Za-z]+\1\s*$""")
 _NODE_RISKY_NAMES = ("rm", "unlink", "truncate", "write", "rename", "copy", "cp", "open",
                      "link", "symlink", "append", "chmod", "chown", "utimes")
-_NODE_EVAL_RE = re.compile(
+_NODE_EVAL_RE = _Rx(
     r"\beval\s*\(|\bFunction\s*\(|(?:require|import)\s*\(\s*(['\"`])(?:node:)?vm\1"
     r"|\b(?:require|import)\s*\(\s*(?!['\"][^'\"`+]*['\"]\s*\))"
     r"|\b(?:globalThis|global|process|module|Reflect|require)\s*\["
@@ -8669,11 +9975,11 @@ def _js_bracket(body, k):
     return None
 
 
-_NODE_LOADS_FS_RE = re.compile(
+_NODE_LOADS_FS_RE = _Rx(
     r"(?:require|import)\s*\(\s*['\"`](?:node:)?fs(?:/promises)?['\"`]"
     r"|\bfrom\s+['\"`](?:node:)?fs(?:/promises)?['\"`]|getBuiltinModule\s*\("
     r"|process\s*\.\s*(?:binding|_linkedBinding|dlopen)\b|\bDeno\b|\bBun\b")
-_NODE_LITERAL_KEY_RE = re.compile(r"""\s*(?:(['"])[\w$.\- ]*\1|\d+|`[\w$.\- ]*`)\s*$""")
+_NODE_LITERAL_KEY_RE = _Rx(r"""\s*(?:(['"])[\w$.\- ]*\1|\d+|`[\w$.\- ]*`)\s*$""")
 
 
 def node_code_hit(body):
@@ -8718,6 +10024,167 @@ def node_code_hit(body):
     if m:
         return "runs code made when it runs (%s)" % _short(m.group(0))
     return None
+
+
+# ---------------------------------------------------------------- JavaScript
+# (0.18.4) A script holding a backtick is refused, as it always was (LANGS): it
+# may write a path or a command where the guard cannot see it, or print one for
+# the next step to use. In a script file with none, a page or a guard file that
+# it plainly writes over or moves, and a never-list command it plainly starts,
+# are refused as well. What is not plain is left to the older rules.
+_JS_UNK = "${__py_arg}"             # a value nobody can read
+_JS_PLAIN_RE = _Rx(r"\b(?:fs|fs/promises|fs-extra|child_process)['\"]")
+# a quoted text; or a pattern, which may hold a quote of its own
+_JS_TEXT_RE = _Rx(r"'((?:[^'\\\n]|\\.)*)'|\"((?:[^\"\\\n]|\\.)*)\"|(?<=[(,=:\[!&|?{};\n])\s*"
+                  r"/(?![/*])(?:[^/\\\n\[]|\\.|\[(?:[^\]\\\n]|\\.)*\])+/[a-z]*")
+_JS_MODULE_RE = _Rx(r"(?:\b(?:const|let|var)\s+([\w$]+|\{[^{}]*\})\s*=\s*(?:await\s+)?(?:require|import)\s*\(\s*\"(\d+)\"\s*\)"
+                    r"|\bimport\s+([^\"()=]+?)\s*\bfrom\s*\"(\d+)\")(?:\s*\.\s*promises\b)?(?!\s*[.\[(])")
+_JS_SET_RE = _Rx(r"(?<![\w$.])([\w$]+)\s*(?::\s*\w+\s*)?=(?![=>])\s*")
+# the names a function, a loop or a pattern is handed: anything at all
+_JS_HANDED_RE = _Rx(r"\(([^()]{0,2000})\)\s*(?::\s*[\w<>\[\]]+\s*)?(?:=>|\{)|(?<![\w$])([\w$]+)\s*=>"
+                    r"|\b(?:const|let|var)\s+([\w$]+)\s+(?:of|in)\b"
+                    r"|([\[{][^\[\]{}]{0,2000}[\]}])\s*=(?![=>])|(?<![\w$])([\w$]+)\s*(?:[-+*/%&|^?]+=|\+\+|--)")
+_JS_CALLS = {"writeFile": "write", "outputFile": "write", "outputJson": "write", "writeJson": "write",
+             "createWriteStream": "write", "open": "open", "appendFile": "add", "copyFile": "copy", "cp": "copy",
+             "copy": "copy", "rename": "move", "move": "move", "exec": "line", "execFile": "words", "spawn": "words"}
+
+
+class _Js(object):
+    """A script's text with each quoted text lifted out: `"3"` is the third."""
+
+    def __init__(self, raw, path):
+        self.path, self.texts, self.steps = path, [], 2000
+
+        def letter(m):
+            c = m.group(3)
+            return {"n": "\n", "t": "\t"}.get(c, c) if c else chr(int(m.group(1) or m.group(2), 16))
+
+        def lift(m):
+            s = m.group(1) if m.group(1) is not None else m.group(2)
+            if s is None:
+                return " 0"
+            self.texts.append(re.sub(r"\\(?:x([0-9A-Fa-f]{2})|u([0-9A-Fa-f]{4})|(.))", letter, s))
+            return '"%d"' % (len(self.texts) - 1)
+        self.t = t = _JS_TEXT_RE.sub(lift, raw)
+        self.sets, self.names = {}, {}
+        for m in _JS_SET_RE.finditer(t):
+            self.sets.setdefault(m.group(1), []).append(m.end())
+        for m in _JS_HANDED_RE.finditer(t):
+            if not re.search(r"\b(?:if|while|switch)\s*$", t[max(0, m.start() - 8):m.start()]):
+                for n in re.findall(r"[\w$]+", " ".join(g for g in m.groups() if g)):
+                    self.sets.setdefault(n, []).append(None)
+        for m in _JS_MODULE_RE.finditer(t):     # names for fs and child_process, and for what they hand out
+            kind = self.texts[int(m.group(2) or m.group(4))].replace("node:", "")
+            if kind in ("fs", "fs/promises", "fs-extra", "child_process"):
+                got = m.group(1) or m.group(3)
+                for w, other in re.findall(r"([\w$]+)(?:\s*(?::|\bas\b)\s*([\w$]+))?", "".join(re.findall(r"\{([^{}]*)\}", got))):
+                    self.names[other or w] = w
+                for w in re.findall(r"[\w$]+", re.sub(r"\{[^{}]*\}|\*\s*as\b", " ", got)):
+                    self.names[w] = ""
+
+    def parts(self, i):
+        """What stands between commas from i, up to the bracket that closes it
+        or the end of the statement."""
+        out, at, deep, t = [], i, 0, self.t
+        while i < len(t):
+            c = t[i]
+            if c in "([{":
+                deep += 1
+            elif c in ")]}" and deep:
+                deep -= 1
+            elif not deep and (c in ")]};" or c == "\n" and re.match(r"\s*[^\s.+?:|&,)\]]", t[i:i + 200])
+                               and re.search(r"[^\s.+?:|&,(\[=]\s*$", t[max(at, i - 200):i])):
+                break
+            elif c == "," and not deep:
+                out.append(t[at:i].strip())
+                at = i + 1
+            i += 1
+        return [p for p in out + [t[at:i].strip()] if p]
+
+    def value(self, e, deep=0):
+        """The text an expression comes to, with what nobody can read in it."""
+        self.steps -= 1
+        if deep > 20 or self.steps < 0:
+            return _JS_UNK
+        m = re.fullmatch(r'"(\d+)"', e)
+        if m:
+            return self.texts[int(m.group(1))]
+        if e in self.sets:
+            sets = self.sets[e]
+            return self.value((self.parts(sets[0]) or [""])[0], deep + 1) if len(sets) == 1 and sets[0] else _JS_UNK
+        m = re.fullmatch(r"(?:path\s*\.\s*)?(join|resolve|dirname)\s*\((.*)\)", e, re.S)
+        if m:
+            got = [self.value(p, deep + 1) for p in self.js_split(m.group(2))]
+            if m.group(1) == "dirname":
+                return os.path.dirname(got[0]) if len(got) == 1 and _JS_UNK not in got[0] else _JS_UNK
+            whole = os.path.join("", *got) if m.group(1) == "resolve" else "/".join(got)
+            return os.path.normpath(whole or ".") if _JS_UNK not in whole else whole if ".." not in whole else _JS_UNK
+        bits = self.js_split(e, "+")
+        if len(bits) > 1:
+            return "".join(self.value(b, deep + 1) for b in bits)
+        if re.fullmatch(r"(?:os\s*\.\s*)?homedir\s*\(\s*\)", e) and "HOME" not in (STATE.get("assigns") or {}):
+            return os.path.expanduser("~")
+        return {"__dirname": os.path.dirname(self.path), "__filename": self.path, "process.cwd()": "."}.get(e, _JS_UNK)
+
+    @staticmethod
+    def js_split(e, mark=","):
+        out, deep = [""], 0
+        for c in e:
+            deep += (c in "([{") - (c in ")]}")
+            if c == mark and not deep:
+                out.append("")
+            else:
+                out[-1] += c
+        return [p.strip() for p in out]
+
+    def hit(self):
+        """The first plain call that loses a page or starts what a typed line may not."""
+        for m in re.finditer(r"(?<![\w$.])([\w$]+)((?:\s*\.\s*(?:promises|default|[\w$]+))*)\s*\(", self.t):
+            w, fields = m.group(1), [f for f in re.split(r"[\s.]+", m.group(2)) if f not in ("", "promises", "default")]
+            if w not in self.names or len(fields) != (not self.names[w]):
+                continue
+            verb = self.names[w] or fields[0]
+            act, args = _JS_CALLS.get(verb[:-4] if verb.endswith("Sync") else verb), self.parts(m.end())
+            r = args and act and self.judge(act, verb, args)
+            if r:
+                return r
+        return None
+
+    def judge(self, act, verb, args):
+        first = self.value(args[0])
+        if act in ("line", "words"):
+            told = self.js_split(args[1][1:-1]) if len(args) > 1 and args[1][:1] == "[" else []
+            words = [first] + [self.value(p) for p in told if p]
+            r = None if _JS_UNK in "".join(words) else _scan_lines_quietly(
+                [first if act == "line" else " ".join(shlex.quote(w) for w in words)], 2)
+            return r and "a command it starts %s" % r
+        if act == "open" and (len(args) < 2 or not re.match(r"w(?!x)|r\+", self.value(args[1]))):
+            return None
+        if act in ("copy", "move"):
+            if len(args) < 2:
+                return None
+            first, to = self.value(args[1]), first
+            if act == "move" and _JS_UNK not in to + first and _wiki_material(to):
+                # a page moved: judged as the `mv` that does the same
+                r = scan_command("mv %s %s" % (shlex.quote(to), shlex.quote(first)), 2)
+                return r and "code that moves a page (%s): %s" % (verb, r)
+        keeps = act == "add" or len(args) > 1 and re.search(r"\bflags?\b", args[-1])
+        if _JS_UNK in first:
+            head = first.split(_JS_UNK)[0].rpartition("/")[0]
+            return "code that writes over what is in %s (%s)" % (_short(head), verb) \
+                if head and not keeps and _wiki_material(head) else None
+        if is_protected(first):
+            return "code that writes to the delete guard's own files (%s of %s)" % (verb, _short(first))
+        if _wiki_material(first) and not keeps and os.path.lexists(resolve(first) or first):
+            return "code that writes over a page (%s of %s)" % (verb, _short(first))
+        return None
+
+
+def js_file_hit(raw):
+    """What a script with no template in it plainly loses."""
+    if not _JS_PLAIN_RE.search(raw):
+        return None
+    return _Js(raw, os.path.abspath((STATE.get("file") or {}).get("path") or "x")).hit()
 
 
 # ---------------------------------------------------------------- round 3
@@ -9305,8 +10772,8 @@ def _rlater_never(words, idx, b):
     return None
 
 
-_GDB_SHELL_RE = re.compile(r"^\s*(?:shell\b|!|pipe\b|\|)", re.I)
-_GDB_CODE_RE = re.compile(r"^\s*(?:python|py|pi|python-interactive|guile|gu|source|define)\b", re.I)
+_GDB_SHELL_RE = _Rx(r"^\s*(?:shell\b|!|pipe\b|\|)", re.I)
+_GDB_CODE_RE = _Rx(r"^\s*(?:python|py|pi|python-interactive|guile|gu|source|define)\b", re.I)
 _RUNNER_VALUE_OPTS = {"--with", "--python", "-p", "--project", "--directory", "--package",
                       "--extra", "--group", "--env-file", "--index", "--from", "-c", "--call",
                       "--package-manager", "--gemfile", "--keep-file-descriptors"}
@@ -9544,7 +11011,7 @@ _WATCH_CARRIERS = {
 }
 
 
-_SYSTEM_BIN_RE = re.compile(r"^/(?:usr/(?:local/)?)?s?bin/[^/]+$|^/opt/homebrew/s?bin/[^/]+$")
+_SYSTEM_BIN_RE = _Rx(r"^/(?:usr/(?:local/)?)?s?bin/[^/]+$|^/opt/homebrew/s?bin/[^/]+$")
 
 
 def _write_then_run_extra(seg, b, rest, written, wdirs, trees):
@@ -9590,7 +11057,8 @@ def _write_then_run_extra(seg, b, rest, written, wdirs, trees):
 _CLOSED_RULES = ("rule_inplace", "rule_vim", "rule_make", "rule_code_carriers", "rule_output_files",
                  "rule_env_commands", "rule_interp_e", "rule_other_interp", "rule_eval", "rule_shell",
                  "rule_source", "rule_history_copy", "rule_perms", "rule_sed_exec",
-                 "rule_rewriters", "rule_runners", "rule_unseen_args", "rule_git_store_move")
+                 "rule_rewriters", "rule_runners", "rule_unseen_args", "rule_git_store_move",
+                 "rule_zsh_builtins", "rule_move_copy")
 
 
 def scan_segment_tokens(toks, depth, seg=None, assigns=None, allow_root=False):
@@ -9599,9 +11067,36 @@ def scan_segment_tokens(toks, depth, seg=None, assigns=None, allow_root=False):
         seg.toks = list(toks)
     if assigns is None:
         assigns = {}
-    r = _safe(rule_redirects, seg)
+    r = _scan_segment_rules(seg, depth, assigns, allow_root)
+    if r or STATE.get("glob_pass"):
+        return r
+    # (0.18.4) a pattern in the wiki's own folder name, read again as the paths
+    # it stands for (see _glob_vault_roots)
+    new = _closed(_vault_glob_seg, seg)
+    if new is None or isinstance(new, str):
+        return new
+    STATE["glob_pass"] = True
+    try:
+        return _scan_segment_rules(new, depth, assigns, allow_root)
+    finally:
+        STATE["glob_pass"] = False
+
+
+def _scan_segment_rules(seg, depth, assigns, allow_root):
+    r = _closed(rule_redirects, seg)
     if r:
         return r
+    saved_fed = STATE.get("fed")
+    STATE["fed_files"] = [t for op, t in seg.redirs if op == "<"]
+    if any(norm_head(t) in ("xargs", "parallel", "gparallel") for t in seg.toks):
+        STATE["fed"] = True   # a script run here is handed words nobody can see
+    try:
+        return _scan_segment_words(seg, depth, assigns, allow_root)
+    finally:
+        STATE["fed"] = saved_fed
+
+
+def _scan_segment_words(seg, depth, assigns, allow_root):
     if not seg.toks:
         return None
     writes = []
@@ -9609,7 +11104,7 @@ def scan_segment_tokens(toks, depth, seg=None, assigns=None, allow_root=False):
         b, head, rest = peel(seg.toks, assigns, 0, writes)
     except Exception:
         b, head, rest = norm_head(seg.toks[0]), seg.toks[0], seg.toks[1:]
-    r = _safe(rule_wrapper_writes, writes)
+    r = _closed(rule_wrapper_writes, writes)
     if r:
         return r
     # (stage 3) Before the empty-head stop, so a bare `CLAUDECODE=` is read too.
@@ -9630,6 +11125,7 @@ def scan_segment_tokens(toks, depth, seg=None, assigns=None, allow_root=False):
             (rule_runners, (b, rest, seg, depth, seg.toks)),
             (rule_unseen_args, (b, rest)),
             (rule_git_store_move, (b, rest)),
+            (rule_zsh_builtins, (b, rest, seg, depth)),
             (rule_env_commands, (seg.toks, b, depth)),
             (rule_history_copy, (b, rest, seg.toks)),
             (rule_perms, (b, rest)),
@@ -9648,6 +11144,7 @@ def scan_segment_tokens(toks, depth, seg=None, assigns=None, allow_root=False):
             (rule_tee, (b, rest)),
             (rule_git, (b, rest, depth, assigns)),
             (rule_apply_patch, (b, rest, seg)),
+            (rule_patch, (b, rest)),
             (rule_text_writers, (b, rest)),
             (rule_open, (b, rest)),
             (rule_direct_script, (b, head, rest, depth)),
@@ -9693,6 +11190,14 @@ def _scan_command(command, depth=0, lifted=False):
     r = None if lifted else _closed(raw_check, command, depth)
     if r:
         return r
+    r = _closed(zsh_text_check, command)
+    if r:
+        return r
+    plain = _safe(_zsh_plain, command)
+    if plain:
+        r = scan_command(plain, depth + 1)
+        if r:
+            return r
     try:
         lines = parse(command)
     except Exception:
@@ -9706,6 +11211,9 @@ def _scan_command(command, depth=0, lifted=False):
     for m in _MKTEMP_ASSIGN_RE.finditer(command):
         if assigns.get(m.group(1), "").strip('"') == "$":   # the parse lifts the $( )
             STATE["assigns"][m.group(1)] = m.group(2)
+    for m in _DATE_ASSIGN_RE.finditer(command):
+        if assigns.get(m.group(1), "").strip('"') == "$":
+            STATE["assigns"][m.group(1)] = m.group(2)
     for m in _ARRAY_SET_RE.finditer(command):
         STATE.setdefault("arrays", set()).add(m.group(1) or m.group(2) or m.group(3))
     if depth == 0 and len(command) < 20000:
@@ -9717,7 +11225,7 @@ def _scan_command(command, depth=0, lifted=False):
                 loops[m.group(1)] = m.group(2).split()
     if _safe(changes_folder, lines, assigns):
         STATE["chdir"] = True  # stays set: an apply_patch step may be nested
-    r = _safe(written_then_run, lines, assigns)
+    r = _closed(written_then_run, lines, assigns)
     if r:
         return r
     start_cwd, restored = STATE.get("cwd"), False
@@ -9878,9 +11386,9 @@ _LN_VALUE_OPTS = {"-t", "--target-directory", "-S", "--suffix"}
 # (0.18.3 round 4) A word that stands for a list the guard cannot see: the
 # positional parameters ("$@", "$*", $1), an array (${a[@]}, or $a where the
 # command sets a=( … )), or any word naming git's subcommand by a value.
-_UNSEEN_RE = re.compile(r"\$(?:[@*]|\{[@*]\}|[0-9]|\{[0-9]+\}|\{#?[A-Za-z_]\w*\[[@*]\]\}"
+_UNSEEN_RE = _Rx(r"\$(?:[@*]|\{[@*]\}|[0-9]|\{[0-9]+\}|\{#?[A-Za-z_]\w*\[[@*]\]\}"
                         r"|\{[@*]:[^}]*\})")
-_ARRAY_SET_RE = re.compile(r"(?:^|(?<=[\s;&|(]))([A-Za-z_]\w*)\+?=\(|"
+_ARRAY_SET_RE = _Rx(r"(?:^|(?<=[\s;&|(]))([A-Za-z_]\w*)\+?=\(|"
                            r"(?:declare|typeset|local|set)\s+-[aAN]*[aA]\s+([A-Za-z_]\w*)|"
                            r"read\s+(?:-\w+\s+)*-a\s+([A-Za-z_]\w*)")
 _UNSEEN_MOVERS = {"mv", "gmv", "cp", "gcp", "ln", "gln", "install", "ginstall", "ditto",
@@ -9905,6 +11413,9 @@ def rule_unseen_args(b, rest):
     or rewrites files, handed such a list, is refused, as rm already is for a
     target it cannot place; so is git when the subcommand itself is such a
     word, or when a subcommand that can delete or rewrite is handed a list."""
+    k = _git_adds_paths(rest) if b == "git" else None
+    if k is not None:
+        rest = rest[:k]
     if b in _UNSEEN_MOVERS:
         for t in rest:
             if _unseen_word(t):
@@ -10145,7 +11656,7 @@ def _written_then_run(lines, assigns):
                 r = resolve(plain[0]) if plain else os.path.expanduser("~")
                 STATE["cwd"] = r if r else STATE["cwd"]
             for op, target in seg.redirs:
-                if op in TRUNC_OPS or op == ">>":
+                if op in TRUNC_OPS or op in (">>", "&>>"):
                     r = resolve(target)
                     if r:
                         written.add(_fold(_real(r)))
@@ -10327,7 +11838,8 @@ def scan_patch_guarded(text):
         if loose_patch_line(text):
             return ("holds a delete or move line in a patch the guard could "
                     "not finish reading (apply_patch)")
-        return None
+        # (0.18.4) a patch the guard could not finish is not known to be safe
+        return CLOSED_MSG % "an error in reading the patch"
 
 
 BLOCK_MSG = (
@@ -10340,7 +11852,11 @@ BLOCK_MSG = (
     "/tmp, $TMPDIR or the caches, named by a resolvable path. If something "
     "else genuinely needs deleting, restoring or rewriting, tell the owner "
     "exactly what and why and let them do it themselves in Finder or "
-    "Terminal; git holds the undo path.\n"
+    "Terminal; git holds the undo path. "
+    # (0.18.4) one sentence the assistant can hand on as it stands
+    "A sentence for the owner: \"The safety guard stopped this step before it "
+    "ran, so the step changed nothing. If it still needs doing, I will tell you "
+    "what it is and exactly how you can do it.\"\n"
 )
 
 # (0.18.3 round 3) A command the guard could not read is not known to be on the
@@ -10352,7 +11868,10 @@ UNREAD_MSG = (
     "The guard could not read this command, so it was not run. Write it with "
     "every program and path spelled out, or split it into smaller commands. If "
     "what it does is delete, overwrite or move material out of the wiki, it is on "
-    "the never-list and should not be tried another way.\n"
+    "the never-list and should not be tried another way. "
+    "A sentence for the owner: \"The safety guard could not read this step, so "
+    "it did not run and changed nothing. I will try to write it more plainly, and "
+    "ask you if I cannot.\"\n"
 )
 CANNOT_READ_MARKS = (
     "the guard could not finish reading this command (",
@@ -10365,10 +11884,11 @@ CANNOT_READ_MARKS = (
     "takes longer to check than the guard is given",
 )
 
-# (v5.4) An internal error leaves a command half read. Most commands then pass,
-# so a guard bug cannot lock an owner out of the wiki; one holding any of these
-# words is refused instead.
-DANGER_RE = re.compile(
+# (v5.4) An error inside one of the older rules leaves a command half read. Most
+# commands then pass, so a bug in one rule cannot lock an owner out of the wiki;
+# one holding any of these words is refused instead. (0.18.4) An error in the
+# framework around the rules refuses every command: see _main.
+DANGER_RE = _Rx(
     r"(?<![\w-])(?:rm|rmdir|unlink|rmtree|shred|osascript)(?![\w-])"
     r"|\bgit\b[^|;&\n]*\bpush\b[^|;&\n]*(?:--force|\s-[A-Za-z]*f|\s\+)"
     r"|\bgit\b[^|;&\n]*\breset\b[^|;&\n]*--hard"
@@ -10409,14 +11929,16 @@ def _main():
         cwd = data.get("cwd")
         if isinstance(cwd, str) and cwd and os.path.isdir(cwd):
             STATE["cwd"] = os.path.abspath(cwd)
-            STATE["vault"] = _safe(find_vault, STATE["cwd"])
         STATE["codex"] = bool(_safe(_under_codex, data))
     except SystemExit:
         raise
     except Exception:
         sys.exit(0)  # fail open only on a malformed payload
     _start_watchdog()
+    STATE["typed"] = command
     try:
+        if STATE["cwd"]:
+            STATE["vault"] = find_vault(STATE["cwd"])
         if tool == "apply_patch":
             reason = scan_patch_guarded(command)
         elif len(command) > MAX_COMMAND_CHARS:
@@ -10432,11 +11954,14 @@ def _main():
                 reason = scan_patch_guarded(command)
     except _OutOfTime:
         reason = TIME_MSG
-    except Exception:
-        # framework bug: never freeze the assistant, but (v5.4) do not wave
-        # through a command holding an obvious danger word either
-        STATE["errors"] = STATE.get("errors", 0) + 1
-        reason = None
+    except RecursionError:
+        reason = CLOSED_MSG % "it nests deeper than the guard follows"
+    except Exception as e:
+        # (0.18.4) An error in the framework used to let the command through
+        # unless it held an obvious danger word. The payload has been read by
+        # this point, so refusing cannot freeze the hook, and the error is
+        # named, so a bug shows itself instead of opening a door.
+        reason = CLOSED_MSG % ("%s in the guard's framework" % type(e).__name__)
     _stop_watchdog()
     if not reason and STATE.get("errors"):
         m = DANGER_RE.search(command)
@@ -10450,7 +11975,7 @@ def _main():
         sys.stdout.write(json.dumps({"hookSpecificOutput": {
             "hookEventName": "PreToolUse",
             "permissionDecision": "ask",
-            "permissionDecisionReason": ASK_MSG % "; ".join(STATE["ask"])}}) + "\n")
+            "permissionDecisionReason": ASK_MSG % "; ".join(dict.fromkeys(STATE["ask"]))}}) + "\n")
     sys.exit(0)
 
 

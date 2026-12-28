@@ -29,6 +29,14 @@ The groups:
             branches of their own, changing nothing else.
   doctor    The check-up's F77 in each state: no copy, a fresh one, one behind,
             a history wound back, and a history gone with a copy to bring back.
+  space     (0.18.4) Too little free space for what is to be copied: skipped with
+            a plain reason, recorded, said by the check-up, and nothing half made.
+  exclude   (0.18.4) The wiki's own list of folders to leave alone comes back
+            with a restored history.
+  leftover  (0.18.4) What interrupted copies left, counted only when it is old.
+  name      (0.18.4) A wiki whose folder's name ends in a space.
+  index     (0.18.4) git's list of what to save next no longer reads: said, and
+            mended when the owner asks, with nothing lost.
   turnend   The end-of-reply save makes the copy, and a copy that fails or runs
             out of time never fails the save.
   hook      git's post-commit hook in Moblee's runtime folder refreshes the
@@ -562,9 +570,9 @@ def test_installers_check_the_line():
     for name in ("install.sh", "update.sh"):
         text = (PACK / "scripts" / name).read_text(encoding="utf-8")
         start = text.index("history-copy.py\" --vault")
-        part = text[start:start + 900]
+        part = text[start:start + 2200]
         check("install", "%s judges the copy by the script's last line, and says when none was made" % name,
-              '"@@moblee-history copied"|"@@moblee-history unchanged"' in part and "the next save makes it" in part
+              '"@@moblee-history copied"|"@@moblee-history unchanged"' in part and "the next save tries again" in part and "moblee-history busy" in part
               and "is fine" in part)
 
 
@@ -841,6 +849,152 @@ def test_post_commit_hook():
           (done.stderr or "")[-60:])
 
 
+def with_free(free, vault, home):
+    """One refresh, with the disk saying it has this much free."""
+    with InHome(home):
+        was = getattr(HC, "free_space", None)
+        HC.free_space = lambda folder: free
+        try:
+            return HC.refresh(vault)
+        finally:
+            HC.free_space = was
+
+
+def test_space():
+    doctor = load(DOCTOR, "moblee_doctor_for_space")
+    root, vault, home = new_wiki("space")
+    write(vault / "raw" / "scan.bin", "")
+    (vault / "raw" / "scan.bin").write_bytes(os.urandom(3_000_000))
+    g(vault, home, "add", "-A")
+    g(vault, home, "commit", "-q", "-m", "a large scan")
+    result = with_free(501_000_000, vault, home)
+    check("space", "a first copy larger than the room left is skipped, with a plain reason",
+          result.get("result") == "skipped" and "not enough free space" in result.get("why", ""), result)
+    check("space", "and nothing is fetched", copy_refs(vault, home) == {}, copy_refs(vault, home))
+    check("space", "the reason is on record", "not enough free space" in state_of(vault, home).get("last_error", ""))
+    rows = f77(doctor_rows(doctor, vault, home), "LOOK")
+    check("doctor", "no copy yet, and the last try's reason is given in plain words",
+          len(rows) == 1 and "No copy" in rows[0]["text"] and "not enough free space" in rows[0]["text"]
+          and "Error" not in rows[0]["text"], rows[0]["text"][-200:] if rows else "")
+    result = with_free(504_000_000, vault, home)
+    check("space", "with room for it, the copy is made and the reason goes",
+          result.get("result") == "copied" and state_of(vault, home).get("last_error") == "", result)
+    save(vault, home, "Kitchen.md", "# Kitchen\n\nThe blue kettle.\n", "a small save")
+    result = with_free(501_000_000, vault, home)
+    check("space", "a later small save asks only for what is new, not for the whole wiki again",
+          result.get("result") == "copied", result)
+    # Wound back with no room: the earlier position is not kept again and
+    # again under a new name at every save that cannot be copied.
+    first = g(vault, home, "rev-list", "--max-parents=0", "HEAD").stdout.strip()
+    g(vault, home, "update-ref", "refs/heads/main", first)
+    save(vault, home, "Shed.md", "# Shed\n\nA new roof.\n", "a save after winding back")
+    for _ in range(2):
+        with_free(1000, vault, home)
+    kept = [r for r in copy_refs(vault, home) if r.startswith("refs/moblee-kept/")]
+    check("space", "a skipped copy leaves nothing behind in the copy, however often it is tried", kept == [], kept)
+    # A git too old to say what is new: the size of the whole history.
+    with InHome(home):
+        real = HC.git
+
+        def old_git(where, *args, **kw):
+            if "--disk-usage" in args:
+                return subprocess.CompletedProcess(args, 129, "", "usage: git rev-list")
+            return real(where, *args, **kw)
+        HC.git = old_git
+        whole = HC.space_needed(vault, HC.refs_of(vault), {}) if hasattr(HC, "space_needed") else 0
+    check("space", "with a git too old to say, a first copy asks for the size of the whole history",
+          2_900_000 < whole < 4_000_000, whole)
+    check("space", "the real reading of free space is a number of bytes",
+          callable(getattr(HC, "free_space", None)) and HC.free_space(root) > 0)
+
+
+def test_failed_with_a_copy():
+    """(0.18.4 data review) With an earlier copy in place, a try that did not
+    work was not mentioned until the copy was more than three days behind."""
+    doctor = load(DOCTOR, "moblee_doctor_for_behind")
+    root, vault, home = new_wiki("behind-now")
+    hc(vault, home)
+    save(vault, home, "Kitchen.md", "# Kitchen\n\nThe blue kettle.\n", "a save with no room for its copy")
+    with_free(1000, vault, home)
+    rows = doctor_rows(doctor, vault, home)
+    said = f77(rows, "LOOK")
+    check("doctor", "a copy in place, and the last try had no room: LOOK the same day, with the reason",
+          len(said) == 1 and "not enough free space" in said[0]["text"] and "brought up to date" in said[0]["text"],
+          rows)
+    check("doctor", "with where to make room, and no OK line saying the copy is fine",
+          bool(said) and "System Settings" in said[0]["text"] and "Storage" in said[0]["text"]
+          and not [r for r in rows if r["level"] == "OK"], rows)
+    line = doctor.card_line(said[0], str) if said else "..."
+    check("doctor", "and its line on the health card is whole", not line.endswith("..."), line)
+    # The history is lost while the copy is behind: what comes back is not all of it.
+    write(vault / ".git" / "HEAD", "this is not what git keeps here\n")
+    said = f77(doctor_rows(doctor, vault, home), "PROBLEM")
+    check("doctor", "a history to be brought back from a copy that is behind: that is said",
+          len(said) == 1 and "newest saves may not be in it" in said[0]["text"], said)
+    write(vault / ".git" / "HEAD", "ref: refs/heads/main\n")
+    hc(vault, home)
+    check("doctor", "once a copy has been made it is said no more",
+          not f77(doctor_rows(doctor, vault, home)))
+
+
+def test_failed_reason():
+    """A copy that has never worked says why, and names no folder of the owner's."""
+    doctor = load(DOCTOR, "moblee_doctor_for_reason")
+    root, vault, home = new_wiki("reason")
+    with InHome(home):
+        real = HC.git
+
+        def failing(where, *args, **kw):
+            if args[:1] == ("fetch",):
+                return subprocess.CompletedProcess(
+                    args, 128, "", "fatal: unable to write in %s/copy.git/objects" % HC.copy_folder(vault))
+            return real(where, *args, **kw)
+        HC.git = failing
+        HC.refresh(vault)
+    rows = f77(doctor_rows(doctor, vault, home), "LOOK")
+    text = rows[0]["text"] if rows else ""
+    check("doctor", "no copy yet after a fetch that failed: the reason is given",
+          "The last try did not work: the fetch failed" in text, text[-200:])
+    check("doctor", "with no folder name of the owner's in it", bool(text) and "practice-wiki" not in text
+          and "RuntimeError" not in text, text[-200:])
+
+
+def test_exclude_comes_back():
+    root, vault, home = new_wiki("exclude")
+    write(vault / ".git" / "info" / "exclude", "# mine\n/apps/seeds/\n")
+    write(vault / "apps" / "seeds" / "server.py", "print('seeds')\n")
+    hc(vault, home)
+    write(vault / ".git" / "HEAD", "garbage\n")
+    code, out = hc(vault, home, "--restore")
+    text = (vault / ".git" / "info" / "exclude").read_text(encoding="utf-8")
+    check("exclude", "the folders the wiki's history leaves out are left out again after a restore",
+          code == 0 and "/apps/seeds/" in text.splitlines()
+          and "apps/" not in g(vault, home, "status", "--porcelain").stdout, text[-80:])
+    check("exclude", "with Moblee's own lines there once", text.count("/.git-set-aside-*") == 1, text)
+
+
+def test_leftovers():
+    doctor = load(DOCTOR, "moblee_doctor_for_leftovers")
+    root, vault, home = new_wiki("leftovers")
+    hc(vault, home)
+    part = folder_of(vault, home) / "copy.git" / "objects" / "pack" / "tmp_pack_ABC123"
+    part.write_bytes(b"x" * 60_000_000)
+    doctor.HISTORY_LEFTOVER_BYTES = 50_000_000     # a gigabyte, in use
+    rows = doctor_rows(doctor, vault, home)
+    check("leftover", "a part-made file a moment old belongs to a copy being made: nothing is said",
+          not [r for r in rows if "unfinished" in r["text"]], rows)
+    old = time.time() - 7200
+    os.utime(str(part), (old, old))
+    rows = [r for r in doctor_rows(doctor, vault, home) if "unfinished" in r["text"]]
+    check("leftover", "hours old and large: LOOK, F77, with the size, and that Moblee does not delete it",
+          len(rows) == 1 and rows[0]["level"] == "LOOK" and rows[0]["guide"] == "F77"
+          and "0.1 GB" in rows[0]["text"] and "never deletes" in rows[0]["text"], rows)
+    check("leftover", "and it is still there", part.exists())
+    doctor.HISTORY_LEFTOVER_BYTES = 70_000_000
+    check("leftover", "a small one is not worth a word",
+          not [r for r in doctor_rows(doctor, vault, home) if "unfinished" in r["text"]])
+
+
 def test_practice_guard():
     root = Path(tempfile.mkdtemp(prefix="history-copy-real-home-", dir=os.environ.get("TMPDIR") or None))
     WIKIS.append(root)
@@ -866,6 +1020,78 @@ def test_privacy():
           not any(w in text for w in ("urllib", "http://", "https://", "ntfy", "socket", "hub/")))
 
 
+def test_space_in_the_name():
+    """(0.18.4) A wiki whose folder's name ends in a space was never copied,
+    and its history was called damaged."""
+    root, home = new_root("space")
+    vault = root / "Practice Wiki "
+    lay_pages(vault)
+    g(vault, home, "init", "-q", "-b", "main")
+    g(vault, home, "config", "user.email", "practice@example.invalid")
+    g(vault, home, "config", "user.name", "Practice Wiki")
+    g(vault, home, "add", "-A")
+    g(vault, home, "commit", "-q", "-m", "the first save")
+    check("name", "a history in a folder whose name ends in a space reads as healthy",
+          HC.history_health(vault) == "healthy", HC.history_health(vault))
+    code, out = hc(vault, home)
+    check("name", "and is copied", code == 0 and head(vault, home) in copy_refs(vault, home).values(), out.strip()[-60:])
+    write(home / ".config" / "moblee" / "vault-path", str(vault) + "\n")
+    doctor = load(DOCTOR, "doctor_for_space")
+    with InHome(home):
+        found = HC.find_vault(None)
+        doctor.CONFIG = home / ".config" / "moblee"
+        other = doctor.find_vault(None)
+    check("name", "and is found by its recorded path, by the copy and by the check-up",
+          str(found) == str(vault.resolve()) and str(other) == str(vault.resolve()), "%r %r" % (str(found), str(other)))
+
+
+def test_mend_index():
+    """(0.18.4) git's list of what to save next (.git/index) no longer reads,
+    after a power cut say: every save failed for ever, the history was called
+    healthy, and no way out was offered."""
+    doctor = load(DOCTOR, "doctor_for_index")
+    root, vault, home = new_wiki("index")
+    hc(vault, home)
+    tip, saves = head(vault, home), count_saves(vault, home)
+    write(vault / "wiki" / "Garden.md", "# Garden\n\nRoses by the gate. Unsaved.\n")
+    os.rename(vault / ".git" / "index", root / "index-aside")
+    write(vault / ".git" / "index", "not a list git can read\n")
+    pages = pages_digest(vault)
+    rows = f77(doctor_rows(doctor, vault, home))
+    check("index", "the check-up says nothing new can be saved, that nothing is lost, and what to say",
+          len(rows) == 1 and rows[0]["level"] == doctor.PROBLEM and "Nothing new can be saved" in rows[0]["text"]
+          and "safe" in rows[0]["text"] and "bring back my wiki's history" in rows[0]["text"], rows)
+    code, out = hc(vault, home, "--restore")
+    check("index", "asked to bring the history back, it mends the list", code == 0 and MARK + " mended" in out,
+          out.strip()[-70:])
+    check("index", "no page is changed and no save is lost",
+          pages_digest(vault) == pages and head(vault, home) == tip and count_saves(vault, home) == saves)
+    status = g(vault, home, "status", "--porcelain").stdout.strip()
+    check("index", "what was not saved shows as not saved, and nothing else", status == "M wiki/Garden.md", status)
+    check("index", "the damaged list is kept, not deleted",
+          [p.read_text() for p in (vault / ".git").glob("index.set-aside-*")] == ["not a list git can read\n"])
+    rows = f77(doctor_rows(doctor, vault, home))
+    check("index", "and the check-up has nothing more to say of it", not [r for r in rows if r["level"] == doctor.PROBLEM],
+          rows)
+    check("index", "what it prints names no account and no wiki folder", str(home) not in out and "Practice Wiki" not in out)
+    # Without a copy outside the wiki it is mended the same: nothing is brought from the copy.
+    root, vault, home = new_wiki("index-no-copy")
+    os.rename(vault / ".git" / "index", root / "index-aside")
+    write(vault / ".git" / "index", "not a list git can read\n")
+    code, out = hc(vault, home, "--restore")
+    check("index", "and with no copy kept, just the same", code == 0 and MARK + " mended" in out
+          and g(vault, home, "status", "--porcelain").stdout == "", out.strip()[-70:])
+    # A lock in the way: nothing is moved.
+    root, vault, home = new_wiki("index-locked")
+    os.rename(vault / ".git" / "index", root / "index-aside")
+    write(vault / ".git" / "index", "not a list git can read\n")
+    write(vault / ".git" / "index.lock", "")
+    code, out = hc(vault, home, "--restore")
+    check("index", "with a lock file in the way it is left as it was, and says so",
+          code == 1 and (vault / ".git" / "index").read_text() == "not a list git can read\n"
+          and not list((vault / ".git").glob("index.set-aside-*")) and "lock" in out, out.strip()[-70:])
+
+
 def main():
     print("Testing %s" % SCRIPT)
     root, vault, home = test_first_copy()
@@ -885,6 +1111,13 @@ def main():
     test_detached_no_limit()
     test_installers_check_the_line()
     test_doctor()
+    test_space()
+    test_failed_with_a_copy()
+    test_failed_reason()
+    test_exclude_comes_back()
+    test_leftovers()
+    test_space_in_the_name()
+    test_mend_index()
     test_turn_end()
     test_post_commit_hook()
     test_practice_guard()

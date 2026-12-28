@@ -18,8 +18,10 @@ from __future__ import annotations
 
 import argparse
 import datetime
+import os
 import re
 import subprocess
+import tempfile
 from pathlib import Path
 
 LOG_PLACEHOLDER = re.compile(r"^## \[YYYY-MM-DD HH:MM [^\]]*\] initialised \|", re.MULTILINE)
@@ -78,8 +80,14 @@ def main() -> int:
             continue
         new, n = pattern.subn(replacement, text, count=1)
         if n:
-            with open(path, "w", encoding="utf-8", newline="") as fh:
+            # whole or not at all: these are the owner's log and Index
+            page = path.resolve()   # the page itself, where it is a link
+            mode = page.stat().st_mode & 0o777
+            fd, tmp = tempfile.mkstemp(dir=str(page.parent), prefix=".tmp-")
+            with os.fdopen(fd, "w", encoding="utf-8", newline="") as fh:
                 fh.write(new)
+            os.chmod(tmp, mode)
+            os.replace(tmp, page)
             done.append(path.name)
     print("dated: " + ", ".join(done) if done else "starter dates already filled in; nothing changed")
     return 0

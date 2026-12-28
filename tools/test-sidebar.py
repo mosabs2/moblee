@@ -306,8 +306,8 @@ def test_band() -> None:
           and "keeps the pin" not in src and "tokens of history. Once" not in src,
           "the band gives the line to type after a clear, says 'a long history' and not tokens, and claims nothing unchecked")
     manifest = PKG / "mods" / "cold-cache-warning" / ".claude-plugin" / "plugin.json"
-    check(json.loads(manifest.read_text()).get("version") == "1.1.1",
-          "the mod's version is 1.1.1, so a wiki that has 1.1.0 takes the new words")
+    check(json.loads(manifest.read_text()).get("version") == "1.1.2",
+          "the mod's version is 1.1.2, so a wiki that has 1.1.1 takes the new words")
     market = json.loads((PKG / "mods" / ".claude-plugin" / "marketplace.json").read_text())
     check(any(p.get("name") == "cold-cache-warning" for p in market.get("plugins", [])),
           "and it is in the pack's mods, which every Claude wiki is given through the mods route")

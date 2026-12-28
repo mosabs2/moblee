@@ -52,7 +52,7 @@ def main() -> int:
     ap.add_argument("--vault", required=True)
     ap.add_argument("--dry-run", action="store_true")
     a = ap.parse_args()
-    path = Path(a.vault).expanduser() / "Daily Notes" / "_TEMPLATE.md"
+    path = (Path(a.vault).expanduser() / "Daily Notes" / "_TEMPLATE.md").resolve()   # the file itself, where it is a link
     if not path.is_file():
         print("no daily note template; nothing to change")
         return 0

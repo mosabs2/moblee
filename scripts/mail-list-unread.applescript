@@ -6,6 +6,8 @@
 -- and to show whether a "News" mailbox exists. Used by the mail pass at orient
 -- (wiki/Wiki Operations/Mail Pass.md), only once the owner has said yes to it.
 -- From the Moblee Hub recipe "Orient, the morning pass" 1.0.0.
+-- The timeout lines let Mail take up to an hour over one question. AppleScript's own limit is two
+-- minutes, which a very large inbox goes past ("AppleEvent timed out (-1712)").
 on pad(n)
 	if n < 10 then return "0" & n
 	return n as text
@@ -14,6 +16,7 @@ end pad
 on run
 	set out to ""
 	set summary to ""
+	with timeout of 3600 seconds
 	tell application "Mail"
 		repeat with acct in accounts
 			set acctName to name of acct
@@ -36,5 +39,6 @@ on run
 			end try
 		end repeat
 	end tell
+	end timeout
 	return out & summary
 end run
